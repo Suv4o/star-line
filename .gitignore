@@ -1,0 +1,42 @@
+# RAW files never go in git (bracket patterns so case doesn't matter on any OS)
+*.[nN][eE][fF]
+*.[nN][rR][wW]
+*.[dD][nN][gG]
+*.[cC][rR]2
+*.[cC][rR]3
+*.[cC][rR][wW]
+*.[aA][rR][wW]
+*.[sS][rR][fF]
+*.[sS][rR]2
+*.[rR][aA][fF]
+*.[oO][rR][fF]
+*.[rR][wW]2
+*.[rR][wW][lL]
+*.[pP][eE][fF]
+*.[sS][rR][wW]
+*.[xX]3[fF]
+*.3[fF][rR]
+*.[fF][fF][fF]
+*.[iI][iI][qQ]
+*.[mM][oO][sS]
+*.[kK][dD][cC]
+*.[dD][cC][rR]
+*.[eE][rR][fF]
+*.[mM][eE][fF]
+*.[mM][rR][wW]
+*.[gG][pP][rR]
+
+# Full-size intermediate images (PRs carry small JPEGs instead)
+*.tif
+*.tiff
+*.exr
+*.npy
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# OS noise
+.DS_Store
+Thumbs.db

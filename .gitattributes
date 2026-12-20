@@ -1,0 +1,6 @@
+# Normalise line endings; keep shell hooks LF so they run on Windows checkouts too
+* text=auto
+.githooks/* text eol=lf
+*.sh text eol=lf
+*.jpg binary
+*.png binary

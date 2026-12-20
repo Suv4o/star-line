@@ -1,0 +1,31 @@
+# Star Line
+
+Star Line is a free, open-source desktop app for macOS, Windows and Linux that turns a sequence of night-sky RAW frames into a star-trail image or video. It is in research and design: the tech stack is not chosen yet, and `docs/adr/` will record it.
+
+## Where things live
+
+- `CONTRIBUTING.md`: the workflow, test images, branch/commit/PR conventions and code style.
+- `GLOSSARY.md` (once it exists): the project's words. Use them in code, tickets and PRs.
+- `docs/adr/`: decisions and the reasons behind them. Read the ADRs for an area before changing it.
+- `design-system/`: colours, gradients and type for the interface.
+
+## Workflow
+
+`/grill-with-docs` → `/to-spec` → `/to-tickets` → `/implement` → `/mattpocock-skills:code-review` → `/retro`; `/research` for investigations, `/prototype` for throwaway POCs.
+
+- Claude Code also has a built-in `/code-review`. Whenever a skill calls for `code-review`, invoke `mattpocock-skills:code-review`.
+- Agent instructions live in `AGENTS.md`; `CLAUDE.md` only imports it. Edit `AGENTS.md`.
+
+## Verification
+
+A result is real only once you have looked at its rendered output. For every feature and fix:
+
+1. Render the output and view it: for image processing, the result from the test images, including 100% crops of the trails, the foreground and any problem areas; for the interface, the screens it changes.
+2. Compare it with the input frames and with the output from before the change.
+3. Put before/after images in the PR and say what you saw. Running code and passing tests back this up; they never replace it.
+
+## Test data and privacy
+
+- Test frames are read in place from the folder in `STAR_LINE_TEST_DATA`. Code and tests that need frames skip cleanly when it is unset.
+- RAW files stay out of git (the pre-commit hook blocks them and anything over 5 MB). Images in PRs and docs are small JPEGs with EXIF and GPS stripped.
+- Processing is local and offline. Anything that sends images or data to a cloud service is optional and opt-in.

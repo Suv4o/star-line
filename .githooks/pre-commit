@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Star Line pre-commit guard: blocks RAW files and anything over 5 MB.
+# Enable once per clone:  git config core.hooksPath .githooks
+set -euo pipefail
+
+max_bytes=$((5 * 1024 * 1024))
+raw_re='\.(nef|nrw|dng|cr2|cr3|crw|arw|srf|sr2|raf|orf|rw2|rwl|pef|srw|x3f|3fr|fff|iiq|mos|kdc|dcr|erf|mef|mrw|gpr)$'
+fail=0
+
+while IFS= read -r -d '' f; do
+  lower=$(printf '%s' "$f" | tr '[:upper:]' '[:lower:]')
+  if [[ $lower =~ $raw_re ]]; then
+    echo "pre-commit: RAW file staged: $f (RAW files never go in git)" >&2
+    fail=1
+    continue
+  fi
+  size=$(git cat-file -s ":$f" 2>/dev/null || echo 0)
+  if (( size > max_bytes )); then
+    echo "pre-commit: $f is $(awk -v s="$size" 'BEGIN { printf "%.1f", s / 1048576 }') MB; the limit is 5 MB" >&2
+    fail=1
+  fi
+done < <(git diff --cached --name-only --diff-filter=ACMR -z)
+
+if (( fail )); then
+  echo "pre-commit: commit blocked. Unstage with: git restore --staged <file>" >&2
+  exit 1
+fi
