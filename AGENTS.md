@@ -16,6 +16,20 @@ Star Line is a free, open-source desktop app for macOS, Windows and Linux that t
 - Claude Code also has a built-in `/code-review`. Whenever a skill calls for `code-review`, invoke `mattpocock-skills:code-review`.
 - Agent instructions live in `AGENTS.md`; `CLAUDE.md` only imports it. Edit `AGENTS.md`.
 
+## Agent skills
+
+### Issue tracker
+
+GitHub Issues in `Suv4o/star-line`. Pass `--repo Suv4o/star-line` to `gh` so issues land there from a fork too. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five defaults, each label named after its role. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: one `GLOSSARY.md` and one `docs/adr/`, at the repo root. See `docs/agents/domain.md`.
+
 ## Verification
 
 A result is real only once you have looked at its rendered output. For every feature and fix:
