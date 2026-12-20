@@ -1,6 +1,6 @@
 # Contributing to Star Line
 
-Thanks for helping. Star Line is in research and design, and there is no app code yet. The tech stack, licence, `CODING_STANDARDS.md` and issue tracker arrive as the plan settles; sections marked *pending* fill in then. Until a licence is in `LICENSE` we can't merge code, but issues, ideas and offers of test sequences are welcome now.
+Thanks for helping. Star Line is in research and design, and there is no app code yet. The tech stack, licence and `CODING_STANDARDS.md` arrive as the plan settles; sections marked *pending* fill in then. Until a licence is in `LICENSE` we can't merge code, but issues, ideas and offers of test sequences are welcome now.
 
 ## How we work
 
@@ -19,7 +19,7 @@ Everyone, maintainers included, follows the same loop, built on [Matt Pocock's s
 
 Outside the loop, `/research` writes a note that cites a primary source for every claim, and `/prototype` builds throwaway code that answers one question, on a branch that never merges.
 
-- Specs and tickets live in the issue tracker (*pending*: GitHub Issues once the repo is public).
+- Specs and tickets live in [GitHub Issues](https://github.com/Suv4o/star-line/issues).
 - Claude Code also has a built-in `/code-review`. In this project, code review means `/mattpocock-skills:code-review`.
 
 ## Set up
