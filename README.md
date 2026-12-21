@@ -2,21 +2,30 @@
 
 A free, open-source star-trail app for macOS, Windows and Linux.
 
-Star Line turns a night of RAW frames into a finished star-trail image or time-lapse video. Everything runs on your own computer; any cloud feature will be optional and off until you turn it on.
+Star Line turns a night of photos into a star-trail image, ready to finish in your photo editor. Everything runs on your own computer, with no tracking. The app goes online only to check for a new version, and only if you say yes.
 
-**Status:** research and design. There is no release and no app code yet.
+**Status:** design and prototypes. There is no release and no app code yet.
 
 ## Planned features
 
-- RAW files from all major camera brands, processed at high bit depth
+**0.1: a better basic stack**
+
+- RAW files at high bit depth, plus TIFF and JPEG. Nikon is tested first; other brands should open but are marked as not tested yet
 - Frames put in order automatically by capture time, with fallbacks when that's missing or wrong
-- Lens correction from open lens profiles
-- Alignment on the still foreground, for bumped or settling tripods
 - Even exposure across sequences that start in twilight or run into dawn
-- Gap filling, plus satellite and aircraft streak removal
-- Foreground light blending for passing headlights
-- Noise reduction, Milky Way clean-up, smooth trails, comet mode and colourful trails
-- Video export
+- Lens correction for every lens in the free [Lensfun](https://lensfun.github.io/) database (about 1,480), with a searchable list when the lens isn't recognised
+- Alignment on the still foreground, for bumped or settling tripods
+- Short gaps between frames closed automatically; long gaps filled only if you choose
+- A clean foreground without passing headlights, and hot pixels removed
+- 16-bit TIFF and JPEG export, with the sky, foreground and mask as separate files if you want them
+
+**0.2:** satellite and aircraft streak removal, comet mode, video, and choosing which lights to keep in the foreground
+
+**1.0:** Milky Way clean-up, smooth trails, colourful trails, and advanced noise reduction
+
+## Computers
+
+Apple silicon Macs on macOS 15 or newer, Windows 11, and recent Linux distributions, with 16 GB of memory. A graphics card helps but isn't required. The Windows and Linux versions are labelled as previews until they have been tested on real computers.
 
 ## Contributing
 
@@ -24,4 +33,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md): the workflow, test images, and how to fo
 
 ## Licence
 
-Being chosen. It will be an OSI-approved open-source licence.
+[GPL-3.0-or-later](LICENSE). You may use, change and share Star Line, and if you share a changed version you share its source too. Please give a changed version a different name, so people can tell it from this one.

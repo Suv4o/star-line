@@ -1,11 +1,11 @@
 # Star Line
 
-Star Line is a free, open-source desktop app for macOS, Windows and Linux that turns a sequence of night-sky RAW frames into a star-trail image or video. It is in research and design: the tech stack is not chosen yet, and `docs/adr/` will record it.
+Star Line is a free, open-source desktop app for macOS, Windows and Linux that turns a sequence of night-sky photos into a star-trail image or video. It is in design and prototypes, with no app code yet; `docs/adr/` records the tech stack and other decisions.
 
 ## Where things live
 
 - `CONTRIBUTING.md`: the workflow, test images, branch/commit/PR conventions and code style.
-- `GLOSSARY.md` (once it exists): the project's words. Use them in code, tickets and PRs.
+- `GLOSSARY.md`: the project's words. Use them in code, tickets and PRs.
 - `docs/adr/`: decisions and the reasons behind them. Read the ADRs for an area before changing it.
 - `design-system/`: colours, gradients and type for the interface.
 

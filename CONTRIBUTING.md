@@ -1,6 +1,6 @@
 # Contributing to Star Line
 
-Thanks for helping. Star Line is in research and design, and there is no app code yet. The tech stack, licence and `CODING_STANDARDS.md` arrive as the plan settles; sections marked *pending* fill in then. Until a licence is in `LICENSE` we can't merge code, but issues, ideas and offers of test sequences are welcome now.
+Thanks for helping. Star Line is in design and prototypes, and there is no app code yet. The main decisions are in `docs/adr/`; `CODING_STANDARDS.md` and the sections marked *pending* arrive with the first code. Issues, ideas and offers of test sequences are welcome now.
 
 ## How we work
 
@@ -59,6 +59,7 @@ Star Line is developed against real star-trail sequences: hundreds of RAW frames
 
 - **Branches:** from `main`, named `<type>/<ticket>-<slug>`, for example `feat/12-gap-filling`.
 - **Commits:** [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`), one logical change each, written in the imperative. Commits written by an agent keep its `Co-Authored-By` trailer.
+- **Sign-off:** commit with `git commit -s`. The `Signed-off-by` line it adds says you have the right to share the code under our licence (the [Developer Certificate of Origin](https://developercertificate.org/)). There is no contract to sign.
 - **Pull requests:** one ticket per PR, linked to its ticket. The body follows the [`pr` skill](https://github.com/mattpocock/skills/blob/main/skills/engineering/pr/SKILL.md)'s template:
   - **Summary:** the smallest sketch that shows the change (pseudocode, call tree or file tree).
   - **Evidence:** before and after.
@@ -100,4 +101,4 @@ Each skill is a Markdown file of instructions ([skills on GitHub](https://github
 
 ## Licence
 
-*Pending*: being chosen. Contributions will be accepted under the project licence once it is in `LICENSE`.
+Star Line is licensed under [GPL-3.0-or-later](LICENSE), and contributions are accepted under the same licence. Code, models, fonts and data you add must allow shipping with a GPL-3.0 app: GPL-2.0-only code and non-commercial model weights, for example, don't.
