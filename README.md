@@ -15,7 +15,9 @@ Star Line turns a night of photos into a star-trail image, ready to finish in yo
 - Even exposure across sequences that start in twilight or run into dawn
 - Lens correction for every lens in the free [Lensfun](https://lensfun.github.io/) database (about 1,480), with a searchable list when the lens isn't recognised
 - Alignment on the still foreground, for bumped or settling tripods
-- Short gaps between frames closed automatically; long gaps filled only if you choose
+- Short gaps between frames closed automatically
+- Long gaps filled only if you choose: one button for pauses, a separate button for the gaps clouds left, and a gap brush to fill broken trails where you paint
+- A remove brush that takes out short pieces of trail and satellite streaks where you paint, and leaves long trails alone
 - A clean foreground without passing headlights, and hot pixels removed
 - 16-bit TIFF and JPEG export, with the sky, foreground and mask as separate files if you want them
 
