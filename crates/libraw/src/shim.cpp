@@ -8,6 +8,7 @@
 #include <map>
 #include <new>
 #include <set>
+#include <vector>
 
 #include "libraw/libraw.h"
 
@@ -34,70 +35,106 @@ const float (*daylight_matrix(const libraw_data_t &file))[3] {
   return file.color.cam_xyz;
 }
 
-// Finds colour patterns that LibRaw can't work out. It looks up each colour of a pattern in a table, but
-// only fills in the colours it expects. If a damaged file names another one, LibRaw 0.22.3 takes whatever
-// was in memory there, and the same file is accepted one time and refused the next.
-class ColourPatterns {
+const unsigned NO_PATTERN = 0, X_TRANS = 9; // instead of a pattern in `filters`
+const int PANASONIC = -1;                   // LibRaw doesn't number the directories of these files
+const int UNKNOWN = -1;
+
+// LibRaw looks up each colour of the colour pattern in a table that it only fills in part. If a damaged
+// file names any other colour, LibRaw 0.22.3 takes whatever was in memory there, and the same file is
+// accepted one time and refused the next. This keeps track of what LibRaw has filled in, to find such files.
+// The rules are those of `parse_tiff_ifd` and `apply_tiff` in LibRaw's `tiff.cpp`.
+class RawFile : public LibRaw {
 public:
-  explicit ColourPatterns(const LibRaw &raw) : raw(raw) {}
+  RawFile() : LibRaw(LIBRAW_OPTIONS_NO_DATAERR_CALLBACK) { set_exifparser_handler(before_tag, this); }
 
-  // LibRaw calls this for every tag, right before it reads the tag itself.
-  static void look(void *patterns, int tag, int, int length, unsigned, void *file, INT64) {
-    static_cast<ColourPatterns *>(patterns)->look(tag, length,
-                                                  *static_cast<LibRaw_abstract_datastream *>(file));
-  }
+  // Whether the pattern LibRaw settled on depends on what was in memory. Ask after opening the file.
+  bool pattern_depends_on_chance() const {
+    if (!imgdata.idata.dng_version)
+      return imgdata.idata.filters != NO_PATTERN && imgdata.idata.filters != X_TRANS && last_is_by_chance;
 
-  bool make_sense() const {
-    return std::all_of(patterns.begin(), patterns.end(),
-                       [](const std::pair<const int, Pattern> &found) { return found.second.makes_sense; });
+    // In a DNG, LibRaw takes the pattern from the directory with the photo.
+    const int bayer_or_x_trans = 32803, all_colours = 34892;
+    int photo = libraw_internal_data.unpacker_data.dng_frames[0] >> 8 & 0xff;
+    if (tiff_ifd[photo].samples == 2)
+      return last_is_by_chance;
+    if (tiff_ifd[photo].phint == all_colours)
+      return false;
+    if (!tiff_ifd[photo].t_filters && tiff_ifd[photo].phint == bayer_or_x_trans &&
+        tiff_ifd[0].phint == bayer_or_x_trans)
+      photo = 0;
+    return tiff_ifd[photo].t_filters != X_TRANS && (is_by_chance(photo) || is_by_chance(PANASONIC));
   }
 
 private:
-  struct Pattern {
-    std::set<int> named, expected;
-    bool makes_sense;
+  struct Directory {
+    std::vector<int> pattern = std::vector<int>(16, UNKNOWN);
+    std::vector<int> colours = {0, 1, 2, 3};
+    std::set<int> filled_in;
+    bool is_by_chance = false;
   };
 
-  // The rules are those of `parse_tiff_ifd` in LibRaw's `tiff.cpp`.
-  void look(int tag, int length, LibRaw_abstract_datastream &file) {
-    const int cfa_pattern = 33422, kodak_pattern = 64777, cfa_plane_color = 50710;
-    // LibRaw adds the number of the directory, or 3 for Panasonic's. The same tags elsewhere mean nothing.
-    const int kind = tag & 0xffff, directory = tag >> 16;
-    const bool is_directory = directory == 3 || (directory > 0 && directory % 16 == 0);
-    const bool is_pattern = kind == cfa_pattern || kind == kodak_pattern;
-    if (!is_directory || !(is_pattern || kind == cfa_plane_color) || length <= 0)
-      return;
-    // Fujifilm's pattern of six by six is read in another way, which always works.
-    const bool is_x_trans = raw.imgdata.idata.filters == 9;
-    if ((is_x_trans && kind != kodak_pattern) || (is_pattern && length == 36))
-      return;
-
-    uint8_t found[16];
-    const int most = is_pattern ? 16 : 4;
-    const int count = length < most ? length : most;
-    const bool is_whole = file.read(found, 1, count) == count;
-    const std::set<int> colours(found, found + (is_whole ? count : 0));
-    Pattern &pattern = patterns[directory];
-    if (is_pattern) {
-      pattern.named = colours;
-      const std::set<int> cmy = {3, 4, 5}, gmcy = {1, 3, 4, 5};
-      const std::set<int> counted(colours.begin(), colours.upper_bound(31));
-      if (counted == cmy || counted == gmcy)
-        pattern.expected.insert(counted.begin(), counted.end());
-      else // as many as there are, from 0 on
-        for (int colour = 0; colour < 4 && colour < int(counted.size()); colour++)
-          pattern.expected.insert(colour);
-    } else {
-      pattern.expected.insert(colours.begin(), colours.end());
-    }
-    pattern.makes_sense =
-        is_whole && !pattern.named.empty() &&
-        std::includes(pattern.expected.begin(), pattern.expected.end(), pattern.named.begin(),
-                      pattern.named.end());
+  // LibRaw calls this for every tag, right before it reads the tag itself.
+  static void before_tag(void *raw, int tag, int, int length, unsigned, void *file, INT64) {
+    // LibRaw adds the number of the directory, from 1 on, or a 3 for Panasonic's. Other places have tags
+    // with the same numbers, and those mean something else.
+    const int place = tag >> 16;
+    if (place == 3 || (place > 0 && place % 16 == 0))
+      static_cast<RawFile *>(raw)->look(place == 3 ? PANASONIC : place / 16 - 1, tag & 0xffff,
+                                        static_cast<unsigned>(length),
+                                        *static_cast<LibRaw_abstract_datastream *>(file));
   }
 
-  const LibRaw &raw;
-  std::map<int, Pattern> patterns; // by directory
+  void look(int number, int tag, unsigned length, LibRaw_abstract_datastream &file) {
+    const int cfa_pattern = 33422, kodak_pattern = 64777, cfa_plane_color = 50710;
+    const bool is_x_trans = imgdata.idata.filters == X_TRANS;
+    unsigned count = 0;
+    if (tag == kodak_pattern || (tag == cfa_pattern && !is_x_trans)) {
+      if (length == 0)
+        return;
+      Directory &directory = directories[number];
+      if (length == 36) { // X-Trans, which needs no table
+        directory.is_by_chance = last_is_by_chance = false;
+        return;
+      }
+      directory.pattern.resize(length < 16 ? length : 16, UNKNOWN);
+      read(directory.pattern, directory.pattern.size(), file);
+      std::set<int> named;
+      for (int colour : directory.pattern)
+        if (colour >= 0 && colour < 32 && named.size() < 4)
+          named.insert(colour);
+      if (named == std::set<int>{3, 4, 5}) // cyan, magenta and yellow
+        directory.colours = {3, 4, 5, directory.colours[3]};
+      if (named == std::set<int>{1, 3, 4, 5}) // and green
+        directory.colours = {5, 3, 4, 1};
+      count = named.size();
+    } else if (tag == cfa_plane_color && !is_x_trans) {
+      count = length < 4 ? length : 4;
+      read(directories[number].colours, count, file);
+    } else {
+      return;
+    }
+
+    Directory &directory = directories[number];
+    directory.filled_in.insert(directory.colours.begin(), directory.colours.begin() + count);
+    directory.is_by_chance = last_is_by_chance =
+        std::any_of(directory.pattern.begin(), directory.pattern.end(),
+                    [&](int colour) { return !directory.filled_in.count(colour); });
+  }
+
+  // Replaces the first `count` values. Those after the end of the file stay as they are.
+  static void read(std::vector<int> &values, size_t count, LibRaw_abstract_datastream &file) {
+    uint8_t found[16];
+    const int read = file.read(found, 1, count);
+    std::copy_n(found, read > 0 ? read : 0, values.begin());
+  }
+
+  bool is_by_chance(int number) const {
+    const auto directory = directories.find(number);
+    return directory != directories.end() && directory->second.is_by_chance;
+  }
+
+  std::map<int, Directory> directories; // by number, only those with a pattern or its colours
+  bool last_is_by_chance = false;
 };
 
 } // namespace
@@ -137,24 +174,21 @@ typedef wchar_t path_char;
 typedef char path_char;
 #endif
 
-LibRaw *star_line_raw_new() {
+RawFile *star_line_raw_new() {
   try {
-    return new (std::nothrow) LibRaw(LIBRAW_OPTIONS_NO_DATAERR_CALLBACK);
+    return new (std::nothrow) RawFile;
   } catch (...) {
     return nullptr;
   }
 }
 
-void star_line_raw_free(LibRaw *raw) { delete raw; }
+void star_line_raw_free(RawFile *raw) { delete raw; }
 
-int star_line_raw_open(LibRaw *raw, const path_char *file, StarLineDetails *details) {
+int star_line_raw_open(RawFile *raw, const path_char *file, StarLineDetails *details) {
   int result;
   try {
-    ColourPatterns patterns(*raw);
-    raw->set_exifparser_handler(ColourPatterns::look, &patterns);
     result = raw->open_file(file);
-    raw->set_exifparser_handler(nullptr, nullptr);
-    if (result == LIBRAW_SUCCESS && !patterns.make_sense())
+    if (result == LIBRAW_SUCCESS && raw->pattern_depends_on_chance())
       result = LIBRAW_DATA_ERROR;
   } catch (...) {
     return LIBRAW_UNSPECIFIED_ERROR;
@@ -200,7 +234,7 @@ int star_line_raw_open(LibRaw *raw, const path_char *file, StarLineDetails *deta
 }
 
 // The values belong to `raw` and live as long as it does.
-int star_line_raw_unpack(LibRaw *raw, StarLineValues *values) {
+int star_line_raw_unpack(RawFile *raw, StarLineValues *values) {
   int result;
   try {
     result = raw->unpack();
