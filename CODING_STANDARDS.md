@@ -37,5 +37,5 @@ Code review checks a change against these rules. `cargo fmt` and `cargo clippy` 
 
 ## Dependencies
 
-- Add one only when it saves real work, and check that its licence allows shipping with a GPL-3.0 app ([ADR 0001](docs/adr/0001-gpl-3-or-later.md)).
+- Add one only when it saves real work. CI checks the licences of Rust libraries against `deny.toml`. Check anything else we ship, such as fonts, data and C libraries, against [ADR 0001](docs/adr/0001-gpl-3-or-later.md).
 - Versions are set once, in the workspace `Cargo.toml`. `Cargo.lock` is committed.
