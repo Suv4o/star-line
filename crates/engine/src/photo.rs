@@ -97,8 +97,9 @@ pub(crate) enum Reader {
     Raw(raw::Sequence),
     /// TIFF and JPEG.
     Finished {
-        /// The number of points in the first photo. The others have to be of the same size.
-        points: usize,
+        /// The number of points in the largest photo. All have to be of the same size, but whether they
+        /// are only turns out while they are read.
+        most_points: usize,
     },
 }
 
@@ -122,10 +123,15 @@ impl Reader {
         if folder.raw {
             raw::Sequence::new(&folder.photos).map(Reader::Raw)
         } else {
-            // If this doesn't work, reading the photo says why.
-            let (width, height) = image::image_dimensions(&folder.photos[0]).unwrap_or_default();
-            let points = width as usize * height as usize;
-            Ok(Reader::Finished { points })
+            let points = |file| {
+                // If this doesn't work, reading the photo says why.
+                let (width, height) = image::image_dimensions(file).unwrap_or_default();
+                (width as usize).saturating_mul(height as usize)
+            };
+            let most_points = folder.photos.par_iter().map(points).max();
+            Ok(Reader::Finished {
+                most_points: most_points.expect("there is at least one"),
+            })
         }
     }
 
@@ -159,7 +165,7 @@ impl Reader {
             // Two bytes for each value, in LibRaw's memory and in ours.
             Reader::Raw(sequence) => sequence.most_values * 4,
             // Up to eight bytes for each point, after four when they are decoded.
-            Reader::Finished { points } => points * 12,
+            Reader::Finished { most_points } => most_points.saturating_mul(12),
         }
     }
 
