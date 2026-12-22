@@ -49,7 +49,9 @@ fn has_graphics_card() -> bool {
         return true;
     }
     let message = String::from_utf8_lossy(&output.stderr);
-    assert!(message.contains("graphics card"), "{message}");
+    // Any other trouble is a mistake of ours, and skipping would hide it.
+    let is_missing = message.contains("none was found") || message.contains("too old or too small");
+    assert!(is_missing, "{message}");
     assert!(
         env::var_os("STAR_LINE_NEEDS_GRAPHICS_CARD").is_none(),
         "{message}"
