@@ -1,0 +1,13 @@
+[package]
+name = "libraw"
+description = "Unpacks RAW files with LibRaw, and nothing more"
+version.workspace = true
+edition.workspace = true
+# Ours is GPL-3.0-or-later. LibRaw, in the folder LibRaw, is used under its LGPL-2.1 option.
+license = "GPL-3.0-or-later AND LGPL-2.1-only"
+repository.workspace = true
+publish.workspace = true
+links = "raw"
+
+[build-dependencies]
+cc.workspace = true

@@ -1,12 +1,14 @@
 # Which licences the libraries we use may have. CI checks it with cargo-deny.
 # Each one must allow shipping with a GPL-3.0 app (docs/adr/0001-gpl-3-or-later.md). Check that before
-# adding one here: GPL-2.0-only, for example, doesn't.
+# adding one here: GPL-2.0-only, for example, doesn't. LGPL-2.1-only, which LibRaw has, does: its
+# section 3 lets us use the library under the GPL instead, in version 2 or any later one.
 [licenses]
 allow = [
     "Apache-2.0",
     "BSD-2-Clause",
     "BSD-3-Clause",
     "GPL-3.0-or-later",
+    "LGPL-2.1-only",
     "MIT",
     "Unicode-3.0",
     "Zlib",
