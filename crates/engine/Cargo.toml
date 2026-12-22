@@ -1,0 +1,16 @@
+[package]
+name = "star-line-engine"
+description = "Star Line's engine: all the image work, with no window"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+image.workspace = true
+rayon.workspace = true
+same-file.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

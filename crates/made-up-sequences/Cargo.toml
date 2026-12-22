@@ -1,0 +1,15 @@
+[package]
+name = "made-up-sequences"
+description = "Draws made-up star-trail sequences with a known right answer, for Star Line's tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+image.workspace = true
+kamadak-exif.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
