@@ -1137,6 +1137,31 @@ fn the_graphics_card_and_the_processor_give_the_same_picture() {
     assert_same_picture_everywhere(&night, FileType::Jpeg);
 }
 
+/// No graphics card works on a picture this wide, so this is a sure way to get one into trouble.
+#[test]
+fn the_processor_takes_over_from_a_graphics_card_in_trouble() {
+    let photos = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let light = |x: u32| [(x % 60_000) as u16, 500, 600];
+    let wide = ImageBuffer::from_fn(600_000, 1, |x, _| Rgb(light(x)));
+    wide.save(photos.path().join("1.tif")).unwrap();
+
+    assert_worked(&stack(photos.path(), out.path()));
+
+    assert!(picture(out.path()) == wide, "the picture isn't the photo");
+    let trouble = &report(out.path())["graphics_card_trouble"];
+    if has_graphics_card() {
+        let output = stack_on("graphics-card", photos.path(), out.path());
+        assert_failed_saying(&output, &["can't use the graphics card"]);
+        // A stand-in made of software only works if it is asked for, so there it wasn't in trouble.
+        let small = tempfile::tempdir().unwrap();
+        save_row(&small.path().join("1.tif"), [[1, 2, 3]]);
+        assert_worked(&stack(small.path(), out.path()));
+        let is_used = report(out.path())["graphics_card"].is_string();
+        assert_eq!(trouble.is_string(), is_used, "{trouble}");
+    }
+}
+
 /// Runs the command and measures the most memory it had in use, in bytes, the graphics card's included.
 #[cfg(target_os = "macos")]
 fn most_memory(command: &mut Command) -> (Output, u64) {
