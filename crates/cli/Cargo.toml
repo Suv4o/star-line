@@ -21,3 +21,6 @@ image.workspace = true
 made-up-sequences.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
+
+[lints]
+workspace = true

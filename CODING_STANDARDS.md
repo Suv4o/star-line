@@ -26,6 +26,7 @@ Code review checks a change against these rules. `cargo fmt` and `cargo clippy` 
 ## Errors
 
 - The engine returns its own `Error` for anything a file, a folder or a setting can cause. It panics only on a mistake in our own code, with `expect` and the reason it can't happen.
+- A damaged file can hold any number. Check what a file says before using it as a size, a position or a divisor.
 
 ## Tests
 
