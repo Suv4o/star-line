@@ -5,6 +5,8 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
+use std::thread;
 
 use image::{ImageBuffer, Rgb};
 
@@ -40,6 +42,22 @@ fn sequences(types: &[&str]) -> Vec<(PathBuf, Vec<PathBuf>)> {
         println!("skipped: no {types:?} sequences in {}", parent.display());
     }
     found
+}
+
+/// Runs a test on several sequences at once. Each can need 2 GB of memory, so only on three.
+fn for_each_sequence(types: &[&str], test: fn(&Path, &[PathBuf])) {
+    let left = Mutex::new(sequences(types).into_iter());
+    thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| {
+                loop {
+                    let next = left.lock().unwrap().next();
+                    let Some((folder, frames)) = next else { break };
+                    test(&folder, &frames);
+                }
+            });
+        }
+    });
 }
 
 fn files(folder: &Path) -> Vec<PathBuf> {
@@ -89,12 +107,15 @@ fn stack(folder: &Path) -> (Picture, serde_json::Value) {
 
 #[test]
 fn no_light_is_lost_from_real_sequences() {
-    for (folder, frames) in sequences(&FINISHED) {
+    for_each_sequence(&FINISHED, |folder, frames| {
         let name = folder.display();
-        let (stack, report) = stack(&folder);
+        let (stack, report) = stack(folder);
         let used = report["frames_used"].as_array().unwrap().len();
         assert_eq!(used, frames.len(), "{name}: frames used");
-        println!("{name}: {used} frames in {} s", report["stacking_seconds"]);
+        println!(
+            "tested {name}: {used} frames in {} s",
+            report["stacking_seconds"]
+        );
 
         // The first, middle and last frame: nowhere brighter than the stack in all three colours.
         for frame in [0, frames.len() / 2, frames.len() - 1] {
@@ -113,14 +134,14 @@ fn no_light_is_lost_from_real_sequences() {
                 frame.display()
             );
         }
-    }
+    });
 }
 
 /// RAW frames take longer, so this uses a few from each sequence, spread over the night.
 #[test]
 fn no_light_is_lost_from_real_raw_sequences() {
     const FRAMES: usize = 6;
-    for (folder, frames) in sequences(&RAW) {
+    for_each_sequence(&RAW, |folder, frames| {
         let name = folder.display();
         let some = tempfile::tempdir().unwrap();
         let mut alone = Vec::new();
@@ -134,7 +155,10 @@ fn no_light_is_lost_from_real_raw_sequences() {
             alone.push((frame, folder));
         }
         let (whole, report) = stack(some.path());
-        println!("{name}: {}, {}", report["cameras"], report["white_balance"]);
+        println!(
+            "tested {name}: {}, {}",
+            report["cameras"], report["white_balance"]
+        );
 
         for (frame, folder) in [&alone[0], &alone[last / 2], &alone[last]] {
             let (photo, _) = stack(folder.path());
@@ -159,5 +183,5 @@ fn no_light_is_lost_from_real_raw_sequences() {
                 frame.display()
             );
         }
-    }
+    });
 }
