@@ -123,7 +123,7 @@ Any PR that changes image processing includes before/after output from the test 
 - What you saw, in a sentence or two: what changed, what stayed the same, and anything that now looks wrong.
 - Processing time before and after, if it changed.
 - Small JPEGs only, with EXIF and GPS stripped (for example `exiftool -all= crop.jpg`).
-- Photographers decide which of their photos to publish. A coding agent prepares the pictures and names them in the PR, and the photographer attaches them. Pictures of made-up sequences are free to use.
+- Photographers decide which of their photos to publish. A coding agent prepares the pictures, asks which ones may be published, and attaches those when it opens the PR (`gh pr create --attach`). Pictures of made-up sequences are free to use.
 
 ## Code style
 

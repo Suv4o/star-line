@@ -20,7 +20,7 @@ Star Line is a free, open-source desktop app for macOS, Windows and Linux that t
 `/grill-with-docs` → `/to-spec` → `/to-tickets` → `/implement` → `/mattpocock-skills:code-review` → `/retro`; `/research` for investigations, `/prototype` for throwaway POCs.
 
 - Claude Code also has a built-in `/code-review`. Whenever a skill calls for `code-review`, invoke `mattpocock-skills:code-review`.
-- In that review, have the spec reviewer run the command and try to break each acceptance criterion.
+- In that review, have the spec reviewer run the command and try to break each acceptance criterion. Then have it plant one mistake for each criterion in a copy of the repo, and report every mistake that `scripts/check.sh` doesn't catch.
 - When fixing the review's findings changes what the app does, have a reviewer try to break those fixes too: `git diff <last reviewed commit>`.
 - Agent instructions live in `AGENTS.md`; `CLAUDE.md` only imports it. Edit `AGENTS.md`.
 
