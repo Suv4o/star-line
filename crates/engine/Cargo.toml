@@ -8,13 +8,16 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+bytemuck.workspace = true
 image.workspace = true
 libraw.workspace = true
+pollster.workspace = true
 rayon.workspace = true
 same-file.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+wgpu.workspace = true
 
 [lints]
 workspace = true

@@ -2,6 +2,7 @@ use std::io;
 use std::path::Path;
 
 use image::{ImageBuffer, ImageFormat, Rgb};
+use libraw::Turn;
 use rayon::prelude::*;
 
 use crate::{Error, results, srgb};
@@ -24,6 +25,32 @@ impl Picture {
         }
     }
 
+    /// The picture after a turn.
+    pub(crate) fn turned(self, turn: Turn) -> Self {
+        let (width, height) = turned_size((self.width as usize, self.height as usize), turn);
+        let (old_width, old_height) = (self.width as usize, self.height as usize);
+        let mut turned = match turn {
+            Turn::None => return self,
+            _ => Self::black(width as u32, height as u32),
+        };
+        turned
+            .light
+            .par_chunks_exact_mut(width)
+            .enumerate()
+            .for_each(|(y, points)| {
+                for (x, point) in points.iter_mut().enumerate() {
+                    let (column, row) = match turn {
+                        Turn::None => (x, y),
+                        Turn::Half => (old_width - 1 - x, old_height - 1 - y),
+                        Turn::Right => (y, old_height - 1 - x),
+                        Turn::Left => (old_width - 1 - y, x),
+                    };
+                    *point = self.light[row * old_width + column];
+                }
+            });
+        turned
+    }
+
     /// Writes the picture as a TIFF with 16 bits per colour, on the sRGB curve.
     pub fn write_tiff(&self, file: &Path) -> Result<(), Error> {
         let mut values = vec![0; self.light.len() * 3];
@@ -40,5 +67,13 @@ impl Picture {
                 .write_to(writer, ImageFormat::Tiff)
                 .map_err(io::Error::other)
         })
+    }
+}
+
+/// The width and the height of a picture after a turn.
+pub(crate) fn turned_size((width, height): (usize, usize), turn: Turn) -> (usize, usize) {
+    match turn {
+        Turn::None | Turn::Half => (width, height),
+        Turn::Left | Turn::Right => (height, width),
     }
 }

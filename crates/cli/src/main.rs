@@ -4,8 +4,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use anyhow::Context;
-use clap::{Parser, Subcommand};
-use star_line_engine::Project;
+use clap::{Parser, Subcommand, ValueEnum};
+use star_line_engine::{Hardware, Project};
 
 const ISSUES: &str = "https://github.com/Suv4o/star-line/issues";
 
@@ -26,11 +26,30 @@ enum Command {
         /// The folder for the results: stack.tif and report.json. Earlier results in it are replaced
         #[arg(long, value_name = "FOLDER")]
         out: PathBuf,
+        /// What has to do the work. Without this, the graphics card does it if there is one, and
+        /// otherwise the processor. The picture is the same, but the processor is slower
+        #[arg(long, value_name = "HARDWARE")]
+        on: Option<On>,
     },
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum On {
+    GraphicsCard,
+    Processor,
+}
+
+impl From<On> for Hardware {
+    fn from(on: On) -> Self {
+        match on {
+            On::GraphicsCard => Hardware::GraphicsCard,
+            On::Processor => Hardware::Processor,
+        }
+    }
+}
+
 fn main() -> anyhow::Result<()> {
-    let Command::Stack { input, out } = Arguments::parse().command;
+    let Command::Stack { input, out, on } = Arguments::parse().command;
 
     let project = if input.is_file() {
         Project::open(&input)?
@@ -39,7 +58,7 @@ fn main() -> anyhow::Result<()> {
     };
     project.check_results_folder(&out)?;
 
-    let (picture, report) = star_line_engine::stack(&project)?;
+    let (picture, report) = star_line_engine::stack(&project, on.map(Hardware::from))?;
 
     if !out.is_dir() {
         fs::create_dir(&out).with_context(|| format!("can't create {}", out.display()))?;
@@ -48,11 +67,18 @@ fn main() -> anyhow::Result<()> {
     report.write(&out.join("report.json"))?;
 
     println!(
-        "Stacked {} frames in {:.1} s. The picture and the report are in {}",
+        "Stacked {} frames in {:.1} s on {}. The picture and the report are in {}",
         report.frames_used.len(),
         report.stacking_seconds,
+        report.graphics_card.as_deref().unwrap_or("the processor"),
         out.display()
     );
+    if let Some(reason) = &report.graphics_card_trouble {
+        println!(
+            "The graphics card couldn't do the work, so the processor did. The picture is the same, it \
+             only took longer. The reason: {reason}"
+        );
+    }
     for camera in &report.cameras {
         if camera.tested {
             println!("Camera: {}, tested", camera.name);

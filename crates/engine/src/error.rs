@@ -1,7 +1,7 @@
 use std::io;
 use std::path::PathBuf;
 
-/// What went wrong, worded for the photographer. Always names the file or folder.
+/// What went wrong, worded for the photographer. Names the file or folder, if it is about one.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("can't open the project {}: {reason}", file.display())]
@@ -27,9 +27,11 @@ pub enum Error {
     )]
     Size {
         file: PathBuf,
-        size: (u32, u32),
-        expected: (u32, u32),
+        size: (usize, usize),
+        expected: (usize, usize),
     },
+    #[error("can't use the graphics card: {reason}")]
+    GraphicsCard { reason: String },
     #[error(
         "{} is in the photo folder, and Star Line never writes there. Choose another folder for the results",
         folder.display()

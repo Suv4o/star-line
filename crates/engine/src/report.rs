@@ -20,8 +20,34 @@ pub struct Report {
     /// How strongly red, green and blue were multiplied in every RAW frame, with green at 1. TIFF and
     /// JPEG photos have their white balance built in, so for them there is none.
     pub white_balance: Option<[f32; 3]>,
+    /// The graphics card that did the work. `None` if the processor did it.
+    pub graphics_card: Option<String>,
+    /// Why the processor did the work although there is a graphics card.
+    pub graphics_card_trouble: Option<String>,
     /// The time from looking for the photos to the finished picture. Saving it isn't included.
     pub stacking_seconds: f64,
+    /// How much of that time went into each step.
+    pub step_seconds: StepSeconds,
+}
+
+/// The time the steps of a stack took, each for all frames together. While frames are developed and
+/// stacked one after the other, the next ones are being read, several at once. So the steps add up to
+/// the whole time if [`StepSeconds::reading_photos`] is left out.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct StepSeconds {
+    /// Finding the photos, reading what each says about itself, and starting the graphics card.
+    pub getting_ready: f64,
+    /// Reading the photos and unpacking RAW files: the time of all threads added up, so it can be much
+    /// longer than the whole stack took.
+    pub reading_photos: f64,
+    /// How long the next step had nothing to do, because the next photo was still being read.
+    pub waiting_for_photos: f64,
+    /// Turning what the photos hold into linear light.
+    pub developing: f64,
+    /// Keeping the brightest light at each point.
+    pub keeping_the_brightest: f64,
+    /// Fetching the stack from the graphics card and turning it upright.
+    pub finishing: f64,
 }
 
 /// A camera model.

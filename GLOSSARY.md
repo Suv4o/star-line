@@ -36,7 +36,7 @@ The saved settings for one sequence, kept in its own file. It points to the phot
 _Avoid_: Session, catalogue
 
 **Report**:
-What the engine found and did for one stack: the frames used, the cameras, the white balance, the files it ignored and the time it took. It is written next to the picture.
+What the engine found and did for one stack: the frames used, the cameras, the white balance, the files it ignored, what did the work and the time each step took. It is written next to the picture.
 _Avoid_: Log, summary
 
 ### Trails
@@ -116,6 +116,20 @@ How strongly red, green and blue are multiplied so that white looks white. One i
 
 **Demosaicing**:
 Working out the two colours a photosite didn't record from its neighbours.
+
+### Hardware
+
+**Graphics card**:
+The part of a computer that works on many points at once, whether it is a card of its own or built into the processor. It develops and stacks the frames if there is one.
+_Avoid_: GPU, adapter, device
+
+**Processor**:
+The part that does everything else, and all of the work if there is no graphics card. The picture is the same.
+_Avoid_: CPU
+
+**Strip**:
+Some rows of the picture that are worked on in one go, because the whole picture is too large.
+_Avoid_: Tile, chunk
 
 ### Tests
 

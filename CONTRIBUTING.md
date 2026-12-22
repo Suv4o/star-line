@@ -69,6 +69,8 @@ cargo run --release -- stack path/to/photos --out target/results
 
 `target/results` then holds the picture (`stack.tif`, 16 bits per colour) and what the engine did (`report.json`). Earlier results there are replaced. Nothing is ever written to the photo folder. If the folder has RAW files, only those are used. TIFF and JPEG photos are read as sRGB; other colour profiles and their rotation tag are ignored for now.
 
+The graphics card does the work if there is one, and otherwise the processor. To choose, add `--on graphics-card` or `--on processor`. Both give the same picture, and a test compares them. It is skipped on a computer without a graphics card, unless `STAR_LINE_NEEDS_GRAPHICS_CARD` is set, as it is in CI. There a stand-in made of software counts too: Mesa's lavapipe on Linux (`mesa-vulkan-drivers`) and WARP, which is part of Windows.
+
 No photos at hand? Draw a made-up night first and stack that:
 
 ```bash
@@ -93,7 +95,7 @@ Star Line is developed against real star-trail sequences: hundreds of RAW frames
   export STAR_LINE_TEST_DATA="$HOME/star-trail-sequences"
   ```
 
-  The tests stack every sequence of TIFF or JPEG frames, and a few frames from each sequence of NEF or DNG files.
+  The tests stack every sequence of TIFF or JPEG frames, and a few frames from each sequence of NEF or DNG files, on the graphics card and on the processor.
 - Your own sequences are ideal, especially from camera brands we can't test yet (so far: Nikon NEF and DNG).
 - A public starter set, published as a download with checksums, is *pending*.
 - RAW files never go in git. They're large, and they carry camera serial numbers and sometimes GPS locations.

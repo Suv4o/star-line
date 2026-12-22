@@ -116,6 +116,19 @@ impl Values<'_> {
         black.by_colour[colour] + place
     }
 
+    /// After how many rows and columns the black level starts again from the first one.
+    pub fn black_repeats(&self) -> (usize, usize) {
+        let black = &self.black;
+        let (rows, columns) = match black.rows * black.columns {
+            0 => (1, 1),
+            _ => (black.rows, black.columns),
+        };
+        match black.filters {
+            Some(_) => (8 * rows, 2 * columns), // as far as `colour_at` looks
+            None => (rows, columns),
+        }
+    }
+
     /// Whether the camera sets black to 0 everywhere, which leaves no room for anything below it.
     pub fn black_is_zero(&self) -> bool {
         let black = &self.black;
