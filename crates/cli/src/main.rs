@@ -27,7 +27,8 @@ enum Command {
         #[arg(long, value_name = "FOLDER")]
         out: PathBuf,
         /// What has to do the work. Without this, the graphics card does it if there is one, and
-        /// otherwise the processor. The picture is the same, but the processor is slower
+        /// otherwise the processor. The picture is the same, but with RAW files the graphics card is
+        /// several times faster
         #[arg(long, value_name = "HARDWARE")]
         on: Option<On>,
     },

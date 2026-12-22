@@ -97,7 +97,7 @@ To read the numbers a RAW file holds, one per photosite, without changing them.
 _Avoid_: Decode
 
 **Develop**:
-To turn those numbers into a picture: black level, white balance, demosaicing and colour.
+To turn the numbers in a photo into linear light. For a RAW file that takes black level, white balance, demosaicing and colour; for a TIFF or JPEG, only undoing the sRGB curve.
 _Avoid_: Convert, process
 
 **Photosite**:

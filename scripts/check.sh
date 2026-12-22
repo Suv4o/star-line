@@ -24,7 +24,7 @@ check() { # its name, then the command
 
 skip() { # its name, then the reason
   echo "skipped  $1: $2"
-  skipped=" Skipped: $1."
+  skipped="$skipped Skipped: $1."
 }
 
 real_sequences() {
@@ -37,7 +37,10 @@ real_sequences() {
 
 check "formatting" cargo fmt --check
 check "code warnings" cargo clippy --workspace --all-targets --locked -- -D warnings
-check "tests" env -u STAR_LINE_TEST_DATA cargo test --workspace --locked
+check "tests" env -u STAR_LINE_TEST_DATA cargo test --workspace --locked -- --show-output
+if grep -q '^skipped: .*graphics card' "$output"; then
+  skip "graphics card" "there is none"
+fi
 if [[ -n ${STAR_LINE_TEST_DATA:-} ]]; then
   check "real sequences" real_sequences
 else

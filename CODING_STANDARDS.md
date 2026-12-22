@@ -11,8 +11,8 @@ Code review checks a change against these rules. `cargo fmt` and `cargo clippy` 
 ## Where code goes
 
 - The engine does all the image work and knows nothing about windows or the command line. The command-line tool and the window stay thin.
-- Inside the engine, light is linear and in 32-bit floating point. Only reading and writing files deals with the sRGB curve.
-- Whatever works on every point of a frame is there twice: in Rust for the processor and in `crates/engine/src/graphics_card.wgsl` for the graphics card. Change both together.
+- Inside the engine, light is linear and in 32-bit floating point. Only developing TIFF and JPEG photos and writing the picture deal with the sRGB curve.
+- Developing a frame and keeping the brightest light are there twice: in Rust for the processor and in `crates/engine/src/graphics_card.wgsl` for the graphics card. Change both together.
 - Frames are streamed. Never keep all of them, in memory or in temporary files: a night has hundreds, and it has to fit a computer with 16 GB.
 - The project and the report are versioned JSON. Once a version has been released, a change that older files can't follow gets a new version number.
 

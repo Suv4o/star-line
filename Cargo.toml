@@ -15,7 +15,7 @@ star-line-engine = { path = "crates/engine" }
 made-up-sequences = { path = "crates/made-up-sequences" }
 
 anyhow = "1"
-bytemuck = "1.25"
+bytemuck = { version = "1.25", features = ["derive"] }
 cc = { version = "1.2", features = ["parallel"] }
 clap = { version = "4.6", features = ["derive"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "tiff"] }

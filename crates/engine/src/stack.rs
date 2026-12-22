@@ -101,9 +101,8 @@ fn run(
     read_ahead(reader, &folder.photos, |frames| {
         let mut expected = None;
         for file in &folder.photos {
-            let Some(reading) = measure(&mut seconds.waiting_for_photos, || frames.next()) else {
-                break;
-            };
+            let reading = measure(&mut seconds.waiting_for_photos, || frames.next())
+                .expect("every photo is read");
             seconds.reading_photos += reading.seconds;
             let frame = reading.frame?;
             let size = turned_size(frame.size(), reader.turn());

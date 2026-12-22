@@ -1,5 +1,5 @@
-//! The sRGB curve, which JPEG and TIFF files use to store light. Only reading and writing files
-//! needs it: everything in between works on linear light, from 0 to 1.
+//! The sRGB curve, which JPEG and TIFF files use to store light. Only developing such photos and writing
+//! the picture need it: everything in between works on linear light, from 0 to 1.
 
 use std::sync::LazyLock;
 

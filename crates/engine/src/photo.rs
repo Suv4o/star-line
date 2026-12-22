@@ -32,7 +32,7 @@ const RAW_FILE_TYPES: [&str; 28] = [
 ];
 
 /// The most memory one photo may take, so that a damaged file can't ask for all of it.
-const MOST_MEMORY: u64 = 4 << 30;
+const MOST_MEMORY_FOR_ONE: u64 = 4 << 30;
 
 /// The files directly inside a photo folder, sorted by name.
 pub(crate) struct Folder {
@@ -183,6 +183,20 @@ impl Frame {
         }
     }
 
+    pub fn values(&self) -> &[u16] {
+        match self {
+            Frame::Raw(frame) => &frame.values,
+            Frame::Finished(frame) => &frame.values,
+        }
+    }
+
+    pub fn values_per_point(&self) -> usize {
+        match self {
+            Frame::Raw(frame) => frame.values_per_point,
+            Frame::Finished(frame) => frame.values_per_point,
+        }
+    }
+
     /// Develops the frame on the processor. `graphics_card.wgsl` does the same on the graphics card.
     pub fn develop(&self) -> Picture {
         match self {
@@ -237,7 +251,7 @@ impl FinishedFrame {
 fn decode(file: &Path) -> Result<DynamicImage, String> {
     let mut reader = ImageReader::open(file).map_err(|reason| reason.to_string())?;
     let mut limits = Limits::default();
-    limits.max_alloc = Some(MOST_MEMORY);
+    limits.max_alloc = Some(MOST_MEMORY_FOR_ONE);
     reader.limits(limits);
     let is_jpeg = reader.format() == Some(ImageFormat::Jpeg);
 

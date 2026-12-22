@@ -59,7 +59,7 @@ The tests run the real `star-line` command on made-up sequences: known stars tur
 scripts/check.sh
 ```
 
-Its last line says whether everything passed. On Windows, run it in Git Bash.
+Its last line says whether everything passed, and what was skipped. On Windows, run it in Git Bash.
 
 To try the command, stack a folder of RAW, TIFF or JPEG photos:
 
@@ -95,7 +95,7 @@ Star Line is developed against real star-trail sequences: hundreds of RAW frames
   export STAR_LINE_TEST_DATA="$HOME/star-trail-sequences"
   ```
 
-  The tests stack every sequence of TIFF or JPEG frames, and a few frames from each sequence of NEF or DNG files, on the graphics card and on the processor.
+  The tests stack every sequence of TIFF or JPEG frames, and a few frames from each sequence of NEF or DNG files. The RAW frames are stacked on the graphics card and on the processor, and the pictures compared.
 - Your own sequences are ideal, especially from camera brands we can't test yet (so far: Nikon NEF and DNG).
 - A public starter set, published as a download with checksums, is *pending*.
 - RAW files never go in git. They're large, and they carry camera serial numbers and sometimes GPS locations.

@@ -6,23 +6,24 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use bytemuck::{Pod, Zeroable};
 use libraw::Layout;
 use wgpu::util::DeviceExt;
 
 use crate::cut_off::{BLOCK, DEPTHS};
 use crate::photo::Frame;
-use crate::raw::colour_at;
+use crate::raw::{RawFrame, colour_at};
 use crate::stack::{Stacker, Trouble};
 use crate::{Picture, demosaic, srgb};
 
-/// The rows in one strip. An even number, so that every strip starts with the same colours.
+/// The rows in one strip. More need more memory on the card, and fewer more work for the margins.
 const ROWS: usize = 512;
 
 /// The planes that developing a RAW frame needs.
 const PLANES: usize = 5;
 
-/// The bytes from one strip's settings to the next. Every card can start reading there.
-const SETTINGS: usize = 512;
+/// The bytes from one strip's [`Settings`] to the next. Every card can start reading there.
+const SETTINGS_APART: usize = 512;
 
 /// No step takes nearly as long, even on a stand-in made of software.
 const LONGEST_STEP: Duration = Duration::from_secs(120);
@@ -56,6 +57,27 @@ struct Strip {
     rows: usize,
     developed: wgpu::Buffer,
     stack: wgpu::Buffer,
+}
+
+/// What the programs have to know about a frame and a strip. `graphics_card.wgsl` has the same `Settings`
+/// and says what each of them is.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Settings {
+    width: u32,
+    height: u32,
+    values_per_point: u32,
+    level_rows: u32,
+    level_columns: u32,
+    left: u32,
+    top: u32,
+    columns: u32,
+    rows: u32,
+    /// WGSL starts what follows at a multiple of 16 bytes.
+    unused: [u32; 3],
+    pattern: [[u32; 4]; 9],
+    zeros: [[u32; 4]; 4],
+    to_srgb: [[f32; 4]; 3],
 }
 
 /// Memory on the card that grows if something larger has to fit.
@@ -97,14 +119,17 @@ impl GraphicsCard {
             ..Default::default()
         };
         if !limits.check_limits(&most) {
-            return Err(Trouble(format!("{} can do too little", about.name)));
+            return Err(Trouble(format!(
+                "{} is too old or too small for this",
+                about.name
+            )));
         }
         let (device, queue) = pollster::block_on(card.request_device(&wgpu::DeviceDescriptor {
             required_limits: limits,
             memory_hints: wgpu::MemoryHints::MemoryUsage,
             ..Default::default()
         }))
-        .map_err(|reason| Trouble(reason.to_string()))?;
+        .map_err(|reason| Trouble(format!("it can't be started ({reason})")))?;
 
         let trouble = Arc::new(Mutex::new(None));
         let remember = {
@@ -116,12 +141,10 @@ impl GraphicsCard {
         };
         let also_remember = remember.clone();
         device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
-            // It can have several lines, which don't fit into a sentence.
-            let error = error.to_string();
-            remember(error.split_whitespace().collect::<Vec<_>>().join(" "));
+            remember(in_plain_words(&error));
         }));
-        device.set_device_lost_callback(move |reason, message| {
-            also_remember(format!("it stopped working ({reason:?}: {message})"));
+        device.set_device_lost_callback(move |_, message| {
+            also_remember(format!("it stopped working ({message})"));
         });
 
         let layout = layout(&device);
@@ -218,15 +241,15 @@ impl GraphicsCard {
                 submission_index,
                 timeout: Some(LONGEST_STEP),
             })
-            .map_err(|reason| Trouble(reason.to_string()))?;
+            .map_err(|_| Trouble("it didn't answer in time".to_owned()))?;
         self.check()
     }
 
     fn resources(&self, number: usize, strip: &Strip) -> wgpu::BindGroup {
         let settings = wgpu::BufferBinding {
             buffer: &self.settings.buffer,
-            offset: (number * SETTINGS) as u64,
-            size: wgpu::BufferSize::new(SETTINGS as u64),
+            offset: (number * SETTINGS_APART) as u64,
+            size: wgpu::BufferSize::new(size_of::<Settings>() as u64),
         };
         let mut entries = vec![wgpu::BindGroupEntry {
             binding: 0,
@@ -264,19 +287,14 @@ impl Stacker for GraphicsCard {
             self.make_strips(width, height);
         }
         let (device, queue) = (&self.device, &self.queue);
-        let settings: Vec<u32> = self
-            .strips
-            .iter()
-            .flat_map(|strip| settings(frame, strip))
-            .collect();
-        self.settings
-            .fill(device, queue, bytemuck::cast_slice(&settings));
-        let values = match frame {
-            Frame::Raw(frame) => &frame.values,
-            Frame::Finished(frame) => &frame.values,
-        };
+        let mut settings = Vec::new();
+        for strip in &self.strips {
+            settings.extend_from_slice(bytemuck::bytes_of(&Settings::new(frame, strip)));
+            settings.resize(settings.len().next_multiple_of(SETTINGS_APART), 0);
+        }
+        self.settings.fill(device, queue, &settings);
         self.values
-            .fill(device, queue, bytemuck::cast_slice(values));
+            .fill(device, queue, bytemuck::cast_slice(frame.values()));
 
         let programs: Vec<_> = match frame {
             Frame::Finished(_) => vec![&self.programs.develop_finished],
@@ -329,9 +347,9 @@ impl Stacker for GraphicsCard {
             commands.copy_buffer_to_buffer(&strip.stack, 0, &copy, 0, None);
             commands.map_buffer_on_submit(&copy, wgpu::MapMode::Read, .., |_| {});
             self.submit(commands)?;
-            let light = copy
-                .get_mapped_range(..)
-                .map_err(|reason| Trouble(reason.to_string()))?;
+            let light = copy.get_mapped_range(..).map_err(|reason| {
+                Trouble(format!("the picture can't be fetched from it ({reason})"))
+            })?;
             picture.light[strip.top * self.width..][..strip.rows * self.width]
                 .copy_from_slice(bytemuck::cast_slice(&light));
         }
@@ -339,51 +357,75 @@ impl Stacker for GraphicsCard {
     }
 }
 
-/// What the programs have to know about a frame and a strip: `Strip` in `graphics_card.wgsl`.
-fn settings(frame: &Frame, strip: &Strip) -> [u32; SETTINGS / 4] {
-    let mut settings = Vec::with_capacity(SETTINGS / 4);
-    let (columns, _) = frame.size();
-    match frame {
-        Frame::Finished(frame) => {
-            settings.extend([frame.width, frame.height, frame.values_per_point, 1, 1]);
-            settings.extend([0, strip.top, columns, strip.rows]);
-        }
-        Frame::Raw(frame) => {
-            settings.extend([frame.width, frame.height, frame.values_per_point]);
-            settings.extend([frame.levels.rows, frame.levels.columns]);
-            settings.extend([frame.crop.left, frame.crop.top + strip.top]);
-            settings.extend([columns, strip.rows]);
+/// What a card reported, in plain words. The rest is for whoever has to find out why.
+fn in_plain_words(reason: &wgpu::Error) -> String {
+    match reason {
+        wgpu::Error::OutOfMemory { .. } => "it ran out of memory".to_owned(),
+        reason => {
+            // It can have several lines, which don't fit into a sentence.
+            let reason = reason.to_string();
+            let words: Vec<_> = reason.split_whitespace().collect();
+            format!("it reported a mistake ({})", words.join(" "))
         }
     }
-    let mut settings: Vec<u32> = settings.into_iter().map(|number| number as u32).collect();
-    settings.resize(12, 0); // the pattern starts at a multiple of four
-    if let Frame::Raw(frame) = frame {
+}
+
+impl Settings {
+    fn new(frame: &Frame, strip: &Strip) -> Self {
+        let (columns, _) = frame.size();
+        let mut settings = Self {
+            values_per_point: frame.values_per_point() as u32,
+            top: strip.top as u32,
+            columns: columns as u32,
+            rows: strip.rows as u32,
+            ..Self::zeroed()
+        };
+        match frame {
+            Frame::Finished(frame) => {
+                (settings.width, settings.height) = (frame.width as u32, frame.height as u32);
+            }
+            Frame::Raw(frame) => settings.add_raw(frame),
+        }
+        settings
+    }
+
+    fn add_raw(&mut self, frame: &RawFrame) {
+        (self.width, self.height) = (frame.width as u32, frame.height as u32);
+        self.level_rows = frame.levels.rows as u32;
+        self.level_columns = frame.levels.columns as u32;
+        self.left = frame.crop.left as u32;
+        self.top += frame.crop.top as u32;
         if frame.layout != Layout::AllColours {
-            let places = (0..36).map(|place| colour_at(frame.layout, place / 6, place % 6) as u32);
-            settings.extend(places);
+            for (place, colour) in self.pattern.as_flattened_mut().iter_mut().enumerate() {
+                *colour = colour_at(frame.layout, place / 6, place % 6) as u32;
+            }
         }
-        settings.resize(12 + 36, 0);
-        let mut first = DEPTHS.len();
-        for zeros in frame.cut_off.iter().flat_map(|cut_off| cut_off.zeros()) {
-            settings.extend([first, zeros.blocks_across, zeros.blocks_down].map(|n| n as u32));
-            settings.push(zeros.noise.unwrap_or(0.0).to_bits());
-            first += zeros.shares.len();
+        if let Some(cut_off) = &frame.cut_off {
+            // `GraphicsCard::develop` writes the shares one after the other, behind the depths.
+            let mut first = DEPTHS.len();
+            for (place, zeros) in self.zeros.iter_mut().zip(cut_off.zeros()) {
+                let [first_share, across, down] =
+                    [first, zeros.blocks_across, zeros.blocks_down].map(|number| number as u32);
+                *place = [
+                    first_share,
+                    across,
+                    down,
+                    zeros.noise.unwrap_or(0.0).to_bits(),
+                ];
+                first += zeros.shares.len();
+            }
         }
-        settings.resize(12 + 36 + 16, 0);
-        for row in frame.to_srgb {
-            settings.extend(row.map(f32::to_bits));
-            settings.push(0);
-        }
+        self.to_srgb = frame
+            .to_srgb
+            .map(|[red, green, blue]| [red, green, blue, 0.0]);
     }
-    settings.resize(SETTINGS / 4, 0);
-    settings.try_into().expect("it was made this long")
 }
 
 impl Room {
     fn new(device: &wgpu::Device, usage: wgpu::BufferUsages) -> Self {
         let usage = usage | wgpu::BufferUsages::COPY_DST;
         Self {
-            buffer: Self::buffer(device, usage, SETTINGS),
+            buffer: Self::buffer(device, usage, SETTINGS_APART),
         }
     }
 
