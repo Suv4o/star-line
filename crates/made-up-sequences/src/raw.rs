@@ -172,6 +172,7 @@ impl Mosaic {
                 kind(32_803),
                 tag(33_421, Value::Short(vec![size, size])), // CFARepeatPatternDim
                 tag(33_422, Value::Byte(colours)),           // CFAPattern
+                tag(50_710, Value::Byte(vec![0, 1, 2])),     // CFAPlaneColor
             ]
         };
         match self {

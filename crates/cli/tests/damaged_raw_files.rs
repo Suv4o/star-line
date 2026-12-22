@@ -21,22 +21,40 @@ fn stack(photos: &Path, out: &Path) -> Command {
     command
 }
 
-/// Stacks one damaged file on the processor. Returns the size of the picture, nothing if the file was
-/// refused by name, or else what went wrong.
-fn stack_alone(damaged: &[u8], folder: &Path) -> Result<Option<(u32, u32)>, String> {
+/// Makes macOS and Linux fill memory with a number before a program gets it. If that changes a result, it
+/// was read before anything was written there, and depends on chance.
+const FILLED_MEMORY: [(&str, &str); 3] = [
+    ("MallocPreScribble", "1"),
+    ("MallocScribble", "1"),
+    ("MALLOC_PERTURB_", "85"),
+];
+
+/// The size of a picture, and its file.
+type Stacked = ((u32, u32), Vec<u8>);
+
+/// Stacks one damaged file on the processor. Returns the picture, nothing if the file was refused by name,
+/// or else what went wrong.
+fn stack_alone(
+    damaged: &[u8],
+    folder: &Path,
+    settings: &[(&str, &str)],
+) -> Result<Option<Stacked>, String> {
     let (photos, out) = (folder.join("photos"), folder.join("out"));
     fs::create_dir_all(&photos).unwrap();
     fs::write(photos.join(FILE), damaged).unwrap();
     let output = stack(&photos, &out)
         .args(["--on", "processor"])
         .env("RAYON_NUM_THREADS", "1") // thousands of runs, and each has very little to do
+        .envs(settings.iter().copied())
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&output.stderr);
     match output.status.code() {
-        Some(0) => Ok(Some(
-            image::image_dimensions(out.join("stack.tif")).unwrap(),
-        )),
+        Some(0) => {
+            let picture = out.join("stack.tif");
+            let size = image::image_dimensions(&picture).unwrap();
+            Ok(Some((size, fs::read(&picture).unwrap())))
+        }
         Some(1) if said.contains(FILE) => Ok(None),
         Some(1) => Err(format!("the file isn't named: {said}")),
         _ => Err(format!("{}: {said}", output.status)),
@@ -124,9 +142,14 @@ fn no_damage_to_the_details_of_a_raw_file_crashes_the_command() {
                 loop {
                     let next = left.lock().unwrap().pop();
                     let Some((what, damaged)) = next else { break };
-                    match stack_alone(&damaged, folder.path()) {
+                    let mut result = stack_alone(&damaged, folder.path(), &[]);
+                    if cfg!(unix) && result != stack_alone(&damaged, folder.path(), &FILLED_MEMORY)
+                    {
+                        result = Err("the result depends on chance".to_owned());
+                    }
+                    match result {
                         Ok(None) => {}
-                        Ok(Some(size)) => {
+                        Ok(Some((size, _))) => {
                             let mut stacked = stacked.lock().unwrap();
                             stacked.entry(size).or_default().push((what, damaged));
                         }
