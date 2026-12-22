@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 image.workspace = true
+libraw.workspace = true
 rayon.workspace = true
 same-file.workspace = true
 serde.workspace = true

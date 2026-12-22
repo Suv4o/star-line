@@ -14,6 +14,13 @@ _Avoid_: Series, set, batch
 One photo in a sequence: a RAW, TIFF or JPEG file.
 _Avoid_: Sub, light, shot, exposure
 
+**RAW file**:
+What the camera's sensor recorded, before the camera made a picture of it. Every brand has its own kind, such as NEF for Nikon, and DNG is a common one.
+
+**Tested camera**:
+A camera of a brand that Star Line has been tried with on real sequences, so far only Nikon. RAW files from other brands open if they can be read, and are marked "not tested yet".
+_Avoid_: Supported
+
 **Test shot**:
 A photo taken while setting up, with different settings or timing from the sequence that follows it.
 
@@ -29,7 +36,7 @@ The saved settings for one sequence, kept in its own file. It points to the phot
 _Avoid_: Session, catalogue
 
 **Report**:
-What the engine found and did for one stack: the frames used, the files it ignored and the time it took. It is written next to the picture.
+What the engine found and did for one stack: the frames used, the cameras, the white balance, the files it ignored and the time it took. It is written next to the picture.
 _Avoid_: Log, summary
 
 ### Trails
@@ -82,6 +89,33 @@ _Avoid_: Composite, merge
 
 **Plain stack**:
 A stack that only keeps the brightest light at each point, with no gaps closed and nothing corrected. Better stacks are measured against it.
+
+### RAW files
+
+**Unpack**:
+To read the numbers a RAW file holds, one per photosite, without changing them.
+_Avoid_: Decode
+
+**Develop**:
+To turn those numbers into a picture: black level, white balance, demosaicing and colour.
+_Avoid_: Convert, process
+
+**Photosite**:
+One point on the sensor. Most sensors record only one colour at each.
+_Avoid_: Pixel (that's a point of the finished picture, with all three colours)
+
+**Black level**:
+The number a photosite gives without any light.
+
+**Cut-off at black**:
+What some cameras do to values below the black level: they save them all as 0. Noise then only ever adds light, and a dark foreground turns purple unless that is undone.
+_Avoid_: Clipping
+
+**White balance**:
+How strongly red, green and blue are multiplied so that white looks white. One is used for the whole sequence, so colours don't jump from frame to frame.
+
+**Demosaicing**:
+Working out the two colours a photosite didn't record from its neighbours.
 
 ### Tests
 

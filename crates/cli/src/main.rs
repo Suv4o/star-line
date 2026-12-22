@@ -7,6 +7,8 @@ use anyhow::Context;
 use clap::{Parser, Subcommand};
 use star_line_engine::Project;
 
+const ISSUES: &str = "https://github.com/Suv4o/star-line/issues";
+
 /// Turns a night of photos into one star-trail picture.
 #[derive(Parser)]
 #[command(name = "star-line", version)]
@@ -17,7 +19,7 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Stack a folder of TIFF or JPEG photos into one picture
+    /// Stack a folder of RAW, TIFF or JPEG photos into one picture
     Stack {
         /// The folder with the photos, or a project file. Nothing in the photo folder is changed
         input: PathBuf,
@@ -51,9 +53,24 @@ fn main() -> anyhow::Result<()> {
         report.stacking_seconds,
         out.display()
     );
+    for camera in &report.cameras {
+        if camera.tested {
+            println!("Camera: {}, tested", camera.name);
+        } else {
+            println!(
+                "Camera: {}, not tested yet. If something looks wrong, please report it: {ISSUES}",
+                camera.name
+            );
+        }
+    }
     if !report.files_ignored.is_empty() {
+        let wanted = if report.cameras.is_empty() {
+            "TIFF or JPEG"
+        } else {
+            "RAW files"
+        };
         println!(
-            "Not used, because they aren't TIFF or JPEG: {} files. The report lists them",
+            "Not used, because they aren't {wanted}: {} files. The report lists them",
             report.files_ignored.len()
         );
     }

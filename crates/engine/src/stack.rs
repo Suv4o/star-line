@@ -3,22 +3,27 @@ use std::time::Instant;
 
 use rayon::prelude::*;
 
+use crate::photo::Reader;
 use crate::{Error, Picture, Project, Report, photo};
 
 /// Makes the plain stack of a project's photos: the brightest light at each point.
 pub fn stack(project: &Project) -> Result<(Picture, Report), Error> {
     let started = Instant::now();
     let folder = photo::find(&project.photos)?;
+    let reader = Reader::new(&folder)?;
     let mut stack: Option<Picture> = None;
     for file in &folder.photos {
-        let photo = photo::read(file)?;
-        let size = (photo.width, photo.height);
-        let stack = stack.get_or_insert_with(|| Picture::black(size.0, size.1));
-        if size != (stack.width, stack.height) {
+        let photo = reader.read(file)?;
+        let Some(stack) = &mut stack else {
+            stack = Some(photo);
+            continue;
+        };
+        let (size, expected) = ((photo.width, photo.height), (stack.width, stack.height));
+        if size != expected {
             return Err(Error::Size {
                 file: file.clone(),
                 size,
-                expected: (stack.width, stack.height),
+                expected,
             });
         }
         keep_brightest(stack, &photo);
@@ -28,6 +33,8 @@ pub fn stack(project: &Project) -> Result<(Picture, Report), Error> {
         version: Report::VERSION,
         frames_used: names(&folder.photos),
         files_ignored: names(&folder.others),
+        cameras: reader.cameras().to_vec(),
+        white_balance: reader.white_balance(),
         stacking_seconds: started.elapsed().as_secs_f64(),
     };
     Ok((stack, report))

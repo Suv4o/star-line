@@ -8,7 +8,7 @@ use std::process::{Command, Output};
 use std::time::{Instant, SystemTime};
 
 use image::{DynamicImage, ImageBuffer, Rgb, Rgba};
-use made_up_sequences::{FileType, MadeUpSequence, Star};
+use made_up_sequences::{Camera, FileType, Foreground, MadeUpSequence, Mosaic, Star};
 use serde_json::json;
 
 type Picture = ImageBuffer<Rgb<u16>, Vec<u16>>;
@@ -59,11 +59,41 @@ fn light(picture: &Picture, (x, y): (f64, f64)) -> Option<[f64; 3]> {
     }))
 }
 
-/// How much of a star's light is at a point, if everything there is sky and that star's own colour.
-fn share_of(star: &Star, sky: [f64; 3], light: [f64; 3]) -> Option<f64> {
+/// How much of a star's light is at a point, if everything there is sky and that star's own colour,
+/// give or take `tolerance`.
+fn share_of(star: &Star, sky: [f64; 3], light: [f64; 3], tolerance: f64) -> Option<f64> {
     let shares = [0, 1, 2].map(|channel| (light[channel] - sky[channel]) / star.colour[channel]);
-    let same = shares.iter().all(|share| (share - shares[0]).abs() < 0.001);
+    let same = shares
+        .iter()
+        .all(|share| (share - shares[0]).abs() < tolerance);
     same.then_some(shares[0])
+}
+
+/// The light in the middle of each frame's piece of a star's trail, where it is inside the picture.
+fn along_the_trail(night: &MadeUpSequence, star: &Star, picture: &Picture) -> Vec<[f64; 3]> {
+    (0..night.frames)
+        .filter_map(|frame| {
+            let middle = night.capture_time(frame) + night.exposure_seconds / 2.0;
+            light(picture, night.star_position(star, middle))
+        })
+        .collect()
+}
+
+/// Checks that there is only sky between the trails. They are 7 px apart, so halfway to the next one is
+/// far enough from both. Light may be off by `tolerance`.
+#[track_caller]
+fn assert_only_sky_between_trails(night: &MadeUpSequence, picture: &Picture, tolerance: f64) {
+    for star in &night.stars {
+        let mut between = star.clone();
+        between.distance += 3.5;
+        for light in along_the_trail(night, &between, picture) {
+            let extra = [0, 1, 2].map(|channel| light[channel] - night.sky[channel]);
+            assert!(
+                extra.iter().all(|extra| extra.abs() < tolerance),
+                "light beside {star:?}: {light:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -78,25 +108,218 @@ fn a_folder_becomes_one_picture_of_every_trail() {
     let picture = picture(out.path());
     assert_eq!(picture.dimensions(), (320, 240));
     for star in &night.stars {
-        // Trails are 7 px apart, so halfway to the next one there is only sky.
-        let mut between = star.clone();
-        between.distance += 3.5;
-        for frame in 0..night.frames {
-            let middle = night.capture_time(frame) + night.exposure_seconds / 2.0;
-            if let Some(light) = light(&picture, night.star_position(star, middle)) {
-                let share = share_of(star, night.sky, light).unwrap_or_else(|| {
-                    panic!("{star:?} changed colour in frame {frame}: {light:?}")
-                });
-                assert!(share > 0.25, "{star:?} is missing from frame {frame}");
-            }
-            if let Some(light) = light(&picture, night.star_position(&between, middle)) {
-                let extra = light[1] - night.sky[1];
-                assert!(
-                    extra.abs() < 0.005,
-                    "light beside {star:?} in frame {frame}"
-                );
-            }
+        for light in along_the_trail(&night, star, &picture) {
+            let share = share_of(star, night.sky, light, 0.001)
+                .unwrap_or_else(|| panic!("{star:?} changed colour: {light:?}"));
+            assert!(share > 0.25, "{star:?} is missing from a frame: {light:?}");
         }
+    }
+    assert_only_sky_between_trails(&night, &picture, 0.005);
+}
+
+/// Checks that every star of a made-up night has its trail, in its own colour. In a RAW file two of the
+/// three colours at each point come from the points around it, so the colour of a small star is only
+/// right on average, along its trail.
+#[track_caller]
+fn assert_every_trail_from_raw(night: &MadeUpSequence, picture: &Picture) {
+    // How far a trail's colour may be off, as a share, and how much light may be beside it. Fujifilm's
+    // pattern has fewer red and blue photosites, further apart, and is worked out in a simpler way.
+    let (off, beside) = match night.camera.mosaic {
+        Mosaic::XTrans => (0.2, 0.12),
+        Mosaic::Bayer | Mosaic::AllColours => (0.12, 0.012),
+    };
+    for star in &night.stars {
+        let trail = along_the_trail(night, star, picture);
+        if trail.len() < 6 {
+            continue; // mostly outside the picture
+        }
+        for light in &trail {
+            let share = (light[1] - night.sky[1]) / star.colour[1];
+            assert!(share > 0.25, "{star:?} is missing from a frame: {light:?}");
+        }
+        let average = [0, 1, 2].map(|colour| {
+            trail.iter().map(|light| light[colour]).sum::<f64>() / trail.len() as f64
+        });
+        assert!(
+            share_of(star, night.sky, average, off).is_some(),
+            "{star:?} changed colour: {average:?}"
+        );
+    }
+    assert_only_sky_between_trails(night, picture, beside);
+}
+
+/// Draws a night with this camera, stacks its RAW files and checks every trail.
+#[track_caller]
+fn assert_stacks_from_raw(camera: Camera) -> (serde_json::Value, String) {
+    let photos = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let night = MadeUpSequence {
+        camera,
+        ..Default::default()
+    };
+    night.write(photos.path(), FileType::Raw).unwrap();
+
+    let output = stack(photos.path(), out.path());
+
+    assert_worked(&output);
+    let picture = picture(out.path());
+    assert_eq!(picture.dimensions(), (320, 240));
+    assert_every_trail_from_raw(&night, &picture);
+    let said = String::from_utf8(output.stdout).unwrap();
+    (report(out.path()), said)
+}
+
+#[test]
+fn raw_files_become_one_picture_of_every_trail() {
+    assert_stacks_from_raw(Camera::default());
+}
+
+#[test]
+fn one_white_balance_is_used_for_the_whole_sequence() {
+    // The camera's automatic white balance wanders, and is right in the middle.
+    let errors = vec![[1.0, 1.0, 1.0], [1.4, 1.0, 0.7], [0.8, 1.0, 1.3]];
+
+    let (report, _) = assert_stacks_from_raw(Camera {
+        white_balance_errors: errors,
+        ..Default::default()
+    });
+
+    // Worked out by hand from the made-up camera's colours: how it sees white, turned upside down.
+    let used: Vec<f64> = serde_json::from_value(report["white_balance"].clone()).unwrap();
+    let by_hand = [2.520, 1.0, 1.259];
+    for (used, by_hand) in used.iter().zip(by_hand) {
+        assert!((used - by_hand).abs() < 0.01, "{used} instead of {by_hand}");
+    }
+}
+
+#[test]
+fn portrait_photos_are_turned_upright() {
+    let photos = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let night = MadeUpSequence {
+        camera: Camera {
+            // A camera that looks up at the sky can lose track of which way it is turned.
+            portrait: vec![true, false, true],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    night.write(photos.path(), FileType::Raw).unwrap();
+
+    assert_worked(&stack(photos.path(), out.path()));
+
+    // The camera was turned anticlockwise, and its picture has to be turned the same way to be upright.
+    // Turning the result clockwise must then give the picture as the sensor saw it.
+    let upright = picture(out.path());
+    assert_eq!(upright.dimensions(), (240, 320));
+    assert_every_trail_from_raw(&night, &image::imageops::rotate90(&upright));
+}
+
+#[test]
+fn the_black_level_follows_each_frame() {
+    assert_stacks_from_raw(Camera {
+        black_levels: vec![600, 1024, 0, 150],
+        ..Default::default()
+    });
+}
+
+#[test]
+fn the_border_around_the_picture_is_cut_off() {
+    assert_stacks_from_raw(Camera {
+        border: 12,
+        ..Default::default()
+    });
+}
+
+#[test]
+fn fujifilm_sensors_are_read() {
+    assert_stacks_from_raw(Camera {
+        mosaic: Mosaic::XTrans,
+        ..Default::default()
+    });
+}
+
+#[test]
+fn raw_files_with_all_three_colours_everywhere_are_read() {
+    assert_stacks_from_raw(Camera {
+        mosaic: Mosaic::AllColours,
+        ..Default::default()
+    });
+}
+
+#[test]
+fn nikon_cameras_are_marked_as_tested_and_others_are_not() {
+    let (report, said) = assert_stacks_from_raw(Camera {
+        maker: "NIKON CORPORATION",
+        model: "NIKON D800",
+        ..Default::default()
+    });
+    assert_eq!(
+        report["cameras"],
+        json!([{ "name": "Nikon D800", "tested": true }])
+    );
+    assert!(said.contains("Nikon D800, tested"), "{said}");
+
+    let (report, said) = assert_stacks_from_raw(Camera {
+        maker: "Canon",
+        model: "Canon EOS 6D",
+        ..Default::default()
+    });
+    assert_eq!(
+        report["cameras"],
+        json!([{ "name": "Canon EOS 6D", "tested": false }])
+    );
+    assert!(said.contains("Canon EOS 6D, not tested yet"), "{said}");
+
+    // A brand that LibRaw doesn't know.
+    let (_, said) = assert_stacks_from_raw(Camera::default());
+    assert!(said.contains("Star Line Made-up, not tested yet"), "{said}");
+}
+
+/// Some cameras cut off everything below black. Noise then only ever adds light in the dark, most of
+/// all in red and blue, which white balance strengthens: a dark foreground turns purple.
+#[test]
+fn dark_foreground_stays_neutral_when_the_camera_cuts_off_at_black() {
+    let foreground = Foreground {
+        top: 120,
+        light: [0.0010; 3],
+    };
+    let foreground_with = |black_level| {
+        let photos = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let night = MadeUpSequence {
+            width: 640,
+            height: 480,
+            foreground: Some(foreground),
+            frames: 1,
+            camera: Camera {
+                black_levels: vec![black_level],
+                noise: 25.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        night.write(photos.path(), FileType::Raw).unwrap();
+        assert_worked(&stack(photos.path(), out.path()));
+        let picture = picture(out.path());
+        let points = (foreground.top + 16..480).flat_map(|y| (0..640).map(move |x| (x, y)));
+        let lights: Vec<_> = points
+            .map(|(x, y)| light(&picture, (x.into(), y.into())).unwrap())
+            .collect();
+        [0, 1, 2].map(|colour| {
+            lights.iter().map(|light| light[colour]).sum::<f64>() / lights.len() as f64
+        })
+    };
+    // The foreground's own light isn't quite the right answer here: noise below zero can't be saved in
+    // the picture, so even a camera that keeps everything shows a little extra. Compare with that camera.
+    let (cut_off, whole) = (foreground_with(0), foreground_with(600));
+
+    for (cut_off, whole) in cut_off.iter().zip(whole) {
+        assert!((cut_off / whole - 1.0).abs() < 0.1, "{cut_off} for {whole}");
+    }
+    for colour in [0, 2] {
+        let (tint, expected) = (cut_off[colour] / cut_off[1], whole[colour] / whole[1]);
+        assert!(tint <= expected, "purple: {cut_off:?} for {whole:?}");
     }
 }
 
@@ -159,6 +382,33 @@ fn the_report_lists_the_frames_used_and_the_time_taken() {
     assert_eq!(report["files_ignored"], json!(["notes.txt"]));
     let seconds = report["stacking_seconds"].as_f64().unwrap();
     assert!(seconds > 0.0 && seconds < whole_run, "{seconds} s");
+}
+
+#[test]
+fn only_the_raw_files_are_used_when_there_are_other_photos_too() {
+    let photos = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let night = MadeUpSequence {
+        frames: 2,
+        ..Default::default()
+    };
+    night.write(photos.path(), FileType::Raw).unwrap();
+    night.write(photos.path(), FileType::Jpeg).unwrap();
+
+    let output = stack(photos.path(), out.path());
+
+    assert_worked(&output);
+    let report = report(out.path());
+    assert_eq!(
+        report["frames_used"],
+        json!(["frame-0001.dng", "frame-0002.dng"])
+    );
+    assert_eq!(
+        report["files_ignored"],
+        json!(["frame-0001.jpg", "frame-0002.jpg"])
+    );
+    let said = String::from_utf8(output.stdout).unwrap();
+    assert!(said.contains("aren't RAW files: 2"), "{said}");
 }
 
 #[test]
@@ -280,17 +530,28 @@ fn results_are_never_saved_in_the_photo_folder() {
     }
 }
 
-/// Spoils a folder of two good frames, and checks that the command stops with these words and leaves
-/// no results.
+/// Spoils a folder of two good TIFF frames, and checks that the command stops with these words and
+/// leaves no results.
 #[track_caller]
 fn assert_refused(spoil: impl Fn(&Path), words: &[&str]) {
+    assert_type_refused(FileType::Tiff16, spoil, words);
+}
+
+/// The same for RAW frames.
+#[track_caller]
+fn assert_raw_refused(spoil: impl Fn(&Path), words: &[&str]) {
+    assert_type_refused(FileType::Raw, spoil, words);
+}
+
+#[track_caller]
+fn assert_type_refused(file_type: FileType, spoil: impl Fn(&Path), words: &[&str]) {
     let photos = tempfile::tempdir().unwrap();
     let out = tempfile::tempdir().unwrap();
     MadeUpSequence {
         frames: 2,
         ..Default::default()
     }
-    .write(photos.path(), FileType::Tiff16)
+    .write(photos.path(), file_type)
     .unwrap();
     spoil(photos.path());
 
@@ -306,7 +567,7 @@ fn a_folder_without_photos_is_refused() {
             fs::remove_file(photos.join("frame-0002.tif")).unwrap();
             fs::write(photos.join("notes.txt"), "cold").unwrap();
         },
-        &["no TIFF or JPEG photos"],
+        &["no RAW, TIFF or JPEG photos"],
     );
 }
 
@@ -341,6 +602,153 @@ fn a_photo_that_is_cut_off_is_named() {
         },
         &["frame-0003.jpg", "cut off"],
     );
+}
+
+/// Changes the bytes of a file.
+fn change(file: &Path, change: impl Fn(&mut Vec<u8>)) {
+    let mut bytes = fs::read(file).unwrap();
+    change(&mut bytes);
+    fs::write(file, bytes).unwrap();
+}
+
+/// Replaces a row of 32-bit numbers.
+fn replace<const LENGTH: usize>(bytes: &mut [u8], old: [i32; LENGTH], new: [i32; LENGTH]) {
+    let (old, new) = (old.map(i32::to_le_bytes), new.map(i32::to_le_bytes));
+    let (old, new) = (old.as_flattened(), new.as_flattened());
+    let at = bytes.windows(old.len()).position(|part| part == old);
+    let at = at.unwrap();
+    bytes[at..at + old.len()].copy_from_slice(new);
+}
+
+/// Changes a number in the details of a TIFF or DNG file.
+fn change_detail(file: &Path, number: u16, value: u16) {
+    change(file, |bytes| {
+        let is_detail = |part: &[u8]| {
+            let (found, rest) = part.split_at(2);
+            found == number.to_le_bytes() && matches!(rest, [3 | 4, 0, 1, 0, 0, 0])
+        };
+        let at = bytes.windows(8).position(is_detail).unwrap();
+        bytes[at + 8..at + 10].copy_from_slice(&value.to_le_bytes());
+    });
+}
+
+#[test]
+fn a_raw_file_that_cannot_be_read_is_named_with_the_reason() {
+    assert_raw_refused(
+        |photos| fs::write(photos.join("frame-0002.dng"), "a letter, not a photo").unwrap(),
+        &["frame-0002.dng", "isn't a RAW file"],
+    );
+    assert_raw_refused(
+        |photos| fs::write(photos.join("frame-0003.CR3"), "").unwrap(),
+        &["frame-0003.CR3", "isn't a RAW file"],
+    );
+    assert_raw_refused(
+        |photos| change_detail(&photos.join("frame-0002.dng"), 259, 52_546), // JPEG XL
+        &["frame-0002.dng", "compressed"],
+    );
+}
+
+#[test]
+fn a_damaged_raw_file_is_named_however_it_is_damaged() {
+    let assert_damage_is_found = |damage: &dyn Fn(&Path)| {
+        assert_raw_refused(
+            |photos| damage(&photos.join("frame-0002.dng")),
+            &["frame-0002.dng", "damaged"],
+        );
+    };
+    // Copying stopped halfway, or it filled up the rest of the file with zeros.
+    assert_damage_is_found(&|file| change(file, |bytes| bytes.truncate(bytes.len() / 2)));
+    assert_damage_is_found(&|file| {
+        change(file, |bytes| {
+            let half = bytes.len() / 2;
+            bytes[half..].fill(0);
+        });
+    });
+    // Values that a camera with a white level of 16,383 can't record.
+    assert_damage_is_found(&|file| {
+        change(file, |bytes| {
+            let half = bytes.len() / 2;
+            bytes[half..half + 64].fill(0xF0);
+        });
+    });
+    // The picture is said to start at row 200 of 240, and to be 240 rows high from there.
+    assert_damage_is_found(&|file| {
+        change(file, |bytes| {
+            replace(bytes, [0, 0, 240, 320], [200, 0, 440, 320])
+        });
+    });
+    // White is darker than black.
+    assert_damage_is_found(&|file| change_detail(file, 50_717, 500));
+    // The camera can't tell red from green.
+    assert_damage_is_found(&|file| {
+        change(file, |bytes| {
+            let red = [8_000, 10_000, -2_500, 10_000, -800, 10_000];
+            let green = [-5_500, 10_000, 13_500, 10_000, 2_200, 10_000];
+            replace(bytes, green, red);
+        });
+    });
+}
+
+#[test]
+fn an_impossible_pattern_of_colours_is_refused() {
+    // A pattern like Fujifilm's, but with a fourth colour, or without any blue.
+    for (blue, instead) in [(2, 3), (2, 1)] {
+        let photos = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let night = MadeUpSequence {
+            frames: 1,
+            camera: Camera {
+                mosaic: Mosaic::XTrans,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let files = night.write(photos.path(), FileType::Raw).unwrap();
+        change(&files[0], |bytes| {
+            let first_rows = [1, 2, 1, 1, 0, 1, 0, 1, 0, 2, 1, 2];
+            let at = bytes.windows(12).position(|part| part == first_rows);
+            let at = at.unwrap();
+            for colour in &mut bytes[at..at + 36] {
+                if *colour == blue {
+                    *colour = instead;
+                }
+            }
+        });
+
+        let output = stack(photos.path(), out.path());
+
+        assert_failed_saying(&output, &["frame-0001.dng", "can't be used yet"]);
+    }
+}
+
+/// macOS lets a program open 256 files at once, and a night can have more frames than that.
+#[cfg(unix)]
+#[test]
+fn a_long_sequence_of_raw_files_needs_few_open_files() {
+    let photos = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let night = MadeUpSequence {
+        width: 64,
+        height: 48,
+        frames: 60,
+        ..Default::default()
+    };
+    night.write(photos.path(), FileType::Raw).unwrap();
+
+    let output = Command::new("sh")
+        .args(["-c", "ulimit -n 40 && exec \"$@\"", "sh"])
+        .arg(env!("CARGO_BIN_EXE_star-line"))
+        .args([
+            "stack".as_ref(),
+            photos.path(),
+            "--out".as_ref(),
+            out.path(),
+        ])
+        .env("RAYON_NUM_THREADS", "4")
+        .output()
+        .unwrap();
+
+    assert_worked(&output);
 }
 
 #[cfg(unix)]

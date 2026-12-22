@@ -17,7 +17,7 @@ pub enum Error {
     UnknownProject { file: PathBuf, version: u32 },
     #[error("can't open the folder {}: {reason}", folder.display())]
     Folder { folder: PathBuf, reason: io::Error },
-    #[error("there are no TIFF or JPEG photos in {}", folder.display())]
+    #[error("there are no RAW, TIFF or JPEG photos in {}", folder.display())]
     NoPhotos { folder: PathBuf },
     #[error("can't read {}: {reason}", file.display())]
     Photo { file: PathBuf, reason: String },

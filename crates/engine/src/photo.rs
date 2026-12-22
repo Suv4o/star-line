@@ -7,17 +7,38 @@ use std::path::{Path, PathBuf};
 use image::{DynamicImage, ImageError, ImageFormat, ImageReader, Limits};
 use rayon::prelude::*;
 
-use crate::{Error, Picture, srgb};
+use crate::raw::Developer;
+use crate::{Camera, Error, Picture, srgb};
 
-const FILE_TYPES: [&str; 4] = ["tif", "tiff", "jpg", "jpeg"];
+const FINISHED_FILE_TYPES: [&str; 4] = ["tif", "tiff", "jpg", "jpeg"];
+
+/// The endings of RAW files, brand by brand. A kind that can't be read is refused with a reason, which
+/// is better than not finding it.
+const RAW_FILE_TYPES: [&str; 28] = [
+    "dng", "raw", // several brands
+    "nef", "nrw", // Nikon
+    "cr2", "cr3", "crw", // Canon
+    "arw", "sr2", "srf", // Sony
+    "raf", // Fujifilm
+    "rw2", "rwl", // Panasonic, Leica
+    "orf", "ori", // OM System, Olympus
+    "pef", // Pentax
+    "srw", // Samsung
+    "3fr", "fff", // Hasselblad
+    "iiq", "mos", "mef", // Phase One, Leaf, Mamiya
+    "dcr", "kdc", // Kodak
+    "erf", "mrw", "x3f", "gpr", // Epson, Minolta, Sigma, GoPro
+];
 
 /// The most memory one photo may take, so that a damaged file can't ask for all of it.
 const MOST_MEMORY: u64 = 4 << 30;
 
 /// The files directly inside a photo folder, sorted by name.
 pub(crate) struct Folder {
-    /// The TIFF and JPEG files. There is at least one.
+    /// The RAW files or, if there are none, the TIFF and JPEG files. There is at least one.
     pub photos: Vec<PathBuf>,
+    /// Whether the photos are RAW files.
+    pub raw: bool,
     /// All other files, except hidden ones.
     pub others: Vec<PathBuf>,
 }
@@ -35,13 +56,25 @@ pub(crate) fn find(folder: &Path) -> Result<Folder, Error> {
         }
     }
     files.sort();
-    let (photos, others): (Vec<_>, Vec<_>) = files.into_iter().partition(|file| is_photo(file));
+    // With RAW and JPEG versions of the same frames, only the better ones count.
+    let raw = files.iter().any(|file| has_type(file, &RAW_FILE_TYPES));
+    let wanted: &[&str] = if raw {
+        &RAW_FILE_TYPES
+    } else {
+        &FINISHED_FILE_TYPES
+    };
+    let (photos, others): (Vec<_>, Vec<_>) =
+        files.into_iter().partition(|file| has_type(file, wanted));
     if photos.is_empty() {
         return Err(Error::NoPhotos {
             folder: folder.to_owned(),
         });
     }
-    Ok(Folder { photos, others })
+    Ok(Folder {
+        photos,
+        raw,
+        others,
+    })
 }
 
 /// macOS leaves hidden files like `._DSC_0001.JPG` on memory cards. They aren't photos.
@@ -50,16 +83,57 @@ fn is_hidden(file: &Path) -> bool {
         .is_some_and(|name| name.as_encoded_bytes().starts_with(b"."))
 }
 
-fn is_photo(file: &Path) -> bool {
+fn has_type(file: &Path, types: &[&str]) -> bool {
     file.extension().is_some_and(|extension| {
-        FILE_TYPES
+        types
             .iter()
             .any(|known| extension.eq_ignore_ascii_case(known))
     })
 }
 
-/// Reads a photo and turns it back into linear light.
-pub(crate) fn read(file: &Path) -> Result<Picture, Error> {
+/// Reads the photos of one sequence.
+pub(crate) enum Reader {
+    Raw(Developer),
+    /// TIFF and JPEG.
+    Finished,
+}
+
+impl Reader {
+    pub fn new(folder: &Folder) -> Result<Self, Error> {
+        if folder.raw {
+            Developer::new(&folder.photos).map(Reader::Raw)
+        } else {
+            Ok(Reader::Finished)
+        }
+    }
+
+    /// The cameras that took the RAW files. Other photos don't tell reliably.
+    pub fn cameras(&self) -> &[Camera] {
+        match self {
+            Reader::Raw(developer) => &developer.cameras,
+            Reader::Finished => &[],
+        }
+    }
+
+    /// The white balance used for RAW files. Other photos keep the one they were saved with.
+    pub fn white_balance(&self) -> Option<[f32; 3]> {
+        match self {
+            Reader::Raw(developer) => Some(developer.white_balance),
+            Reader::Finished => None,
+        }
+    }
+
+    /// Reads a photo as linear light.
+    pub fn read(&self, file: &Path) -> Result<Picture, Error> {
+        match self {
+            Reader::Raw(developer) => developer.read(file),
+            Reader::Finished => read_finished(file),
+        }
+    }
+}
+
+/// Reads a TIFF or JPEG and turns it back into linear light.
+fn read_finished(file: &Path) -> Result<Picture, Error> {
     let photo = decode(file).map_err(|reason| Error::Photo {
         file: file.to_owned(),
         reason,

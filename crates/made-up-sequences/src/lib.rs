@@ -12,6 +12,7 @@
 //! off by default, and read it in the one stage it belongs to. Sequences without it stay the same.
 
 mod photo;
+mod raw;
 
 use std::f64::consts::TAU;
 use std::io;
@@ -19,6 +20,7 @@ use std::path::{Path, PathBuf};
 
 pub use photo::FileType;
 use photo::Photo;
+pub use raw::{Camera, Mosaic};
 
 /// The time the sky takes to turn around once.
 const SIDEREAL_DAY_SECONDS: f64 = 86_164.090_5;
@@ -38,6 +40,15 @@ pub struct Star {
     pub colour: [f64; 3],
 }
 
+/// The land below the sky. It hides the stars behind it.
+#[derive(Clone, Copy, Debug)]
+pub struct Foreground {
+    /// The first row of the picture that belongs to it.
+    pub top: u32,
+    /// Its linear light, the same everywhere.
+    pub light: [f64; 3],
+}
+
 /// The settings for one made-up sequence. Positions are in pixels from the centre of the top-left
 /// pixel, and light is linear, from 0 (black) to 1 (white).
 #[derive(Clone, Debug)]
@@ -49,10 +60,13 @@ pub struct MadeUpSequence {
     pub stars: Vec<Star>,
     /// The light of the empty sky.
     pub sky: [f64; 3],
+    pub foreground: Option<Foreground>,
     pub frames: u32,
     pub exposure_seconds: f64,
     /// The time between the end of one exposure and the start of the next.
     pub dead_seconds: f64,
+    /// What takes the photos, if they are RAW files.
+    pub camera: Camera,
 }
 
 /// A clear two-hour night: 24 frames of 5 minutes, with trails 7 px apart and nothing within 10 px of
@@ -73,9 +87,11 @@ impl Default for MadeUpSequence {
             pole: (190.0, 100.0),
             stars,
             sky: [0.010, 0.012, 0.020],
+            foreground: None,
             frames: 24,
             exposure_seconds: 298.0,
             dead_seconds: 2.0,
+            camera: Camera::default(),
         }
     }
 }
@@ -88,6 +104,8 @@ impl MadeUpSequence {
                 let name = format!("frame-{:04}.{}", frame + 1, file_type.extension());
                 let file = folder.join(name);
                 let photo = Photo {
+                    number: frame,
+                    camera: &self.camera,
                     width: self.width,
                     height: self.height,
                     light: self.light(frame),
@@ -118,6 +136,10 @@ impl MadeUpSequence {
         let mut light = vec![self.sky; self.width as usize * self.height as usize];
         for star in &self.stars {
             self.add_star(star, frame, &mut light);
+        }
+        if let Some(foreground) = self.foreground {
+            let first = foreground.top as usize * self.width as usize;
+            light[first..].fill(foreground.light);
         }
         light
     }

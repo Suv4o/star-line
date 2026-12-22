@@ -9,12 +9,16 @@ use exif::{Field, In, Tag, Value};
 use image::codecs::jpeg::JpegEncoder;
 use image::{ExtendedColorType, ImageEncoder};
 
+use crate::Camera;
+
 /// The kind of file a sequence is written as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileType {
     Tiff8,
     Tiff16,
     Jpeg,
+    /// A DNG from the sequence's [`Camera`].
+    Raw,
 }
 
 impl FileType {
@@ -22,12 +26,16 @@ impl FileType {
         match self {
             FileType::Tiff8 | FileType::Tiff16 => "tif",
             FileType::Jpeg => "jpg",
+            FileType::Raw => "dng",
         }
     }
 }
 
 /// One frame, ready to be saved.
-pub(crate) struct Photo {
+pub(crate) struct Photo<'a> {
+    /// Frames count from 0.
+    pub number: u32,
+    pub camera: &'a Camera,
     pub width: u32,
     pub height: u32,
     /// Linear light, row by row from the top left.
@@ -36,12 +44,13 @@ pub(crate) struct Photo {
     pub capture_time: f64,
 }
 
-impl Photo {
+impl Photo<'_> {
     pub fn write(&self, file: &Path, file_type: FileType) -> io::Result<()> {
         match file_type {
             FileType::Tiff8 => self.write_tiff(file, 8, &self.samples_8_bit()),
             FileType::Tiff16 => self.write_tiff(file, 16, &self.samples_16_bit()),
             FileType::Jpeg => self.write_jpeg(file, &self.samples_8_bit()),
+            FileType::Raw => self.camera.write(self, file),
         }
     }
 
@@ -85,7 +94,7 @@ impl Photo {
 
     /// The details a camera writes next to the picture. The first frame is taken on
     /// 10 January 2024 at 20:00:00.
-    fn details(&self) -> Vec<Field> {
+    pub fn details(&self) -> Vec<Field> {
         let milliseconds = (self.capture_time * 1000.0).round() as u64;
         let seconds = 20 * 3600 + milliseconds / 1000;
         let time = format!(
@@ -106,7 +115,7 @@ impl Photo {
 }
 
 /// A TIFF file with these fields. Without samples it is what a JPEG carries as its details.
-fn tiff(fields: &[Field], samples: Option<&[u8]>) -> io::Result<Vec<u8>> {
+pub(crate) fn tiff(fields: &[Field], samples: Option<&[u8]>) -> io::Result<Vec<u8>> {
     let strips = samples.map(|samples| [samples]);
     let mut writer = Writer::new();
     fields.iter().for_each(|field| writer.push_field(field));
@@ -118,7 +127,7 @@ fn tiff(fields: &[Field], samples: Option<&[u8]>) -> io::Result<Vec<u8>> {
     Ok(file.into_inner())
 }
 
-fn field(tag: Tag, value: Value) -> Field {
+pub(crate) fn field(tag: Tag, value: Value) -> Field {
     Field {
         tag,
         ifd_num: In::PRIMARY,
@@ -126,7 +135,7 @@ fn field(tag: Tag, value: Value) -> Field {
     }
 }
 
-fn text(text: String) -> Value {
+pub(crate) fn text(text: String) -> Value {
     Value::Ascii(vec![text.into_bytes()])
 }
 

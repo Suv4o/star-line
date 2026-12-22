@@ -45,6 +45,7 @@ Outside the loop, `/research` writes a note that cites a primary source for ever
    ```
 
 3. Install Rust with [rustup](https://rustup.rs). It reads `rust-toolchain.toml` and fetches what the project needs the first time you build.
+4. LibRaw, which reads RAW files, is C++ and is compiled along with the rest, so you need a C++ compiler too: Xcode's command-line tools on macOS (`xcode-select --install`), the C++ build tools for Visual Studio on Windows, or `g++` on Linux.
 
 ## Build and test
 
@@ -62,13 +63,13 @@ cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 ```
 
-To try the command, stack a folder of TIFF or JPEG photos:
+To try the command, stack a folder of RAW, TIFF or JPEG photos:
 
 ```bash
 cargo run --release -- stack path/to/photos --out target/results
 ```
 
-`target/results` then holds the picture (`stack.tif`, 16 bits per colour) and what the engine did (`report.json`). Earlier results there are replaced. Nothing is ever written to the photo folder. Photos are read as sRGB; other colour profiles and the camera's rotation tag are ignored for now.
+`target/results` then holds the picture (`stack.tif`, 16 bits per colour) and what the engine did (`report.json`). Earlier results there are replaced. Nothing is ever written to the photo folder. If the folder has RAW files, only those are used. TIFF and JPEG photos are read as sRGB; other colour profiles and their rotation tag are ignored for now.
 
 No photos at hand? Draw a made-up night first and stack that:
 
@@ -94,10 +95,14 @@ Star Line is developed against real star-trail sequences: hundreds of RAW frames
   export STAR_LINE_TEST_DATA="$HOME/star-trail-sequences"
   ```
 
-  For now the tests use the folders that hold TIFF or JPEG frames.
+  The tests stack every sequence of TIFF or JPEG frames, and a few frames from each sequence of NEF or DNG files.
 - Your own sequences are ideal, especially from camera brands we can't test yet (so far: Nikon NEF and DNG).
 - A public starter set, published as a download with checksums, is *pending*.
 - RAW files never go in git. They're large, and they carry camera serial numbers and sometimes GPS locations.
+
+## LibRaw
+
+`crates/libraw/LibRaw` holds the source of [LibRaw](https://www.libraw.org) 0.22.3, exactly as published, without the parts we don't build. We use it only to unpack RAW files: black level, white balance, colour and demosaicing are in `crates/engine`. To move to a newer release, replace the files and folders that are there with the ones of the same name from the release, and change the number above.
 
 ## Branches, commits and pull requests
 
