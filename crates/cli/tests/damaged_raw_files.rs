@@ -1,6 +1,7 @@
 //! Damages RAW files in thousands of ways. The command may stack such a file or refuse it by name, but
 //! it may never crash.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -11,25 +12,68 @@ use made_up_sequences::{Camera, FileType, MadeUpSequence, Mosaic};
 
 const FILE: &str = "frame-0001.dng";
 
-/// What went wrong with one damaged file, if anything did.
-fn problem_with(damaged: &[u8], on: &[&str], folder: &Path) -> Option<String> {
-    let photos = folder.join("photos");
+/// What was done to a file, and the file after that.
+type Damaged = (String, Vec<u8>);
+
+fn stack(photos: &Path, out: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_star-line"));
+    command.arg("stack").arg(photos).arg("--out").arg(out);
+    command
+}
+
+/// Stacks one damaged file on the processor. Returns the size of the picture, nothing if the file was
+/// refused by name, or else what went wrong.
+fn stack_alone(damaged: &[u8], folder: &Path) -> Result<Option<(u32, u32)>, String> {
+    let (photos, out) = (folder.join("photos"), folder.join("out"));
     fs::create_dir_all(&photos).unwrap();
     fs::write(photos.join(FILE), damaged).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_star-line"))
-        .args(["stack".as_ref(), &*photos, "--out".as_ref()])
-        .arg(folder.join("out"))
-        .args(on)
+    let output = stack(&photos, &out)
+        .args(["--on", "processor"])
         .env("RAYON_NUM_THREADS", "1") // thousands of runs, and each has very little to do
         .output()
         .unwrap();
     let said = String::from_utf8_lossy(&output.stderr);
     match output.status.code() {
-        Some(0) => None,
-        Some(1) if said.contains(FILE) => None,
-        Some(1) => Some(format!("the file isn't named: {said}")),
-        _ => Some(format!("{}: {said}", output.status)),
+        Some(0) => Ok(Some(
+            image::image_dimensions(out.join("stack.tif")).unwrap(),
+        )),
+        Some(1) if said.contains(FILE) => Ok(None),
+        Some(1) => Err(format!("the file isn't named: {said}")),
+        _ => Err(format!("{}: {said}", output.status)),
     }
+}
+
+/// Stacks damaged files together, on the graphics card if there is one. Returns what went wrong and with
+/// which file, if anything did.
+fn problem_together(damaged: &[Damaged]) -> Option<String> {
+    let folder = tempfile::tempdir().unwrap();
+    let (photos, out) = (folder.path().join("photos"), folder.path().join("out"));
+    fs::create_dir(&photos).unwrap();
+    for (number, (_, file)) in damaged.iter().enumerate() {
+        fs::write(photos.join(format!("{number:04}.dng")), file).unwrap();
+    }
+    let output = stack(&photos, &out).output().unwrap();
+    let problem = if output.status.success() {
+        // The processor takes over from a card in trouble, so only the report tells.
+        let report = fs::read(out.join("report.json")).unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&report).unwrap();
+        report["graphics_card_trouble"].as_str()?.to_owned()
+    } else {
+        let said = String::from_utf8_lossy(&output.stderr);
+        format!("{}: {said}", output.status)
+    };
+    let (first, second) = damaged.split_at(damaged.len() / 2);
+    let in_a_half = [first, second]
+        .into_iter()
+        .filter(|half| !half.is_empty() && half.len() < damaged.len())
+        .find_map(problem_together);
+    in_a_half.or_else(|| {
+        let what = match damaged {
+            [(what, _)] => what.clone(),
+            _ => format!("{} files together, not one alone", damaged.len()),
+        };
+        Some(format!("{what}: {problem}"))
+    })
 }
 
 /// Every byte before the values of the photosites is replaced: what the file says about its size, its
@@ -62,13 +106,7 @@ fn no_damage_to_the_details_of_a_raw_file_crashes_the_command() {
                 if healthy[at] != value {
                     let mut damaged = healthy.clone();
                     damaged[at] = value;
-                    let what = format!("{mosaic:?}, byte {at} is {value}");
-                    if value == 255 {
-                        // Starting the graphics card takes longer than all the rest, so it gets only
-                        // these.
-                        damages.push((what.clone(), &[][..], damaged.clone()));
-                    }
-                    damages.push((what, &["--on", "processor"], damaged));
+                    damages.push((format!("{mosaic:?}, byte {at} is {value}"), damaged));
                 }
             }
         }
@@ -78,27 +116,36 @@ fn no_damage_to_the_details_of_a_raw_file_crashes_the_command() {
 
     let left = Mutex::new(damages);
     let problems = Mutex::new(Vec::new());
+    let stacked = Mutex::new(BTreeMap::<_, Vec<Damaged>>::new());
     thread::scope(|scope| {
         for _ in 0..thread::available_parallelism().map_or(4, usize::from) {
             scope.spawn(|| {
                 let folder = tempfile::tempdir().unwrap();
                 loop {
                     let next = left.lock().unwrap().pop();
-                    let Some((what, on, damaged)) = next else {
-                        break;
-                    };
-                    if let Some(problem) = problem_with(&damaged, on, folder.path()) {
-                        problems
-                            .lock()
-                            .unwrap()
-                            .push(format!("{what} {on:?}: {problem}"));
+                    let Some((what, damaged)) = next else { break };
+                    match stack_alone(&damaged, folder.path()) {
+                        Ok(None) => {}
+                        Ok(Some(size)) => {
+                            let mut stacked = stacked.lock().unwrap();
+                            stacked.entry(size).or_default().push((what, damaged));
+                        }
+                        Err(problem) => problems.lock().unwrap().push(format!("{what}: {problem}")),
                     }
                 }
             });
         }
     });
 
-    let problems = problems.into_inner().unwrap();
+    let mut problems = problems.into_inner().unwrap();
+    // Starting the graphics card takes far longer than one of these files does, so it gets all of the same
+    // size at once.
+    let stacked = stacked.into_inner().unwrap();
+    problems.extend(
+        stacked
+            .values()
+            .filter_map(|same_size| problem_together(same_size)),
+    );
     let some = &problems[..problems.len().min(5)];
     assert!(
         problems.is_empty(),
