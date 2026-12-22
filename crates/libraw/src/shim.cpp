@@ -2,9 +2,12 @@
 //
 // Serial numbers and locations stay behind here: nothing in this file passes them on.
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <map>
 #include <new>
+#include <set>
 
 #include "libraw/libraw.h"
 
@@ -30,6 +33,72 @@ const float (*daylight_matrix(const libraw_data_t &file))[3] {
   }
   return file.color.cam_xyz;
 }
+
+// Finds colour patterns that LibRaw can't work out. It looks up each colour of a pattern in a table, but
+// only fills in the colours it expects. If a damaged file names another one, LibRaw 0.22.3 takes whatever
+// was in memory there, and the same file is accepted one time and refused the next.
+class ColourPatterns {
+public:
+  explicit ColourPatterns(const LibRaw &raw) : raw(raw) {}
+
+  // LibRaw calls this for every tag, right before it reads the tag itself.
+  static void look(void *patterns, int tag, int, int length, unsigned, void *file, INT64) {
+    static_cast<ColourPatterns *>(patterns)->look(tag, length,
+                                                  *static_cast<LibRaw_abstract_datastream *>(file));
+  }
+
+  bool make_sense() const {
+    return std::all_of(patterns.begin(), patterns.end(),
+                       [](const std::pair<const int, Pattern> &found) { return found.second.makes_sense; });
+  }
+
+private:
+  struct Pattern {
+    std::set<int> named, expected;
+    bool makes_sense;
+  };
+
+  // The rules are those of `parse_tiff_ifd` in LibRaw's `tiff.cpp`.
+  void look(int tag, int length, LibRaw_abstract_datastream &file) {
+    const int cfa_pattern = 33422, kodak_pattern = 64777, cfa_plane_color = 50710;
+    // LibRaw adds the number of the directory, or 3 for Panasonic's. The same tags elsewhere mean nothing.
+    const int kind = tag & 0xffff, directory = tag >> 16;
+    const bool is_directory = directory == 3 || (directory > 0 && directory % 16 == 0);
+    const bool is_pattern = kind == cfa_pattern || kind == kodak_pattern;
+    if (!is_directory || !(is_pattern || kind == cfa_plane_color) || length <= 0)
+      return;
+    // Fujifilm's pattern of six by six is read in another way, which always works.
+    const bool is_x_trans = raw.imgdata.idata.filters == 9;
+    if ((is_x_trans && kind != kodak_pattern) || (is_pattern && length == 36))
+      return;
+
+    uint8_t found[16];
+    const int most = is_pattern ? 16 : 4;
+    const int count = length < most ? length : most;
+    const bool is_whole = file.read(found, 1, count) == count;
+    const std::set<int> colours(found, found + (is_whole ? count : 0));
+    Pattern &pattern = patterns[directory];
+    if (is_pattern) {
+      pattern.named = colours;
+      const std::set<int> cmy = {3, 4, 5}, gmcy = {1, 3, 4, 5};
+      const std::set<int> counted(colours.begin(), colours.upper_bound(31));
+      if (counted == cmy || counted == gmcy)
+        pattern.expected.insert(counted.begin(), counted.end());
+      else // as many as there are, from 0 on
+        for (int colour = 0; colour < 4 && colour < int(counted.size()); colour++)
+          pattern.expected.insert(colour);
+    } else {
+      pattern.expected.insert(colours.begin(), colours.end());
+    }
+    pattern.makes_sense =
+        is_whole && !pattern.named.empty() &&
+        std::includes(pattern.expected.begin(), pattern.expected.end(), pattern.named.begin(),
+                      pattern.named.end());
+  }
+
+  const LibRaw &raw;
+  std::map<int, Pattern> patterns; // by directory
+};
 
 } // namespace
 
@@ -81,7 +150,12 @@ void star_line_raw_free(LibRaw *raw) { delete raw; }
 int star_line_raw_open(LibRaw *raw, const path_char *file, StarLineDetails *details) {
   int result;
   try {
+    ColourPatterns patterns(*raw);
+    raw->set_exifparser_handler(ColourPatterns::look, &patterns);
     result = raw->open_file(file);
+    raw->set_exifparser_handler(nullptr, nullptr);
+    if (result == LIBRAW_SUCCESS && !patterns.make_sense())
+      result = LIBRAW_DATA_ERROR;
   } catch (...) {
     return LIBRAW_UNSPECIFIED_ERROR;
   }
