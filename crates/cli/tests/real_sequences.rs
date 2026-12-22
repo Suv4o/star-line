@@ -10,8 +10,11 @@ use image::{ImageBuffer, Rgb};
 
 type Picture = ImageBuffer<Rgb<u16>, Vec<u16>>;
 
-/// The sequences with TIFF or JPEG frames, each with its frames in order.
-fn sequences() -> Vec<(PathBuf, Vec<PathBuf>)> {
+const RAW: [&str; 2] = [".nef", ".dng"];
+const FINISHED: [&str; 4] = [".tif", ".tiff", ".jpg", ".jpeg"];
+
+/// The sequences whose frames are of these types, each with its frames in order.
+fn sequences(types: &[&str]) -> Vec<(PathBuf, Vec<PathBuf>)> {
     let parent = env::var_os("STAR_LINE_TEST_DATA").filter(|parent| !parent.is_empty());
     let Some(parent) = parent else {
         println!("skipped: STAR_LINE_TEST_DATA isn't set");
@@ -21,14 +24,20 @@ fn sequences() -> Vec<(PathBuf, Vec<PathBuf>)> {
         .into_iter()
         .filter(|folder| folder.is_dir())
         .map(|folder| {
-            let mut frames = files(&folder);
-            frames.retain(|file| is_photo(file));
-            (folder, frames)
+            let all = files(&folder);
+            // Next to RAW files, other photos aren't used.
+            let used = if all.iter().any(|file| is_photo(file, &RAW)) {
+                &RAW[..]
+            } else {
+                &FINISHED[..]
+            };
+            let is_wanted = |file: &PathBuf| used == types && is_photo(file, types);
+            (folder, all.into_iter().filter(is_wanted).collect())
         })
-        .filter(|(_, frames)| !frames.is_empty())
+        .filter(|(_, frames): &(_, Vec<_>)| !frames.is_empty())
         .collect();
     if found.is_empty() {
-        println!("skipped: no TIFF or JPEG sequences in {}", parent.display());
+        println!("skipped: no {types:?} sequences in {}", parent.display());
     }
     found
 }
@@ -40,44 +49,54 @@ fn files(folder: &Path) -> Vec<PathBuf> {
     files
 }
 
-fn is_photo(file: &Path) -> bool {
+fn is_photo(file: &Path, types: &[&str]) -> bool {
     let name = file.file_name().unwrap().to_string_lossy().to_lowercase();
-    let known = [".tif", ".tiff", ".jpg", ".jpeg"];
-    !name.starts_with('.') && known.iter().any(|end| name.ends_with(end))
+    !name.starts_with('.') && types.iter().any(|end| name.ends_with(end))
+}
+
+/// Makes a photo appear in another folder. Windows lets only some users make links, so there it is a copy.
+fn link(photo: &Path, place: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(photo.canonicalize().unwrap(), place).unwrap();
+    #[cfg(not(unix))]
+    fs::copy(photo, place).map(drop).unwrap();
 }
 
 fn open(file: &Path) -> Picture {
     image::open(file).unwrap().into_rgb16()
 }
 
+/// Stacks a folder and returns the picture and the report.
+#[track_caller]
+fn stack(folder: &Path) -> (Picture, serde_json::Value) {
+    let out = tempfile::tempdir().unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_star-line"))
+        .args(["stack".as_ref(), folder, "--out".as_ref(), out.path()])
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}: {}",
+        folder.display(),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let report = fs::read_to_string(out.path().join("report.json")).unwrap();
+    (
+        open(&out.path().join("stack.tif")),
+        serde_json::from_str(&report).unwrap(),
+    )
+}
+
 #[test]
 fn no_light_is_lost_from_real_sequences() {
-    for (folder, frames) in sequences() {
-        let out = tempfile::tempdir().unwrap();
-        let run = Command::new(env!("CARGO_BIN_EXE_star-line"))
-            .args([
-                "stack".as_ref(),
-                folder.as_path(),
-                "--out".as_ref(),
-                out.path(),
-            ])
-            .output()
-            .unwrap();
+    for (folder, frames) in sequences(&FINISHED) {
         let name = folder.display();
-        assert!(
-            run.status.success(),
-            "{name}: {}",
-            String::from_utf8_lossy(&run.stderr)
-        );
-
-        let report = fs::read_to_string(out.path().join("report.json")).unwrap();
-        let report: serde_json::Value = serde_json::from_str(&report).unwrap();
+        let (stack, report) = stack(&folder);
         let used = report["frames_used"].as_array().unwrap().len();
         assert_eq!(used, frames.len(), "{name}: frames used");
         println!("{name}: {used} frames in {} s", report["stacking_seconds"]);
 
         // The first, middle and last frame: nowhere brighter than the stack in all three colours.
-        let stack = open(&out.path().join("stack.tif"));
         for frame in [0, frames.len() / 2, frames.len() - 1] {
             let frame = &frames[frame];
             let photo = open(frame);
@@ -86,6 +105,52 @@ fn no_light_is_lost_from_real_sequences() {
                 .pixels()
                 .zip(stack.pixels())
                 .filter(|(photo, stack)| (0..3).all(|channel| photo[channel] > stack[channel]))
+                .count();
+            assert_eq!(
+                lost,
+                0,
+                "{}: points missing from the stack",
+                frame.display()
+            );
+        }
+    }
+}
+
+/// RAW frames take longer, so this uses a few from each sequence, spread over the night.
+#[test]
+fn no_light_is_lost_from_real_raw_sequences() {
+    const FRAMES: usize = 6;
+    for (folder, frames) in sequences(&RAW) {
+        let name = folder.display();
+        let some = tempfile::tempdir().unwrap();
+        let mut alone = Vec::new();
+        let last = FRAMES.min(frames.len()) - 1;
+        for place in 0..=last {
+            let frame = &frames[place * (frames.len() - 1) / last.max(1)];
+            let folder = tempfile::tempdir().unwrap();
+            for folder in [&some, &folder] {
+                link(frame, &folder.path().join(frame.file_name().unwrap()));
+            }
+            alone.push((frame, folder));
+        }
+        let (whole, report) = stack(some.path());
+        println!("{name}: {}, {}", report["cameras"], report["white_balance"]);
+
+        for (frame, folder) in [&alone[0], &alone[last / 2], &alone[last]] {
+            let (photo, _) = stack(folder.path());
+            assert_eq!(photo.dimensions(), whole.dimensions(), "{name}: size");
+            // On its own a frame has its own white balance, so its colours differ a little. Compare all
+            // three: a hot pixel can have a lot of one and less than none of another.
+            let light = |value: u16| (f32::from(value) / f32::from(u16::MAX)).powf(2.2);
+            let lost = photo
+                .pixels()
+                .zip(whole.pixels())
+                .filter(|(photo, stack)| {
+                    (0..3).all(|channel| {
+                        let light_in_photo = light(photo[channel]);
+                        light_in_photo > 0.02 && light_in_photo > 2.0 * light(stack[channel])
+                    })
+                })
                 .count();
             assert_eq!(
                 lost,

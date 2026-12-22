@@ -19,6 +19,7 @@ fn quarter_turn() -> MadeUpSequence {
         frames: 2,
         exposure_seconds: 10.0,
         dead_seconds: 21_531.0,
+        ..Default::default()
     }
 }
 
