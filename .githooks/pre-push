@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Star Line pre-push guard: blocks commits that mention words you keep private, such as where your
+# photos were taken. It does nothing until you name a file with one word or phrase per line:
+#   git config star-line.private-words /path/to/words.txt
+# It reads commit messages, names, file names and added text. It can't look inside pictures.
+set -euo pipefail
+
+remote=$1
+words=$(git config --type=path star-line.private-words || true)
+[[ -n $words ]] || exit 0
+
+if [[ ! -r $words ]]; then
+  echo "pre-push: can't read the list of private words: $words" >&2
+  exit 1
+fi
+# An empty line would match everything, so leave those out, and comments too.
+patterns=$(tr -d '\r' <"$words" | grep -vE '^[[:space:]]*(#|$)' || true)
+if [[ -z $patterns ]]; then
+  echo "pre-push: the list of private words is empty: $words" >&2
+  exit 1
+fi
+
+fail=0
+check() { # what it is, then its text
+  local found
+  if found=$(grep -iF -e "$patterns" <<<"$2"); then
+    echo "pre-push: private words in $1:" >&2
+    head -5 <<<"$found" | cut -c1-200 | sed 's/^/    /' >&2
+    fail=1
+  fi
+}
+
+# Each text is read into a variable first, so that a failing git command stops the push too.
+while read -r _ local_sha remote_ref _; do
+  [[ $local_sha =~ ^0+$ ]] && continue # a branch is being deleted
+  check "the name $remote_ref" "$remote_ref"
+  commits=$(git rev-list "$local_sha" --not --remotes="$remote")
+  for commit in $commits; do
+    message=$(git show -s --format='%an <%ae>%n%cn <%ce>%n%B' "$commit")
+    files=$(git show -m --format= --name-only --diff-filter=d "$commit")
+    changes=$(git show -m --format= --unified=0 --no-color --no-ext-diff "$commit")
+    added=$(grep '^+' <<<"$changes" || true)
+    check "the message or author of ${commit:0:7}" "$message"
+    check "a file name in ${commit:0:7}" "$files"
+    check "the text added in ${commit:0:7}" "$added"
+  done
+done
+
+if ((fail)); then
+  echo "pre-push: nothing was pushed. Reword the commits, then push again." >&2
+  exit 1
+fi

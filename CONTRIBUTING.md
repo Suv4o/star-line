@@ -38,6 +38,12 @@ Outside the loop, `/research` writes a note that cites a primary source for ever
    git config core.hooksPath .githooks
    ```
 
+   To keep some words out of everything you push, such as where your photos were taken, list them in a file outside the repo, one per line, and name that file:
+
+   ```bash
+   git config star-line.private-words path/to/words.txt
+   ```
+
 3. Install Rust with [rustup](https://rustup.rs). It reads `rust-toolchain.toml` and fetches what the project needs the first time you build.
 
 ## Build and test
