@@ -94,7 +94,7 @@ Star Line is developed against real star-trail sequences: hundreds of RAW frames
   export STAR_LINE_TEST_DATA="$HOME/star-trail-sequences"
   ```
 
-  Tests that need frames skip cleanly when it is unset. For now they use the folders that hold TIFF or JPEG frames.
+  For now the tests use the folders that hold TIFF or JPEG frames.
 - Your own sequences are ideal, especially from camera brands we can't test yet (so far: Nikon NEF and DNG).
 - A public starter set, published as a download with checksums, is *pending*.
 - RAW files never go in git. They're large, and they carry camera serial numbers and sometimes GPS locations.
@@ -118,6 +118,7 @@ Any PR that changes image processing includes before/after output from the test 
 - What you saw, in a sentence or two: what changed, what stayed the same, and anything that now looks wrong.
 - Processing time before and after, if it changed.
 - Small JPEGs only, with EXIF and GPS stripped (for example `exiftool -all= crop.jpg`).
+- Photographers decide which of their photos to publish. A coding agent prepares the pictures and names them in the PR, and the photographer attaches them. Pictures of made-up sequences are free to use.
 
 ## Code style
 
