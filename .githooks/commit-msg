@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Star Line commit-msg guard: the first line starts with one of our types, as in "feat: fill the gaps".
+set -euo pipefail
+
+types='feat|fix|docs|refactor|test|chore'
+subject=$(grep -vE '^[[:space:]]*(#|$)' "$1" | head -1 || true)
+[[ -n $subject ]] || exit 0 # git itself refuses an empty message
+[[ $subject =~ ^(Merge|Revert|fixup!|squash!|amend!)\  ]] && exit 0 # written by git
+
+if [[ ! $subject =~ ^($types)(\([a-z0-9-]+\))?!?:\ [^[:space:]] ]]; then
+  echo "commit-msg: start the first line with a type and a colon, such as \"feat: fill the gaps\"." >&2
+  echo "commit-msg: the types are ${types//|/, }. This line is: $subject" >&2
+  exit 1
+fi

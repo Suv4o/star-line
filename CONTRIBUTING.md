@@ -32,7 +32,7 @@ Outside the loop, `/research` writes a note that cites a primary source for ever
      ```
 
    - Codex, GitHub Copilot, Gemini CLI and other agents: follow the [skills README](https://github.com/mattpocock/skills#installation-30-second-setup).
-2. After cloning, turn on the repo's git hooks, which block RAW files and anything over 5 MB:
+2. After cloning, turn on the repo's git hooks, which block RAW files, anything over 5 MB and commit messages without one of our types:
 
    ```bash
    git config core.hooksPath .githooks
