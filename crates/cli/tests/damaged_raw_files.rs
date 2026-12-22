@@ -12,13 +12,14 @@ use made_up_sequences::{Camera, FileType, MadeUpSequence, Mosaic};
 const FILE: &str = "frame-0001.dng";
 
 /// What went wrong with one damaged file, if anything did.
-fn problem_with(damaged: &[u8], folder: &Path) -> Option<String> {
+fn problem_with(damaged: &[u8], on: &[&str], folder: &Path) -> Option<String> {
     let photos = folder.join("photos");
     fs::create_dir_all(&photos).unwrap();
     fs::write(photos.join(FILE), damaged).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_star-line"))
         .args(["stack".as_ref(), &*photos, "--out".as_ref()])
         .arg(folder.join("out"))
+        .args(on)
         .env("RAYON_NUM_THREADS", "1") // thousands of runs, and each has very little to do
         .output()
         .unwrap();
@@ -61,7 +62,13 @@ fn no_damage_to_the_details_of_a_raw_file_crashes_the_command() {
                 if healthy[at] != value {
                     let mut damaged = healthy.clone();
                     damaged[at] = value;
-                    damages.push((format!("{mosaic:?}, byte {at} is {value}"), damaged));
+                    let what = format!("{mosaic:?}, byte {at} is {value}");
+                    if value == 255 {
+                        // Starting the graphics card takes longer than all the rest, so it gets only
+                        // these.
+                        damages.push((what.clone(), &[][..], damaged.clone()));
+                    }
+                    damages.push((what, &["--on", "processor"], damaged));
                 }
             }
         }
@@ -77,9 +84,14 @@ fn no_damage_to_the_details_of_a_raw_file_crashes_the_command() {
                 let folder = tempfile::tempdir().unwrap();
                 loop {
                     let next = left.lock().unwrap().pop();
-                    let Some((what, damaged)) = next else { break };
-                    if let Some(problem) = problem_with(&damaged, folder.path()) {
-                        problems.lock().unwrap().push(format!("{what}: {problem}"));
+                    let Some((what, on, damaged)) = next else {
+                        break;
+                    };
+                    if let Some(problem) = problem_with(&damaged, on, folder.path()) {
+                        problems
+                            .lock()
+                            .unwrap()
+                            .push(format!("{what} {on:?}: {problem}"));
                     }
                 }
             });

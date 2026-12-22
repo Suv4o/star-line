@@ -1,6 +1,7 @@
 //! Runs the real command: photos and settings go in, a picture and a report come out.
 
 use std::collections::BTreeMap;
+use std::env;
 use std::fs;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -25,6 +26,37 @@ fn stack(photos: &Path, out: &Path) -> Output {
         .arg(out)
         .output()
         .unwrap()
+}
+
+/// Stacks on the graphics card or on the processor, as `on` says.
+fn stack_on(on: &str, photos: &Path, out: &Path) -> Output {
+    star_line()
+        .args(["stack", "--on", on])
+        .arg(photos)
+        .arg("--out")
+        .arg(out)
+        .output()
+        .unwrap()
+}
+
+/// Whether there is a graphics card to test, a slow stand-in made of software included. CI sets
+/// `STAR_LINE_NEEDS_GRAPHICS_CARD`, so that there these tests can't be skipped without anyone noticing.
+fn has_graphics_card() -> bool {
+    let photos = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    save_row(&photos.path().join("1.tif"), [[1, 2, 3]]);
+    let output = stack_on("graphics-card", photos.path(), out.path());
+    if output.status.success() {
+        return true;
+    }
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(message.contains("graphics card"), "{message}");
+    assert!(
+        env::var_os("STAR_LINE_NEEDS_GRAPHICS_CARD").is_none(),
+        "{message}"
+    );
+    println!("skipped: {message}");
+    false
 }
 
 #[track_caller]
@@ -382,6 +414,59 @@ fn the_report_lists_the_frames_used_and_the_time_taken() {
     assert_eq!(report["files_ignored"], json!(["notes.txt"]));
     let seconds = report["stacking_seconds"].as_f64().unwrap();
     assert!(seconds > 0.0 && seconds < whole_run, "{seconds} s");
+}
+
+#[test]
+fn the_report_says_how_long_each_step_took() {
+    let photos = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    MadeUpSequence::default()
+        .write(photos.path(), FileType::Raw)
+        .unwrap();
+
+    assert_worked(&stack(photos.path(), out.path()));
+
+    let report = report(out.path());
+    let seconds = |step: &str| {
+        let seconds = report["step_seconds"][step].as_f64();
+        seconds.unwrap_or_else(|| panic!("no {step} in {report}"))
+    };
+    assert!(seconds("reading_photos") > 0.0, "{report}");
+    // Reading goes on while other steps run, so what counts for the whole is how long they waited for it.
+    let steps = [
+        "getting_ready",
+        "waiting_for_photos",
+        "developing",
+        "keeping_the_brightest",
+        "finishing",
+    ];
+    let sum: f64 = steps.into_iter().map(seconds).sum();
+    let whole = report["stacking_seconds"].as_f64().unwrap();
+    assert!(sum <= whole && sum > 0.9 * whole, "{sum} s of {whole} s");
+}
+
+#[test]
+fn the_report_says_where_the_work_was_done() {
+    let photos = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    save_row(&photos.path().join("1.tif"), [[1, 2, 3]]);
+
+    let output = stack_on("processor", photos.path(), out.path());
+
+    assert_worked(&output);
+    assert_eq!(report(out.path())["graphics_card"], json!(null));
+    let said = String::from_utf8(output.stdout).unwrap();
+    assert!(said.contains("on the processor"), "{said}");
+
+    if has_graphics_card() {
+        let output = stack_on("graphics-card", photos.path(), out.path());
+
+        assert_worked(&output);
+        let report = report(out.path());
+        let name = report["graphics_card"].as_str().unwrap();
+        let said = String::from_utf8(output.stdout).unwrap();
+        assert!(!name.is_empty() && said.contains(name), "{said}");
+    }
 }
 
 #[test]
@@ -962,4 +1047,143 @@ fn a_results_folder_in_a_missing_folder_is_explained() {
     let output = stack(photos.path(), &home.path().join("missing").join("results"));
 
     assert_failed_saying(&output, &["missing", "doesn't exist"]);
+}
+
+/// Stacks a night on the graphics card and on the processor, and checks that nobody could tell the two
+/// pictures apart.
+#[track_caller]
+fn assert_same_picture_everywhere(night: &MadeUpSequence, file_type: FileType) {
+    let photos = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    night.write(photos.path(), file_type).unwrap();
+    let [card, processor] = ["graphics-card", "processor"].map(|on| {
+        let out = out.path().join(on);
+        assert_worked(&stack_on(on, photos.path(), &out));
+        picture(&out)
+    });
+    assert_eq!(card.dimensions(), processor.dimensions());
+
+    // Both round a little differently. That may move a value by a few steps of 65,535, where the eye
+    // needs hundreds. Where two frames were equally bright it can also decide which one is kept.
+    let differences = |(card, processor): (&Rgb<u16>, &Rgb<u16>)| {
+        let difference = [0, 1, 2].map(|colour| card[colour].abs_diff(processor[colour]));
+        difference.into_iter().max().unwrap()
+    };
+    let differences = card.pixels().zip(processor.pixels()).map(differences);
+    let far_off = differences.filter(|&difference| difference > 8).count();
+    let points = processor.pixels().len();
+    assert!(
+        far_off * 10_000 <= points,
+        "{far_off} of {points} points differ"
+    );
+}
+
+#[test]
+fn the_graphics_card_and_the_processor_give_the_same_picture() {
+    if !has_graphics_card() {
+        return;
+    }
+    let camera = Camera {
+        noise: 25.0,
+        portrait: vec![true],
+        ..Default::default()
+    };
+    let foreground = Foreground {
+        top: 700,
+        light: [0.001; 3],
+    };
+    // Tall enough that the graphics card has to work on it piece by piece.
+    let night = MadeUpSequence {
+        width: 321,
+        height: 1203,
+        foreground: Some(foreground),
+        frames: 5,
+        camera: camera.clone(),
+        ..Default::default()
+    };
+    // With a border there are photosites beyond the edge of the picture, and without one there aren't.
+    for (mosaic, border, black_levels) in [
+        (Mosaic::Bayer, 0, vec![600, 1024]),
+        (Mosaic::Bayer, 12, vec![0]),
+        (Mosaic::XTrans, 0, vec![600, 1024]),
+        (Mosaic::XTrans, 12, vec![600]),
+        (Mosaic::AllColours, 12, vec![600, 1024]),
+    ] {
+        let camera = Camera {
+            mosaic,
+            border,
+            black_levels,
+            ..camera.clone()
+        };
+        let night = MadeUpSequence {
+            camera,
+            ..night.clone()
+        };
+        assert_same_picture_everywhere(&night, FileType::Raw);
+    }
+    assert_same_picture_everywhere(&night, FileType::Tiff16);
+    assert_same_picture_everywhere(&night, FileType::Jpeg);
+}
+
+/// The most memory a run had in use, in bytes. It is asked often while the command runs.
+#[cfg(unix)]
+fn most_memory(photos: &Path, on: &str) -> u64 {
+    let out = tempfile::tempdir().unwrap();
+    let mut run = star_line()
+        .args(["stack", "--on", on])
+        .arg(photos)
+        .arg("--out")
+        .arg(out.path())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut most = 0;
+    let status = loop {
+        if let Some(status) = run.try_wait().unwrap() {
+            break status;
+        }
+        let asked = Command::new("ps")
+            .args(["-o", "rss=", "-p", &run.id().to_string()])
+            .output()
+            .unwrap();
+        let kilobytes = String::from_utf8(asked.stdout).unwrap();
+        most = most.max(kilobytes.trim().parse().unwrap_or(0) * 1024);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    assert!(status.success());
+    most
+}
+
+#[cfg(unix)]
+#[test]
+fn a_longer_sequence_needs_no_more_memory() {
+    let home = tempfile::tempdir().unwrap();
+    let night = MadeUpSequence {
+        width: 2000,
+        height: 1500,
+        frames: 1,
+        ..Default::default()
+    };
+    let photo = night.write(home.path(), FileType::Tiff16).unwrap();
+    let night_of = |frames: usize| {
+        let folder = home.path().join(frames.to_string());
+        fs::create_dir(&folder).unwrap();
+        for frame in 0..frames {
+            let link = folder.join(format!("{frame:03}.tif"));
+            std::os::unix::fs::symlink(&photo[0], link).unwrap();
+        }
+        folder
+    };
+    let (short, long) = (night_of(20), night_of(120));
+    // The frames that are only in the longer one take up this much, as they are in the files.
+    let more = 100 * 2000 * 1500 * 6;
+
+    let mut places = vec!["processor"];
+    if has_graphics_card() {
+        places.push("graphics-card");
+    }
+    for on in places {
+        let (short, long) = (most_memory(&short, on), most_memory(&long, on));
+        assert!(long < short + more / 10, "{on}: {short} bytes, then {long}");
+    }
 }

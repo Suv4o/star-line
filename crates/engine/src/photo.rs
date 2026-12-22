@@ -5,9 +5,10 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use image::{DynamicImage, ImageError, ImageFormat, ImageReader, Limits};
+use libraw::Turn;
 use rayon::prelude::*;
 
-use crate::raw::Developer;
+use crate::raw::{self, RawFrame};
 use crate::{Camera, Error, Picture, srgb};
 
 const FINISHED_FILE_TYPES: [&str; 4] = ["tif", "tiff", "jpg", "jpeg"];
@@ -93,73 +94,143 @@ fn has_type(file: &Path, types: &[&str]) -> bool {
 
 /// Reads the photos of one sequence.
 pub(crate) enum Reader {
-    Raw(Developer),
+    Raw(raw::Sequence),
     /// TIFF and JPEG.
-    Finished,
+    Finished {
+        /// The number of points in the first photo. The others have to be of the same size.
+        points: usize,
+    },
+}
+
+/// A frame as its file holds it. Developing turns it into light.
+pub(crate) enum Frame {
+    Raw(Box<RawFrame>),
+    Finished(FinishedFrame),
+}
+
+/// The values of a TIFF or JPEG, on the sRGB curve.
+pub(crate) struct FinishedFrame {
+    pub width: usize,
+    pub height: usize,
+    /// Red, green and blue for each point, and then how opaque it is if there are four.
+    pub values: Vec<u16>,
+    pub values_per_point: usize,
 }
 
 impl Reader {
     pub fn new(folder: &Folder) -> Result<Self, Error> {
         if folder.raw {
-            Developer::new(&folder.photos).map(Reader::Raw)
+            raw::Sequence::new(&folder.photos).map(Reader::Raw)
         } else {
-            Ok(Reader::Finished)
+            // If this doesn't work, reading the photo says why.
+            let (width, height) = image::image_dimensions(&folder.photos[0]).unwrap_or_default();
+            let points = width as usize * height as usize;
+            Ok(Reader::Finished { points })
         }
     }
 
     /// The cameras that took the RAW files. Other photos don't tell reliably.
     pub fn cameras(&self) -> &[Camera] {
         match self {
-            Reader::Raw(developer) => &developer.cameras,
-            Reader::Finished => &[],
+            Reader::Raw(sequence) => &sequence.cameras,
+            Reader::Finished { .. } => &[],
         }
     }
 
     /// The white balance used for RAW files. Other photos keep the one they were saved with.
     pub fn white_balance(&self) -> Option<[f32; 3]> {
         match self {
-            Reader::Raw(developer) => Some(developer.white_balance),
-            Reader::Finished => None,
+            Reader::Raw(sequence) => Some(sequence.white_balance),
+            Reader::Finished { .. } => None,
         }
     }
 
-    /// Reads a photo as linear light.
-    pub fn read(&self, file: &Path) -> Result<Picture, Error> {
+    /// How to turn the pictures upright.
+    pub fn turn(&self) -> Turn {
         match self {
-            Reader::Raw(developer) => developer.read(file),
-            Reader::Finished => read_finished(file),
+            Reader::Raw(sequence) => sequence.turn,
+            Reader::Finished { .. } => Turn::None,
+        }
+    }
+
+    /// About how many bytes it takes to read one photo.
+    pub fn memory_for_one(&self) -> usize {
+        match self {
+            // Two bytes for each value, in LibRaw's memory and in ours.
+            Reader::Raw(sequence) => sequence.most_values * 4,
+            // Up to eight bytes for each point, after four when they are decoded.
+            Reader::Finished { points } => points * 12,
+        }
+    }
+
+    pub fn read(&self, file: &Path) -> Result<Frame, Error> {
+        match self {
+            Reader::Raw(sequence) => {
+                let frame = sequence.read(file)?;
+                Ok(Frame::Raw(Box::new(frame)))
+            }
+            Reader::Finished { .. } => FinishedFrame::read(file).map(Frame::Finished),
         }
     }
 }
 
-/// Reads a TIFF or JPEG and turns it back into linear light.
-fn read_finished(file: &Path) -> Result<Picture, Error> {
-    let photo = decode(file).map_err(|reason| Error::Photo {
-        file: file.to_owned(),
-        reason,
-    })?;
-    let (width, height) = (photo.width(), photo.height());
-    let light = if photo.color().has_alpha() {
-        let values = photo.into_rgba16().into_raw();
-        values
-            .par_chunks_exact(4)
-            .map(|pixel| {
-                let opacity = f32::from(pixel[3]) / f32::from(u16::MAX);
-                [0, 1, 2].map(|channel| srgb::decode(pixel[channel]) * opacity)
+impl Frame {
+    /// The width and the height of its picture, before it is turned upright.
+    pub fn size(&self) -> (usize, usize) {
+        match self {
+            Frame::Raw(frame) => (frame.crop.width, frame.crop.height),
+            Frame::Finished(frame) => (frame.width, frame.height),
+        }
+    }
+
+    /// Develops the frame on the processor. `graphics_card.wgsl` does the same on the graphics card.
+    pub fn develop(&self) -> Picture {
+        match self {
+            Frame::Raw(frame) => frame.develop(),
+            Frame::Finished(frame) => frame.develop(),
+        }
+    }
+}
+
+impl FinishedFrame {
+    fn read(file: &Path) -> Result<Self, Error> {
+        let photo = decode(file).map_err(|reason| Error::Photo {
+            file: file.to_owned(),
+            reason,
+        })?;
+        let (width, height) = (photo.width() as usize, photo.height() as usize);
+        let (values, values_per_point) = if photo.color().has_alpha() {
+            (photo.into_rgba16().into_raw(), 4)
+        } else {
+            (photo.into_rgb16().into_raw(), 3)
+        };
+        Ok(Self {
+            width,
+            height,
+            values,
+            values_per_point,
+        })
+    }
+
+    /// Turns the values back into linear light.
+    fn develop(&self) -> Picture {
+        let light = self
+            .values
+            .par_chunks_exact(self.values_per_point)
+            .map(|point| {
+                let opacity = match point.get(3) {
+                    Some(&opacity) => f32::from(opacity) / f32::from(u16::MAX),
+                    None => 1.0,
+                };
+                [0, 1, 2].map(|colour| srgb::decode(point[colour]) * opacity)
             })
-            .collect()
-    } else {
-        let values = photo.into_rgb16().into_raw();
-        values
-            .par_chunks_exact(3)
-            .map(|pixel| [0, 1, 2].map(|channel| srgb::decode(pixel[channel])))
-            .collect()
-    };
-    Ok(Picture {
-        width,
-        height,
-        light,
-    })
+            .collect();
+        Picture {
+            width: self.width as u32,
+            height: self.height as u32,
+            light,
+        }
+    }
 }
 
 /// Reads the values in a file, or says in plain words why that can't be done.

@@ -5,7 +5,8 @@
 //!
 //! The lost values can't be brought back one by one, but their average can be worked out: how many
 //! zeros there are tells how far below black the noise reached. Each 0 is replaced by that average,
-//! which can be below zero. Any later average, from demosaicing on, then comes out right.
+//! which can be below zero. Any later average, from demosaicing on, then comes out right. The replacing is
+//! also in `graphics_card.wgsl`, for the graphics card.
 //!
 //! Checked on frames of a camera that keeps values below black, cut off by us: this took away about
 //! four fifths of the false light. The rest is because real noise isn't quite Gaussian.
@@ -15,32 +16,58 @@ use std::sync::LazyLock;
 use rayon::prelude::*;
 
 /// Zeros are counted in blocks of this many rows and columns of photosites of the same colour.
-const BLOCK: usize = 16;
+pub(crate) const BLOCK: usize = 16;
 
-/// Replaces the zeros in `values`, which hold one row of `width` photosites after another, in a
-/// pattern of two by two. The black level must be 0.
-pub(crate) fn undo(values: &mut [f32], width: usize) {
-    let height = values.len() / width;
-    let planes = [(0, 0), (0, 1), (1, 0), (1, 1)].map(|(row, column)| {
-        let plane = Plane {
-            row,
-            column,
-            rows: (height - row).div_ceil(2),
-            columns: (width - column).div_ceil(2),
-        };
-        plane.count(values, width)
-    });
-    values
-        .par_chunks_exact_mut(width)
-        .enumerate()
-        .for_each(|(row, values)| {
-            for (column, value) in values.iter_mut().enumerate() {
-                let zeros = &planes[row % 2 * 2 + column % 2];
-                if let (true, Some(noise)) = (*value == 0.0, zeros.noise) {
-                    *value = -noise * depth(zeros.share_at(row / 2, column / 2));
+/// What was measured in a frame whose camera cut it off at black: for each photosite of two by two, row by
+/// row, the zeros among those in the same place of the pattern.
+pub(crate) struct CutOff([Zeros; 4]);
+
+/// How many zeros there are around each place, and how strong the noise is.
+pub(crate) struct Zeros {
+    pub blocks_across: usize,
+    pub blocks_down: usize,
+    /// The share of zeros in each block, row by row.
+    pub shares: Vec<f32>,
+    /// The sigma of the noise in the dark, as light. `None` if the frame has no dark places.
+    pub noise: Option<f32>,
+}
+
+impl CutOff {
+    /// Measures a frame's recorded values, of which each row has `width`. `strength` is what a value in a
+    /// row and a column of the pattern is multiplied by to become light.
+    pub fn measure(values: &[u16], width: usize, strength: impl Fn(usize, usize) -> f32) -> Self {
+        let height = values.len() / width;
+        Self([(0, 0), (0, 1), (1, 0), (1, 1)].map(|(row, column)| {
+            let plane = Plane {
+                row,
+                column,
+                rows: (height - row).div_ceil(2),
+                columns: (width - column).div_ceil(2),
+            };
+            let mut zeros = plane.count(values, width);
+            zeros.noise = zeros.noise.map(|noise| noise * strength(row, column));
+            zeros
+        }))
+    }
+
+    pub fn zeros(&self) -> &[Zeros; 4] {
+        &self.0
+    }
+
+    /// Replaces the zeros in a frame's light.
+    pub fn undo(&self, light: &mut [f32], width: usize) {
+        light
+            .par_chunks_exact_mut(width)
+            .enumerate()
+            .for_each(|(row, light)| {
+                for (column, light) in light.iter_mut().enumerate() {
+                    let zeros = &self.0[row % 2 * 2 + column % 2];
+                    if let (true, Some(noise)) = (*light == 0.0, zeros.noise) {
+                        *light = -noise * depth(zeros.share_at(row / 2, column / 2));
+                    }
                 }
-            }
-        });
+            });
+    }
 }
 
 /// One photosite in four: those of one colour, or one of the two greens.
@@ -51,17 +78,8 @@ struct Plane {
     columns: usize,
 }
 
-/// How many zeros there are around each place in a plane, and how strong the noise is.
-struct Zeros {
-    blocks_across: usize,
-    blocks_down: usize,
-    shares: Vec<f32>,
-    /// The sigma of the noise in the dark. `None` if the frame has no dark places.
-    noise: Option<f32>,
-}
-
 impl Plane {
-    fn count(&self, values: &[f32], width: usize) -> Zeros {
+    fn count(&self, values: &[u16], width: usize) -> Zeros {
         // The last block takes what is left over.
         let blocks_across = (self.columns / BLOCK).max(1);
         let blocks_down = (self.rows / BLOCK).max(1);
@@ -73,18 +91,17 @@ impl Plane {
             };
             block * BLOCK..end
         };
+        let mut found = Vec::with_capacity(4 * BLOCK * BLOCK);
         let (shares, noise): (Vec<f32>, Vec<Option<f32>>) = (0..blocks_across * blocks_down)
-            .into_par_iter()
             .map(|block| {
-                let mut found = Vec::with_capacity(4 * BLOCK * BLOCK);
+                found.clear();
                 for row in place(block / blocks_across, blocks_down, self.rows) {
                     let first = (row * 2 + self.row) * width + self.column;
-                    found.extend(
-                        place(block % blocks_across, blocks_across, self.columns)
-                            .map(|column| values[first + column * 2]),
-                    );
+                    let columns = place(block % blocks_across, blocks_across, self.columns);
+                    let row = &values[first + columns.start * 2..][..columns.len() * 2 - 1];
+                    found.extend(row.iter().step_by(2));
                 }
-                let zeros = found.iter().filter(|&&value| value == 0.0).count();
+                let zeros = found.iter().filter(|&&value| value == 0).count();
                 let share = zeros as f32 / found.len() as f32;
                 (share, noise(&mut found, share))
             })
@@ -112,7 +129,6 @@ impl Zeros {
         let (above, below, down) = between(row, self.blocks_down);
         let (left, right, across) = between(column, self.blocks_across);
         let share = |row: usize, column: usize| self.shares[row * self.blocks_across + column];
-        let blend = |a: f32, b: f32, share: f32| a + (b - a) * share;
         blend(
             blend(share(above, left), share(above, right), across),
             blend(share(below, left), share(below, right), across),
@@ -121,28 +137,44 @@ impl Zeros {
     }
 }
 
+fn blend(a: f32, b: f32, share: f32) -> f32 {
+    a + (b - a) * share
+}
+
 /// The sigma of the noise in one block, if it is dark enough to have zeros and bright enough to have
 /// something else. Of the values that are left, the middle one is compared with where it would be if
 /// the sigma were 1.
-fn noise(values: &mut [f32], zeros: f32) -> Option<f32> {
+fn noise(values: &mut [u16], zeros: f32) -> Option<f32> {
     if !(0.1..0.7).contains(&zeros) {
         return None;
     }
     let middle = (1.0 + zeros) / 2.0;
     let place = (middle * (values.len() - 1) as f32) as usize;
-    let (_, &mut value, _) = values.select_nth_unstable_by(place, f32::total_cmp);
-    Some(value / (GAUSSIAN.place_of(middle) - GAUSSIAN.place_of(zeros)))
+    let (_, &mut value, _) = values.select_nth_unstable(place);
+    Some(f32::from(value) / (GAUSSIAN.place_of(middle) - GAUSSIAN.place_of(zeros)))
 }
 
 /// How far below black the cut-off values were on average, for a noise with a sigma of 1 of which this
 /// share was cut off.
 fn depth(share: f32) -> f32 {
-    // Light can't be negative, so more zeros than this come from a camera that sets black too high.
-    let share = share.clamp(0.001, 0.84);
-    let place = GAUSSIAN.place_of(share);
-    let height = (-place * place / 2.0).exp() / std::f32::consts::TAU.sqrt();
-    height / share + place
+    let place = share * (DEPTHS.len() - 1) as f32;
+    let first = (place as usize).min(DEPTHS.len() - 2);
+    blend(DEPTHS[first], DEPTHS[first + 1], place - first as f32)
 }
+
+/// The depths for shares from 0 to 1, in equal steps. In between, they are blended.
+pub(crate) static DEPTHS: LazyLock<Vec<f32>> = LazyLock::new(|| {
+    const STEPS: u16 = 1024;
+    (0..=STEPS)
+        .map(|step| {
+            // Light can't be negative, so more zeros than this come from a camera that sets black too high.
+            let share = (f32::from(step) / f32::from(STEPS)).clamp(0.001, 0.84);
+            let place = GAUSSIAN.place_of(share);
+            let height = (-place * place / 2.0).exp() / std::f32::consts::TAU.sqrt();
+            height / share + place
+        })
+        .collect()
+});
 
 static GAUSSIAN: LazyLock<Gaussian> = LazyLock::new(Gaussian::new);
 

@@ -18,8 +18,14 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      # Fail rather than skip the comparison of the graphics card with the processor.
+      STAR_LINE_NEEDS_GRAPHICS_CARD: 1
     steps:
       - uses: actions/checkout@v7
+      # These computers have no graphics card. Windows brings a stand-in made of software, and so does Mesa.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install --yes mesa-vulkan-drivers
       - run: rustup toolchain install
       - run: cargo test --workspace --locked
 

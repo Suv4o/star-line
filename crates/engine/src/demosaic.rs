@@ -1,4 +1,5 @@
 //! Demosaicing: each photosite sees one colour, and the other two are worked out from its neighbours.
+//! `graphics_card.wgsl` does the same, step by step, on the graphics card.
 
 use std::array;
 
@@ -6,7 +7,7 @@ use rayon::prelude::*;
 
 /// How far a strip reaches beyond the rows and columns it is for. Each step below needs the results of
 /// the one before a point further out, so it starts a point further in.
-const MARGIN: usize = 8;
+pub(crate) const MARGIN: usize = 8;
 
 /// The rows in one strip.
 const ROWS: usize = 64;
@@ -14,7 +15,10 @@ const ROWS: usize = 64;
 /// Changes much smaller than this are mostly noise, so they don't decide where a colour is taken from.
 /// That matters in the dark: values that happen to be alike would otherwise count more than others, and
 /// shift the average.
-const NOISE: f32 = 0.01;
+pub(crate) const NOISE: f32 = 0.01;
+
+/// Light much weaker than this says little about how strong a colour is: see [`strength`].
+pub(crate) const DARK: f32 = 0.02;
 
 /// Works out all three colours for a pattern of two by two photosites. It looks where the picture
 /// changes least and takes the missing colours from there, so a trail isn't mixed with the sky beside
@@ -231,7 +235,6 @@ fn points(
 /// light: a yellow star is yellower in its middle than at its edge. In the dark, where noise decides
 /// which place is brighter, the answer stays close to 1.
 fn strength(here: f32, there: f32) -> f32 {
-    const DARK: f32 = 0.02;
     ((here.max(0.0) + DARK) / (there.max(0.0) + DARK)).clamp(0.25, 4.0)
 }
 

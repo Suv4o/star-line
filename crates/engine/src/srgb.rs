@@ -3,21 +3,23 @@
 
 use std::sync::LazyLock;
 
+/// The linear light of every 16-bit sRGB value.
+pub(crate) static LIGHT: LazyLock<Vec<f32>> = LazyLock::new(|| {
+    (0..=u16::MAX)
+        .map(|value| {
+            let value = f64::from(value) / f64::from(u16::MAX);
+            let light = if value <= 0.040_45 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            };
+            light as f32
+        })
+        .collect()
+});
+
 /// The linear light of a 16-bit sRGB value.
 pub(crate) fn decode(value: u16) -> f32 {
-    static LIGHT: LazyLock<Vec<f32>> = LazyLock::new(|| {
-        (0..=u16::MAX)
-            .map(|value| {
-                let value = f64::from(value) / f64::from(u16::MAX);
-                let light = if value <= 0.040_45 {
-                    value / 12.92
-                } else {
-                    ((value + 0.055) / 1.055).powf(2.4)
-                };
-                light as f32
-            })
-            .collect()
-    });
     LIGHT[usize::from(value)]
 }
 

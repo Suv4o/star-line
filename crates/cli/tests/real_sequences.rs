@@ -44,7 +44,7 @@ fn sequences(types: &[&str]) -> Vec<(PathBuf, Vec<PathBuf>)> {
     found
 }
 
-/// Runs a test on several sequences at once. Each can need 2 GB of memory, so only on three.
+/// Runs a test on several sequences at once. Each can need 3 GB of memory, so only on three.
 fn for_each_sequence(types: &[&str], test: fn(&Path, &[PathBuf])) {
     let left = Mutex::new(sequences(types).into_iter());
     thread::scope(|scope| {
@@ -87,9 +87,15 @@ fn open(file: &Path) -> Picture {
 /// Stacks a folder and returns the picture and the report.
 #[track_caller]
 fn stack(folder: &Path) -> (Picture, serde_json::Value) {
+    stack_with(&[], folder)
+}
+
+#[track_caller]
+fn stack_with(options: &[&str], folder: &Path) -> (Picture, serde_json::Value) {
     let out = tempfile::tempdir().unwrap();
     let run = Command::new(env!("CARGO_BIN_EXE_star-line"))
         .args(["stack".as_ref(), folder, "--out".as_ref(), out.path()])
+        .args(options)
         .output()
         .unwrap();
     assert!(
@@ -156,9 +162,23 @@ fn no_light_is_lost_from_real_raw_sequences() {
         }
         let (whole, report) = stack(some.path());
         println!(
-            "tested {name}: {}, {}",
-            report["cameras"], report["white_balance"]
+            "tested {name}: {}, {}, on {}",
+            report["cameras"], report["white_balance"], report["graphics_card"]
         );
+        if !report["graphics_card"].is_null() {
+            // Give or take a few steps of 65,535, except where two frames were equally bright.
+            let (on_processor, _) = stack_with(&["--on", "processor"], some.path());
+            let far_off = whole
+                .pixels()
+                .zip(on_processor.pixels())
+                .filter(|(card, other)| (0..3).any(|c| card[c].abs_diff(other[c]) > 8))
+                .count();
+            println!("  the processor differs at {far_off} points");
+            assert!(
+                far_off * 100_000 <= whole.pixels().len(),
+                "{name}: {far_off}"
+            );
+        }
 
         for (frame, folder) in [&alone[0], &alone[last / 2], &alone[last]] {
             let (photo, _) = stack(folder.path());

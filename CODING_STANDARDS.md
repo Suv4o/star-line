@@ -12,12 +12,14 @@ Code review checks a change against these rules. `cargo fmt` and `cargo clippy` 
 
 - The engine does all the image work and knows nothing about windows or the command line. The command-line tool and the window stay thin.
 - Inside the engine, light is linear and in 32-bit floating point. Only reading and writing files deals with the sRGB curve.
+- Whatever works on every point of a frame is there twice: in Rust for the processor and in `crates/engine/src/graphics_card.wgsl` for the graphics card. Change both together.
+- Frames are streamed. Never keep all of them, in memory or in temporary files: a night has hundreds, and it has to fit a computer with 16 GB.
 - The project and the report are versioned JSON. Once a version has been released, a change that older files can't follow gets a new version number.
 
 ## Promises to the photographer
 
 - Never write to the photo folder, and open photos only for reading. Check a folder for results with `Project::check_results_folder` first, and replace earlier results rather than writing into them, because they can be links to photos.
-- The same project always gives the same picture. The result can't depend on the number of threads, the order files are listed in, or the clock.
+- The same project always gives the same picture. The result can't depend on the number of threads, the order files are listed in, or the clock. Between graphics cards and the processor the last digits may differ, but never so that anyone could see it.
 - Nothing is dropped silently. If a photo can't be used, stop or report it, with its name and the reason.
 - Never write a camera's serial number or a location to a report, a log or a picture.
 - Processing stays on the user's computer. A cloud feature is optional and off until the user turns it on.
