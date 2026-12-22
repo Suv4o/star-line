@@ -165,6 +165,10 @@ fn no_light_is_lost_from_real_raw_sequences() {
             "tested {name}: {}, {}, on {}",
             report["cameras"], report["white_balance"], report["graphics_card"]
         );
+        assert!(
+            report["graphics_card_trouble"].is_null(),
+            "{name}: {report}"
+        );
         if !report["graphics_card"].is_null() {
             // Give or take a few steps of 65,535, except where two frames were equally bright.
             let (on_processor, _) = stack_with(&["--on", "processor"], some.path());

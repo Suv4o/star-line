@@ -39,10 +39,13 @@ check "formatting" cargo fmt --check
 check "code warnings" cargo clippy --workspace --all-targets --locked -- -D warnings
 check "tests" env -u STAR_LINE_TEST_DATA cargo test --workspace --locked -- --show-output
 if grep -q '^skipped: .*graphics card' "$output"; then
-  skip "graphics card" "there is none"
+  skip "graphics card" "there is none that can be used"
 fi
 if [[ -n ${STAR_LINE_TEST_DATA:-} ]]; then
   check "real sequences" real_sequences
+  if missing=$(grep -m 1 '^skipped: ' "$output"); then
+    skip "some real sequences" "${missing#skipped: }"
+  fi
 else
   skip "real sequences" "STAR_LINE_TEST_DATA isn't set"
 fi
