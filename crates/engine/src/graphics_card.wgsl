@@ -14,8 +14,8 @@ override BLOCK: u32;
 override NOISE: f32;
 override DARK: f32;
 
-// `graphics_card.rs` writes these in the same order.
-struct Strip {
+// What is different for each frame and each strip. `Settings` in `graphics_card.rs` has the same order.
+struct Settings {
     // The frame in its file.
     width: u32,
     height: u32,
@@ -36,7 +36,7 @@ struct Strip {
     to_srgb: array<vec4<f32>, 3>,
 }
 
-@group(0) @binding(0) var<uniform> strip: Strip;
+@group(0) @binding(0) var<uniform> strip: Settings;
 // The frame's values, two in each number.
 @group(0) @binding(1) var<storage, read> values: array<u32>;
 // Black level and strength.
