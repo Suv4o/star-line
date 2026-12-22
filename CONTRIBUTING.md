@@ -53,15 +53,13 @@ Outside the loop, `/research` writes a note that cites a primary source for ever
 cargo test
 ```
 
-The tests run the real `star-line` command on made-up sequences: known stars turning around a known pole. They need no photos, and CI runs them on macOS, Windows and Linux. CI also runs these two, so run them before you push:
+The tests run the real `star-line` command on made-up sequences: known stars turning around a known pole. They need no photos, and CI runs them on macOS, Windows and Linux. Before you push, run everything CI checks except the licences, and your [real sequences](#test-images) if you have any:
 
 ```bash
-cargo fmt --check
+scripts/check.sh
 ```
 
-```bash
-cargo clippy --all-targets -- -D warnings
-```
+Its last line says whether everything passed. On Windows, run it in Git Bash.
 
 To try the command, stack a folder of RAW, TIFF or JPEG photos:
 

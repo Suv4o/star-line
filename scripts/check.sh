@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Runs the checks that CI runs, then the tests on real sequences if STAR_LINE_TEST_DATA names a folder
+# with some. Prints one line for each check, and the output of those that fail. The last line says
+# whether everything passed.
+set -uo pipefail
+cd "$(dirname "$0")/.." || exit 1
+
+output=$(mktemp)
+trap 'rm -f "$output"' EXIT
+failed=0
+skipped=""
+
+check() { # its name, then the command
+  local name=$1
+  shift
+  if "$@" >"$output" 2>&1; then
+    echo "passed   $name"
+  else
+    echo "FAILED   $name"
+    sed 's/^/    /' "$output"
+    failed=$((failed + 1))
+  fi
+}
+
+skip() { # its name, then the reason
+  echo "skipped  $1: $2"
+  skipped=" Skipped: $1."
+}
+
+real_sequences() {
+  cargo test --locked -p star-line-cli --test real_sequences -- --nocapture || return 1
+  grep -q '^tested ' "$output" || {
+    echo "there are no sequences in $STAR_LINE_TEST_DATA"
+    return 1
+  }
+}
+
+check "formatting" cargo fmt --check
+check "code warnings" cargo clippy --workspace --all-targets --locked -- -D warnings
+check "tests" env -u STAR_LINE_TEST_DATA cargo test --workspace --locked
+if [[ -n ${STAR_LINE_TEST_DATA:-} ]]; then
+  check "real sequences" real_sequences
+else
+  skip "real sequences" "STAR_LINE_TEST_DATA isn't set"
+fi
+
+if ((failed)); then
+  echo "NOT OK: $failed failed.$skipped"
+  exit 1
+fi
+echo "All checks passed.$skipped"
