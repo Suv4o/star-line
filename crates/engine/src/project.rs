@@ -1,0 +1,73 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+use crate::Error;
+
+/// Everything the engine needs to know to make one stack. On disk it is a versioned JSON file:
+///
+/// ```json
+/// { "version": 1, "photos": "path/to/the/photos" }
+/// ```
+#[derive(Clone, Debug, PartialEq)]
+pub struct Project {
+    /// The folder that holds the sequence. Nothing is ever written to it.
+    pub photos: PathBuf,
+}
+
+/// The part that every version of the layout shares.
+#[derive(Deserialize)]
+struct AnyVersion {
+    version: u32,
+}
+
+/// The layout of version 1. Unknown settings are refused, because ignoring one would quietly give a
+/// different picture from the one that was asked for.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Version1 {
+    #[serde(rename = "version")]
+    _version: u32,
+    photos: PathBuf,
+}
+
+impl Project {
+    pub fn new(photos: impl Into<PathBuf>) -> Self {
+        Self {
+            photos: photos.into(),
+        }
+    }
+
+    /// Opens a project file. A relative path in it counts from the folder the file is in.
+    pub fn open(file: &Path) -> Result<Self, Error> {
+        let invalid = |reason| Error::InvalidProject {
+            file: file.to_owned(),
+            reason,
+        };
+        let text = fs::read(file).map_err(|reason| Error::Project {
+            file: file.to_owned(),
+            reason,
+        })?;
+        // Some editors on Windows put a byte order mark in front of the text.
+        let text = text.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&text);
+
+        let AnyVersion { version } = serde_json::from_slice(text).map_err(invalid)?;
+        let project: Version1 = match version {
+            1 => serde_json::from_slice(text).map_err(invalid)?,
+            0 => {
+                return Err(Error::UnknownProject {
+                    file: file.to_owned(),
+                    version,
+                });
+            }
+            _ => {
+                return Err(Error::NewerProject {
+                    file: file.to_owned(),
+                });
+            }
+        };
+        let folder = file.parent().unwrap_or(Path::new(""));
+        Ok(Self::new(folder.join(project.photos)))
+    }
+}
