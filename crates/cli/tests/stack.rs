@@ -19,24 +19,23 @@ fn star_line() -> Command {
 }
 
 fn stack(photos: &Path, out: &Path) -> Output {
-    star_line()
-        .arg("stack")
-        .arg(photos)
-        .arg("--out")
-        .arg(out)
-        .output()
-        .unwrap()
+    stack_with(&[], photos, out)
 }
 
 /// Stacks on the graphics card or on the processor, as `on` says.
 fn stack_on(on: &str, photos: &Path, out: &Path) -> Output {
-    star_line()
-        .args(["stack", "--on", on])
-        .arg(photos)
-        .arg("--out")
-        .arg(out)
-        .output()
-        .unwrap()
+    stack_with(&["--on", on], photos, out)
+}
+
+fn stack_with(options: &[&str], photos: &Path, out: &Path) -> Output {
+    stack_command(options, photos, out).output().unwrap()
+}
+
+fn stack_command(options: &[&str], photos: &Path, out: &Path) -> Command {
+    let mut command = star_line();
+    command.arg("stack").args(options).arg(photos);
+    command.arg("--out").arg(out);
+    command
 }
 
 /// Whether there is a graphics card to test, a slow stand-in made of software included. CI sets
@@ -57,6 +56,15 @@ fn has_graphics_card() -> bool {
     );
     println!("skipped: {message}");
     false
+}
+
+/// Everything there is to stack on, for `--on`.
+fn all_hardware() -> Vec<&'static str> {
+    let mut hardware = vec!["processor"];
+    if has_graphics_card() {
+        hardware.push("graphics-card");
+    }
+    hardware
 }
 
 #[track_caller]
@@ -960,10 +968,12 @@ fn transparent_parts_of_a_photo_add_no_light() {
     with_edge.save(photos.path().join("1.tif")).unwrap();
     save_row(&photos.path().join("2.tif"), [[500, 600, 700]; 2]);
 
-    assert_worked(&stack(photos.path(), out.path()));
+    for on in all_hardware() {
+        assert_worked(&stack_on(on, photos.path(), out.path()));
 
-    let kept: Vec<_> = picture(out.path()).pixels().map(|pixel| pixel.0).collect();
-    assert_eq!(kept, [[500, 600, 700], [9_000, 8_000, 7_000]]);
+        let kept: Vec<_> = picture(out.path()).pixels().map(|pixel| pixel.0).collect();
+        assert_eq!(kept, [[500, 600, 700], [9_000, 8_000, 7_000]], "{on}");
+    }
 }
 
 /// A results folder can hold links to photos, or into the photo folder.
@@ -1125,23 +1135,41 @@ fn the_graphics_card_and_the_processor_give_the_same_picture() {
     assert_same_picture_everywhere(&night, FileType::Jpeg);
 }
 
-/// The most memory a run had in use, in bytes. It is asked often while the command runs.
-#[cfg(unix)]
-fn most_memory(photos: &Path, on: &str) -> u64 {
-    let out = tempfile::tempdir().unwrap();
-    let mut run = star_line()
-        .args(["stack", "--on", on])
-        .arg(photos)
-        .arg("--out")
-        .arg(out.path())
-        .stdout(std::process::Stdio::null())
+/// Runs the command and measures the most memory it had in use, in bytes, the graphics card's included.
+#[cfg(target_os = "macos")]
+fn most_memory(command: &mut Command) -> (Output, u64) {
+    // `ps` leaves out what the graphics card uses.
+    let output = Command::new("/usr/bin/time")
+        .arg("-l")
+        .arg(command.get_program())
+        .args(command.get_args())
+        .envs(
+            command
+                .get_envs()
+                .filter_map(|(name, value)| Some((name, value?))),
+        )
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    let most = said
+        .lines()
+        .find_map(|line| line.trim().strip_suffix("peak memory footprint"))
+        .unwrap_or_else(|| panic!("no memory in {said}"));
+    let most = most.trim().parse().unwrap();
+    (output, most)
+}
+
+/// Runs the command and measures the most memory it had in use, in bytes. A stand-in for a graphics card
+/// uses the same memory. It is asked often while the command runs.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn most_memory(command: &mut Command) -> (Output, u64) {
+    let mut run = command
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
     let mut most = 0;
-    let status = loop {
-        if let Some(status) = run.try_wait().unwrap() {
-            break status;
-        }
+    while run.try_wait().unwrap().is_none() {
         let asked = Command::new("ps")
             .args(["-o", "rss=", "-p", &run.id().to_string()])
             .output()
@@ -1149,9 +1177,16 @@ fn most_memory(photos: &Path, on: &str) -> u64 {
         let kilobytes = String::from_utf8(asked.stdout).unwrap();
         most = most.max(kilobytes.trim().parse().unwrap_or(0) * 1024);
         std::thread::sleep(std::time::Duration::from_millis(5));
-    };
-    assert!(status.success());
-    most
+    }
+    (run.wait_with_output().unwrap(), most)
+}
+
+/// Fills a folder with links to one photo, and gives them these names.
+#[cfg(unix)]
+fn link_often(photo: &Path, folder: &Path, names: impl Iterator<Item = String>) {
+    for name in names {
+        std::os::unix::fs::symlink(photo, folder.join(name)).unwrap();
+    }
 }
 
 #[cfg(unix)]
@@ -1168,22 +1203,44 @@ fn a_longer_sequence_needs_no_more_memory() {
     let night_of = |frames: usize| {
         let folder = home.path().join(frames.to_string());
         fs::create_dir(&folder).unwrap();
-        for frame in 0..frames {
-            let link = folder.join(format!("{frame:03}.tif"));
-            std::os::unix::fs::symlink(&photo[0], link).unwrap();
-        }
+        let names = (0..frames).map(|frame| format!("{frame:03}.tif"));
+        link_often(&photo[0], &folder, names);
         folder
     };
     let (short, long) = (night_of(20), night_of(120));
     // The frames that are only in the longer one take up this much, as they are in the files.
     let more = 100 * 2000 * 1500 * 6;
 
-    let mut places = vec!["processor"];
-    if has_graphics_card() {
-        places.push("graphics-card");
-    }
-    for on in places {
-        let (short, long) = (most_memory(&short, on), most_memory(&long, on));
+    for on in all_hardware() {
+        let [short, long] = [&short, &long].map(|photos| {
+            let out = tempfile::tempdir().unwrap();
+            let (output, most) = most_memory(&mut stack_command(&["--on", on], photos, out.path()));
+            assert_worked(&output);
+            most
+        });
         assert!(long < short + more / 10, "{on}: {short} bytes, then {long}");
     }
+}
+
+/// How many photos are read at once depends on their size, and the first one may be the odd one out.
+#[cfg(unix)]
+#[test]
+fn a_tiny_first_photo_does_not_make_the_others_need_more_memory() {
+    let photos = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let large = home.path().join("large.jpg");
+    // 100 megapixels: 300 MB each when they are read, and then 600 MB.
+    ImageBuffer::from_pixel(10_000, 10_000, Rgb([20_u8; 3]))
+        .save(&large)
+        .unwrap();
+    save_row(&photos.path().join("0.tif"), [[1, 2, 3]]);
+    let names = (1..=8).map(|frame| format!("{frame}.jpg"));
+    link_often(&large, photos.path(), names);
+
+    let mut command = stack_command(&["--on", "processor"], photos.path(), out.path());
+    let (output, most) = most_memory(command.env("RAYON_NUM_THREADS", "8"));
+
+    assert_failed_saying(&output, &["1.jpg", "10000"]);
+    assert!(most < 4_000_000_000, "{most} bytes");
 }
