@@ -1,0 +1,41 @@
+# Coding standards
+
+Code review checks a change against these rules. `cargo fmt` and `cargo clippy` settle formatting and common mistakes, so neither is repeated here.
+
+## Words
+
+- Name things with the words in `GLOSSARY.md`, in code, tests, messages and documents. If a word is missing, add it there first.
+- Messages are for photographers: say what went wrong, name the file or folder, and give the reason in plain words.
+- Comments say why, or what a caller must know. The code says how.
+
+## Where code goes
+
+- The engine does all the image work and knows nothing about windows or the command line. The command-line tool and the window stay thin.
+- Inside the engine, light is linear and in 32-bit floating point. Only reading and writing files deals with the sRGB curve.
+- The project and the report are versioned JSON. Once a version has been released, a change that older files can't follow gets a new version number.
+
+## Promises to the photographer
+
+- Never write to the photo folder, and open photos only for reading. Check a folder for results with `Project::check_results_folder` first, and replace earlier results rather than writing into them, because they can be links to photos.
+- The same project always gives the same picture. The result can't depend on the number of threads, the order files are listed in, or the clock.
+- Nothing is dropped silently. If a photo can't be used, stop or report it, with its name and the reason.
+- Never write a camera's serial number or a location to a report, a log or a picture.
+- Processing stays on the user's computer. A cloud feature is optional and off until the user turns it on.
+- Never invent sky ([ADR 0003](docs/adr/0003-no-invented-sky.md)).
+
+## Errors
+
+- The engine returns its own `Error` for anything a file, a folder or a setting can cause. It panics only on a mistake in our own code, with `expect` and the reason it can't happen.
+
+## Tests
+
+- Test the engine by running the `star-line` command: photos and settings go in, and the picture and the report are checked. Don't test the steps in between, so the inside can change freely.
+- Expected values come from somewhere other than the code under test: a known star position, a number worked out by hand, or the spec.
+- Prefer made-up sequences, which run anywhere. Tests on real sequences read `STAR_LINE_TEST_DATA` and skip cleanly without it.
+- Tests check final colours, not brightness alone.
+- A passing test is not enough for image processing: look at the result too, as `CONTRIBUTING.md` describes.
+
+## Dependencies
+
+- Add one only when it saves real work, and check that its licence allows shipping with a GPL-3.0 app ([ADR 0001](docs/adr/0001-gpl-3-or-later.md)).
+- Versions are set once, in the workspace `Cargo.toml`. `Cargo.lock` is committed.

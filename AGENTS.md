@@ -1,10 +1,14 @@
 # Star Line
 
-Star Line is a free, open-source desktop app for macOS, Windows and Linux that turns a sequence of night-sky photos into a star-trail image or video. It is in design and prototypes, with no app code yet; `docs/adr/` records the tech stack and other decisions.
+Star Line is a free, open-source desktop app for macOS, Windows and Linux that turns a sequence of night-sky photos into a star-trail image or video. It is in development: the engine and its command-line tool come first, then the window.
 
 ## Where things live
 
-- `CONTRIBUTING.md`: the workflow, test images, branch/commit/PR conventions and code style.
+- `crates/engine/`: the Rust library that does all the image work.
+- `crates/cli/`: the `star-line` command, a thin layer over the engine. Its tests are the engine's tests.
+- `crates/made-up-sequences/`: draws test sequences with a known right answer.
+- `CODING_STANDARDS.md`: the rules code review checks.
+- `CONTRIBUTING.md`: how to build and test, the workflow, test images, and branch/commit/PR conventions.
 - `GLOSSARY.md`: the project's words. Use them in code, tickets and PRs.
 - `docs/adr/`: decisions and the reasons behind them. Read the ADRs for an area before changing it.
 - `design-system/`: colours, gradients and type for the interface.
