@@ -28,6 +28,10 @@ _Avoid_: Deleted, rejected, removed
 The saved settings for one sequence, kept in its own file. It points to the photos and never contains or changes them.
 _Avoid_: Session, catalogue
 
+**Report**:
+What the engine found and did for one stack: the frames used, the files it ignored and the time it took. It is written next to the picture.
+_Avoid_: Log, summary
+
 ### Trails
 
 **Trail**:
@@ -46,6 +50,12 @@ A break in a trail caused only by the dead time between two consecutive frames.
 
 **Long gap**:
 A break in a trail caused by a pause in shooting, missing frames, frames left out, or cloud.
+
+**Gap brush**:
+The brush that fills long gaps where the photographer paints, using light from the sequence's own frames.
+
+**Remove brush**:
+The brush that takes out short pieces of trail and streaks where the photographer paints, and leaves long trails alone.
 
 **Comet mode**:
 Trails that start thin and faint and end thick and bright.
@@ -69,3 +79,12 @@ The measurements used to correct one lens's distortion, dark corners and colour 
 **Stack**:
 The single picture made by combining a sequence's frames.
 _Avoid_: Composite, merge
+
+**Plain stack**:
+A stack that only keeps the brightest light at each point, with no gaps closed and nothing corrected. Better stacks are measured against it.
+
+### Tests
+
+**Made-up sequence**:
+A sequence drawn by our own test code: known stars turning around a known pole, so the right answer is known.
+_Avoid_: Synthetic, fake, mock

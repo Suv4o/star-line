@@ -1,6 +1,6 @@
 # Contributing to Star Line
 
-Thanks for helping. Star Line is in design and prototypes, and there is no app code yet. The main decisions are in `docs/adr/`; `CODING_STANDARDS.md` and the sections marked *pending* arrive with the first code. Issues, ideas and offers of test sequences are welcome now.
+Thanks for helping. Star Line is in development, with no release yet. The main decisions are in `docs/adr/`, and the rules for code are in [CODING_STANDARDS.md](CODING_STANDARDS.md). Issues, ideas and offers of test sequences are welcome.
 
 ## How we work
 
@@ -38,7 +38,45 @@ Outside the loop, `/research` writes a note that cites a primary source for ever
    git config core.hooksPath .githooks
    ```
 
-3. Build and run the tests: *pending* (comes with the tech stack).
+3. Install Rust with [rustup](https://rustup.rs). It reads `rust-toolchain.toml` and fetches what the project needs the first time you build.
+
+## Build and test
+
+```bash
+cargo test
+```
+
+The tests run the real `star-line` command on made-up sequences: known stars turning around a known pole. They need no photos, and CI runs them on macOS, Windows and Linux. CI also runs these two, so run them before you push:
+
+```bash
+cargo fmt --check
+```
+
+```bash
+cargo clippy --all-targets -- -D warnings
+```
+
+To try the command, stack a folder of TIFF or JPEG photos:
+
+```bash
+cargo run --release -- stack path/to/photos --out target/results
+```
+
+`target/results` then holds the picture (`stack.tif`, 16 bits per colour) and what the engine did (`report.json`). Earlier results there are replaced. Nothing is ever written to the photo folder. Photos are read as sRGB; other colour profiles and the camera's rotation tag are ignored for now.
+
+No photos at hand? Draw a made-up night first and stack that:
+
+```bash
+cargo run -p made-up-sequences --example write -- target/made-up-night
+```
+
+Instead of a folder, the command also takes a project file. A relative path in it counts from the file itself:
+
+```json
+{ "version": 1, "photos": "path/to/photos" }
+```
+
+To test a new effect, such as clouds or a bumped tripod, add it to `crates/made-up-sequences`. The top of its `src/lib.rs` says where each kind of effect goes.
 
 ## Test images
 
@@ -50,7 +88,7 @@ Star Line is developed against real star-trail sequences: hundreds of RAW frames
   export STAR_LINE_TEST_DATA="$HOME/star-trail-sequences"
   ```
 
-  Tests that need frames skip cleanly when it is unset.
+  Tests that need frames skip cleanly when it is unset. For now they use the folders that hold TIFF or JPEG frames.
 - Your own sequences are ideal, especially from camera brands we can't test yet (so far: Nikon NEF and DNG).
 - A public starter set, published as a download with checksums, is *pending*.
 - RAW files never go in git. They're large, and they carry camera serial numbers and sometimes GPS locations.
@@ -77,12 +115,7 @@ Any PR that changes image processing includes before/after output from the test 
 
 ## Code style
 
-*Pending*: once the stack is chosen, `CODING_STANDARDS.md` holds the rules and code review checks them. Until then:
-
-- Name things with the words in `GLOSSARY.md`.
-- Match the code around you.
-- Test behaviour through public interfaces rather than implementation details.
-- Keep processing local; a cloud feature is optional and off until the user turns it on.
+[CODING_STANDARDS.md](CODING_STANDARDS.md) holds the rules, and code review checks them.
 
 ## Without a coding agent
 
