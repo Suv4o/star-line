@@ -3,6 +3,8 @@
 //!
 //! LibRaw's source is in the folder `LibRaw`, unchanged. We use it under its LGPL-2.1 option.
 
+#![allow(unsafe_code)] // calling C++ needs it
+
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::fs::File;
 use std::path::Path;
@@ -133,7 +135,7 @@ pub struct Raw {
     details: Details,
 }
 
-// LibRaw keeps everything about a file in its own object, so an object may move between threads.
+// SAFETY: LibRaw keeps everything about a file in its own object, so an object may move between threads.
 unsafe impl Send for Raw {}
 
 impl Raw {
@@ -142,6 +144,7 @@ impl Raw {
         // LibRaw doesn't say why a file can't be opened. The system does.
         File::open(file).map_err(Error::Open)?;
 
+        // SAFETY: it needs nothing from us, and returns null if there isn't enough memory.
         let handle = unsafe { star_line_raw_new() };
         if handle.is_null() {
             return Err(Error::TooLarge);
@@ -155,6 +158,8 @@ impl Raw {
         };
         let mut details = CDetails::default();
         let path = path_for_c(file);
+        // SAFETY: the handle isn't null, the path ends with a zero, and `details` has the layout of the
+        // shim's `StarLineDetails`.
         match unsafe { star_line_raw_open(raw.handle, path.as_ptr(), &mut details) } {
             SUCCESS => {}
             FILE_UNSUPPORTED => return Err(Error::NotRaw),
@@ -185,6 +190,7 @@ impl Raw {
             black_pattern: ptr::null(),
             white: 0,
         };
+        // SAFETY: the handle isn't null, and `found` has the layout of the shim's `StarLineValues`.
         match unsafe { star_line_raw_unpack(self.handle, &mut found) } {
             SUCCESS => {}
             FILE_UNSUPPORTED => return Err(Error::Compression),
@@ -204,13 +210,16 @@ impl Raw {
             return Err(Error::Damaged);
         }
         let length = row_length * (height - 1) + width * per_point;
-        // The shim checked that whole rows are this long, and the line above that they are all there.
+        // SAFETY: the shim checked that whole rows are this long, and the line above that they are all
+        // there. They live as long as `self`, which can't change while they are borrowed.
         let values = unsafe { slice::from_raw_parts(found.values, length) };
         let is_mosaic = per_point == 1;
         if is_mosaic && self.is_damaged(values, row_length, found.white) {
             return Err(Error::Damaged);
         }
         let (rows, columns) = (found.black_rows as usize, found.black_columns as usize);
+        // SAFETY: the shim checked that the pattern fits in LibRaw's table, which lives as long as `self`.
+        let pattern = unsafe { slice::from_raw_parts(found.black_pattern, rows * columns) };
         let black = Black {
             by_colour: found
                 .black_by_colour
@@ -218,7 +227,7 @@ impl Raw {
             filters: matches!(self.details.layout, Layout::Bayer(_)).then_some(self.filters),
             rows,
             columns,
-            pattern: unsafe { slice::from_raw_parts(found.black_pattern, rows * columns) },
+            pattern,
         };
         let blackest = black
             .by_colour
@@ -272,6 +281,7 @@ impl Raw {
 
 impl Drop for Raw {
     fn drop(&mut self) {
+        // SAFETY: the handle came from `star_line_raw_new`, and nothing uses it after this.
         unsafe { star_line_raw_free(self.handle) }
     }
 }
@@ -365,7 +375,8 @@ fn colour_at(filters: u32, row: usize, column: usize) -> usize {
 }
 
 fn text(from: &[c_char; 64]) -> String {
-    let text = unsafe { CStr::from_ptr(from.as_ptr()) }; // the shim always ends it with a zero
+    // SAFETY: the shim always ends the text with a zero.
+    let text = unsafe { CStr::from_ptr(from.as_ptr()) };
     text.to_string_lossy().trim().to_owned()
 }
 
@@ -418,7 +429,7 @@ struct CDetails {
 
 impl Default for CDetails {
     fn default() -> Self {
-        // Plain numbers only, for which all zeros is a fine value.
+        // SAFETY: it holds plain numbers only, for which all zeros is a fine value.
         unsafe { std::mem::zeroed() }
     }
 }

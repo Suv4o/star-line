@@ -164,6 +164,8 @@ int star_line_raw_unpack(LibRaw *raw, StarLineValues *values) {
   values->row_length = sizes.raw_pitch / 2;
   values->values = all + size_t(sizes.top_margin) * values->row_length +
                    size_t(sizes.left_margin) * values->values_per_point;
+  if (size_t(colour.cblack[4]) * colour.cblack[5] > LIBRAW_CBLACK_SIZE - 6)
+    return LIBRAW_DATA_ERROR;
   values->black = colour.black;
   for (int i = 0; i < 4; i++)
     values->black_by_colour[i] = colour.cblack[i];

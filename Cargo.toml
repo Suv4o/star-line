@@ -26,6 +26,11 @@ serde_json = "1"
 tempfile = "3.27"
 thiserror = "2"
 
+[workspace.lints]
+# Only crates/libraw, which calls C++, may use unsafe code, and it has to say why each use is safe.
+rust.unsafe_code = "deny"
+clippy.undocumented_unsafe_blocks = "deny"
+
 # Tests stack real pictures, which is far too slow without optimisation.
 [profile.dev]
 opt-level = 2
