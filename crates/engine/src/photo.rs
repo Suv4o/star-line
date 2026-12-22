@@ -164,8 +164,8 @@ impl Reader {
         match self {
             // Two bytes for each value, in LibRaw's memory and in ours.
             Reader::Raw(sequence) => sequence.most_values * 4,
-            // Up to eight bytes for each point, after four when they are decoded.
-            Reader::Finished { most_points } => most_points.saturating_mul(12),
+            // Up to eight bytes for each point, and twice while they are decoded.
+            Reader::Finished { most_points } => most_points.saturating_mul(16),
         }
     }
 
