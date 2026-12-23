@@ -9,7 +9,7 @@ use exif::{Field, In, Tag, Value};
 use image::codecs::jpeg::JpegEncoder;
 use image::{ExtendedColorType, ImageEncoder};
 
-use crate::Camera;
+use crate::{Camera, Details};
 
 /// The kind of file a sequence is written as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,8 +40,7 @@ pub(crate) struct Photo<'a> {
     pub height: u32,
     /// Linear light, row by row from the top left.
     pub light: Vec<[f64; 3]>,
-    /// Seconds after the first frame's exposure started.
-    pub capture_time: f64,
+    pub details: &'a Details,
 }
 
 impl Photo<'_> {
@@ -76,7 +75,7 @@ impl Photo<'_> {
             field(Tag::SamplesPerPixel, Value::Short(vec![3])),
             field(Tag::RowsPerStrip, Value::Long(vec![self.height])),
         ];
-        fields.extend(self.details());
+        fields.extend(self.details.fields());
         fs::write(file, tiff(&fields, Some(samples))?)
     }
 
@@ -84,33 +83,12 @@ impl Photo<'_> {
         let mut jpeg = Vec::new();
         let mut encoder = JpegEncoder::new_with_quality(&mut jpeg, 95);
         encoder
-            .set_exif_metadata(tiff(&self.details(), None)?)
+            .set_exif_metadata(tiff(&self.details.fields(), None)?)
             .map_err(io::Error::other)?;
         encoder
             .write_image(samples, self.width, self.height, ExtendedColorType::Rgb8)
             .map_err(io::Error::other)?;
         fs::write(file, jpeg)
-    }
-
-    /// The details a camera writes next to the picture. The first frame is taken on
-    /// 10 January 2024 at 20:00:00.
-    pub fn details(&self) -> Vec<Field> {
-        let milliseconds = (self.capture_time * 1000.0).round() as u64;
-        let seconds = 20 * 3600 + milliseconds / 1000;
-        let time = format!(
-            "2024:01:{:02} {:02}:{:02}:{:02}",
-            10 + seconds / 86_400,
-            seconds / 3600 % 24,
-            seconds / 60 % 60,
-            seconds % 60,
-        );
-        vec![
-            field(Tag::DateTimeOriginal, text(time)),
-            field(
-                Tag::SubSecTimeOriginal,
-                text(format!("{:03}", milliseconds % 1000)),
-            ),
-        ]
     }
 }
 
