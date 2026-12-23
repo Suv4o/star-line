@@ -45,6 +45,11 @@ pub(crate) struct Folder {
 }
 
 pub(crate) fn find(folder: &Path) -> Result<Folder, Error> {
+    if folder.is_file() {
+        return Err(Error::NotAFolder {
+            file: folder.to_owned(),
+        });
+    }
     let unreadable = |reason| Error::Folder {
         folder: folder.to_owned(),
         reason,

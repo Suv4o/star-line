@@ -667,6 +667,22 @@ fn a_folder_without_photos_is_refused() {
 }
 
 #[test]
+fn a_photo_in_place_of_its_folder_is_explained() {
+    let folder = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    save_row(&folder.path().join("1.tif"), [[1, 2, 3]]);
+    let project = folder.path().join("project.json");
+    fs::write(&project, r#"{ "version": 1, "photos": "1.tif" }"#).unwrap();
+
+    let output = stack(&project, out.path());
+
+    assert_failed_saying(
+        &output,
+        &["1.tif", "is a file", "folder that holds the photos"],
+    );
+}
+
+#[test]
 fn a_damaged_photo_is_named() {
     assert_refused(
         |photos| fs::write(photos.join("frame-0002.tif"), "a letter, not a photo").unwrap(),
