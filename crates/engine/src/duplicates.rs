@@ -31,7 +31,7 @@ pub(crate) fn find(photos: &[PathBuf], details: &[Details]) -> HashMap<usize, us
     let same_parts = split(same_size, |place| some_parts(&photos[place]).ok());
     let same_content = split(same_parts, |place| fingerprint(&photos[place]).ok());
 
-    // "photo 3 copy" goes less well with the other names than "photo 3".
+    // How many photos have a name like each one's.
     let mut patterns = HashMap::<_, usize>::new();
     for photo in photos {
         *patterns.entry(pattern(photo)).or_default() += 1;
@@ -42,13 +42,11 @@ pub(crate) fn find(photos: &[PathBuf], details: &[Details]) -> HashMap<usize, us
     for same in same_content.into_iter().chain(same_moment) {
         let to_use = same.iter().min_by_key(|&&place| {
             let file = &photos[place];
-            // Camera files come before converted ones, and whole files before those that are cut off.
+            // Camera files come before converted ones, and "photo 3" before "photo 3 edited".
             let is_second_choice = has_type(file, &["dng", "jpg", "jpeg"]);
-            let size = file.metadata().map_or(0, |about| about.len());
             let alike = patterns[&pattern(file)];
             (
                 is_second_choice,
-                Reverse(size),
                 Reverse(alike),
                 file.as_os_str().len(),
                 place,
