@@ -272,6 +272,19 @@ test("a new window size keeps the whole picture whole, and 100% at its place", a
   expect({ x: x + 300, y: y + 226 }).toEqual({ x: 2000, y: 1304 });
 });
 
+test("at 100%, a window that grows until the picture fits shows the whole picture", async ({ page }) => {
+  const engine = await StandInEngine.start(page);
+  await page.setViewportSize({ width: 640, height: 480 });
+  await engine.show({ width: 900, height: 600, paint: positions });
+  await at100(page);
+  const whole = page.getByRole("button", { name: "Whole picture" });
+  await expect(whole).toHaveAttribute("aria-pressed", "false");
+
+  await page.setViewportSize({ width: 1000, height: 700 });
+  await expect(whole).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("output")).toHaveText("100%");
+});
+
 test("a tile that doesn't come is asked for again once per movement", async ({ page }) => {
   const engine = await StandInEngine.start(page);
   await engine.show({ width: 4000, height: 3000, paint: positions });
