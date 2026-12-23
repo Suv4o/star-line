@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
+use serde::Serialize;
+
 use crate::graphics_card::GraphicsCard;
 use crate::photo::{Folder, Frame, Reader};
 use crate::picture::turned_size;
@@ -38,11 +40,27 @@ pub(crate) trait Stacker {
 #[derive(Debug)]
 pub(crate) struct Trouble(pub String);
 
+/// How far a stack is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Progress {
+    /// The frames that are in the stack already.
+    pub frames_done: usize,
+    /// All frames that will be in it.
+    pub frames: usize,
+}
+
 /// Makes the plain stack of a project's photos: the brightest light at each point.
 ///
 /// `on` says what has to do the work. If it is `None`, the graphics card does it if there is one, and the
 /// processor if there isn't or if the card can't finish.
-pub fn stack(project: &Project, on: Option<Hardware>) -> Result<(Picture, Report), Error> {
+///
+/// `progress` is told how far the stack is: at the start, and again after every frame. It starts over if
+/// the processor has to take over from the graphics card.
+pub fn stack(
+    project: &Project,
+    on: Option<Hardware>,
+    mut progress: impl FnMut(Progress),
+) -> Result<(Picture, Report), Error> {
     let started = Instant::now();
     let mut seconds = StepSeconds::default();
     let folder = photo::find(&project.photos)?;
@@ -59,7 +77,13 @@ pub fn stack(project: &Project, on: Option<Hardware>) -> Result<(Picture, Report
         Ok(None) => None,
         Ok(Some(card)) => {
             graphics_card = Some(card.name().to_owned());
-            Some(run(Box::new(card), &folder, &reader, &mut seconds)?)
+            Some(run(
+                Box::new(card),
+                &folder,
+                &reader,
+                &mut seconds,
+                &mut progress,
+            )?)
         }
         Err(trouble) => Some(Err(trouble)),
     };
@@ -73,7 +97,7 @@ pub fn stack(project: &Project, on: Option<Hardware>) -> Result<(Picture, Report
             }
             graphics_card = None;
             let processor = Box::<Processor>::default();
-            let picture = run(processor, &folder, &reader, &mut seconds)?;
+            let picture = run(processor, &folder, &reader, &mut seconds, &mut progress)?;
             (picture.expect("the processor has no trouble"), trouble)
         }
     };
@@ -97,11 +121,17 @@ fn run(
     folder: &Folder,
     reader: &Reader,
     seconds: &mut StepSeconds,
+    progress: &mut impl FnMut(Progress),
 ) -> Result<Result<Picture, Trouble>, Error> {
-    read_ahead(reader, &folder.photos, |frames| {
+    let frames = folder.photos.len();
+    progress(Progress {
+        frames_done: 0,
+        frames,
+    });
+    read_ahead(reader, &folder.photos, |readings| {
         let mut expected = None;
-        for file in &folder.photos {
-            let reading = measure(&mut seconds.waiting_for_photos, || frames.next())
+        for (index, file) in folder.photos.iter().enumerate() {
+            let reading = measure(&mut seconds.waiting_for_photos, || readings.next())
                 .expect("every photo is read");
             seconds.reading_photos += reading.seconds;
             let frame = reading.frame?;
@@ -123,6 +153,10 @@ fn run(
             if let Err(trouble) = done {
                 return Ok(Err(trouble));
             }
+            progress(Progress {
+                frames_done: index + 1,
+                frames,
+            });
         }
         Ok(measure(&mut seconds.finishing, || {
             Ok(stacker.finish()?.turned(reader.turn()))

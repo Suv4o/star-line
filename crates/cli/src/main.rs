@@ -59,7 +59,7 @@ fn main() -> anyhow::Result<()> {
     };
     project.check_results_folder(&out)?;
 
-    let (picture, report) = star_line_engine::stack(&project, on.map(Hardware::from))?;
+    let (picture, report) = star_line_engine::stack(&project, on.map(Hardware::from), |_| {})?;
 
     if !out.is_dir() {
         fs::create_dir(&out).with_context(|| format!("can't create {}", out.display()))?;

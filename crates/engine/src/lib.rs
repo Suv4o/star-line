@@ -20,4 +20,4 @@ pub use error::Error;
 pub use picture::Picture;
 pub use project::Project;
 pub use report::{Camera, Report, StepSeconds};
-pub use stack::{Hardware, stack};
+pub use stack::{Hardware, Progress, stack};
