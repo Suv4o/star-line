@@ -1,0 +1,24 @@
+{
+  "name": "star-line-page",
+  "description": "The page inside Star Line's window",
+  "version": "0.1.0",
+  "private": true,
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "scripts": {
+    "start": "npm run build && cargo run --release --package star-line-app",
+    "types": "tsc",
+    "build": "vite build",
+    "test": "playwright test"
+  },
+  "dependencies": {
+    "@fontsource-variable/ubuntu-sans": "5.3.1",
+    "@tauri-apps/api": "2.13.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1",
+    "@types/node": "26.6.12",
+    "typescript": "7.1.2",
+    "vite": "8.4.5"
+  }
+}
