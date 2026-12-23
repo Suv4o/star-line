@@ -1225,7 +1225,7 @@ fn most_memory(command: &mut Command) -> (Output, u64) {
 }
 
 /// Fills a folder with a photo under each of these names. The files end differently, after the picture, because
-/// exact copies are only used once.
+/// duplicates are only used once.
 #[cfg(unix)]
 fn write_often(photo: &Path, folder: &Path, names: impl Iterator<Item = String>) {
     let photo = fs::read(photo).unwrap();

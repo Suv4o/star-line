@@ -4,7 +4,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 use made_up_sequences::{Details, FileType, MadeUpSequence, Star};
 use serde_json::{Value, json};
@@ -37,11 +37,7 @@ fn shuffled(frame: u32) -> String {
 #[track_caller]
 fn stack(photos: &Path) -> (Value, String) {
     let out = tempfile::tempdir().unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_star-line"))
-        .args(["stack", "--on", "processor"])
-        .args([photos, "--out".as_ref(), out.path()])
-        .output()
-        .unwrap();
+    let output = stack_into(out.path(), photos);
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "the command failed: {error}");
     let report = fs::read(out.path().join("report.json")).unwrap();
@@ -49,6 +45,14 @@ fn stack(photos: &Path) -> (Value, String) {
         serde_json::from_slice(&report).unwrap(),
         String::from_utf8(output.stdout).unwrap(),
     )
+}
+
+fn stack_into(out: &Path, photos: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_star-line"))
+        .args(["stack", "--on", "processor"])
+        .args([photos, "--out".as_ref(), out])
+        .output()
+        .unwrap()
 }
 
 /// The names of files, as the report gives them.
@@ -442,7 +446,7 @@ fn copy(photo: &Path, name: &str) {
 }
 
 #[test]
-fn a_copied_photo_is_used_once() {
+fn a_duplicate_is_used_once() {
     // With counters, with nothing but a time, and without any details.
     type Change = fn(u32, &mut Details);
     let kinds: [(FileType, Change); 3] = [
@@ -596,6 +600,43 @@ fn two_models_are_two_cameras_even_without_serial_numbers() {
     assert_eq!(report["frames_left_out"].as_array().unwrap().len(), 4);
 }
 
+/// Two bodies of one model, and one photo that lost the serial number.
+#[test]
+fn a_photo_that_may_be_from_another_camera_is_left_out_as_that() {
+    let photos = tempfile::tempdir().unwrap();
+    let night_from = |frames, serial: &'static str, unclear| {
+        let night = MadeUpSequence { frames, ..night() };
+        night
+            .write_with(photos.path(), FileType::Raw, |frame, details| {
+                counted(frame, details);
+                details.name = format!("{} {}", frame + 1, serial.len());
+                details.serial_number = (Some(frame) != unclear).then_some(serial);
+            })
+            .unwrap()
+    };
+    let others = night_from(1, "70987650", None);
+    let mut files = night_from(6, SERIAL_NUMBER, Some(3));
+    let unclear = files.remove(3);
+
+    let (report, said) = stack(photos.path());
+
+    assert_eq!(report["frames_used"], names(&files));
+    let file = |file: &Path| file.file_name().unwrap().to_str().unwrap().to_owned();
+    let expected = json!([
+        { "file": file(&others[0]), "reason": "other_camera" },
+        { "file": file(&unclear), "reason": "maybe_other_camera" },
+    ]);
+    assert_eq!(report["frames_left_out"], expected);
+    assert!(
+        said.contains("another camera took them: 1 photo."),
+        "{said}"
+    );
+    assert!(
+        said.contains("another camera may have taken them: 1 photo."),
+        "{said}"
+    );
+}
+
 /// Some programs lose what a photo says about its camera.
 #[test]
 fn a_photo_that_does_not_name_its_camera_belongs_to_the_only_one() {
@@ -625,11 +666,7 @@ fn serial_numbers_are_kept_out_of_the_results() {
             .unwrap();
     }
 
-    let output = Command::new(env!("CARGO_BIN_EXE_star-line"))
-        .args(["stack", "--on", "processor"])
-        .args([photos.path(), "--out".as_ref(), out.path()])
-        .output()
-        .unwrap();
+    let output = stack_into(out.path(), photos.path());
 
     assert!(output.status.success());
     let mut written = vec![output.stdout, output.stderr];
@@ -790,7 +827,7 @@ fn a_photo_deleted_in_the_camera_is_not_missing() {
 #[test]
 fn the_command_says_where_the_order_comes_from() {
     let (_, said, _) = stack_without(&[], &[], counted);
-    let sure = "Order: by capture time, confirmed by the shutter count and the file numbers";
+    let sure = "Order: from the capture times, confirmed by the shutter count and the file numbers";
     assert!(said.contains(sure), "{said}");
     assert!(!said.contains("isn't certain"), "{said}");
     assert!(!said.contains("Breaks"), "{said}");
@@ -801,7 +838,7 @@ fn the_command_says_where_the_order_comes_from() {
             details.clock = details.clock.map(|clock| clock - 3600.0);
         }
     });
-    assert!(said.contains("Order: by shutter count"), "{said}");
+    assert!(said.contains("Order: from the shutter count"), "{said}");
     assert!(said.contains("clock was changed"), "{said}");
 }
 

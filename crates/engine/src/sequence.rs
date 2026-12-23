@@ -9,7 +9,7 @@ use rayon::prelude::*;
 use crate::details::{CameraBody, Details};
 use crate::names::file_name;
 use crate::steps::{self, Break, ClockChange};
-use crate::{LeftOutFrame, Order, Reason, copies, order};
+use crate::{LeftOutFrame, Order, Reason, duplicates, order};
 
 pub(crate) struct Sequence {
     /// The frames in the order they were taken. There is at least one.
@@ -25,18 +25,24 @@ impl Sequence {
     /// The photos are sorted by name, and there is at least one.
     pub fn find(photos: &[PathBuf]) -> Self {
         let details: Vec<_> = photos.par_iter().map(|file| Details::read(file)).collect();
-        let copies = copies::find(photos, &details);
-        let originals = (0..photos.len()).filter(|place| !copies.contains_key(place));
-        let from_one_camera = from_one_camera(&details, originals);
+        let duplicates = duplicates::find(photos, &details);
+        let originals = (0..photos.len()).filter(|place| !duplicates.contains_key(place));
+        let (camera, from_one_camera) = from_one_camera(&details, originals);
 
         let (mut files, mut frames, mut left_out) = (Vec::new(), Vec::new(), Vec::new());
         for (place, (file, details)) in photos.iter().zip(details).enumerate() {
-            let reason = if let Some(&used) = copies.get(&place) {
+            let reason = if let Some(&used) = duplicates.get(&place) {
                 Reason::SameFrame {
                     used: file_name(&photos[used]),
                 }
             } else if !from_one_camera.contains(&place) {
-                Reason::OtherCamera
+                let could_be_the_same =
+                    details.camera.could_be(&camera) || camera.could_be(&details.camera);
+                if could_be_the_same {
+                    Reason::MaybeOtherCamera
+                } else {
+                    Reason::OtherCamera
+                }
             } else {
                 files.push(file.clone());
                 frames.push(details);
@@ -75,12 +81,15 @@ fn use_utc(details: &mut [Details]) {
     }
 }
 
-/// Chooses the camera that took the most of these photos, and returns its photos. Of two that took as many, it
-/// is the one with the first photo by name.
+/// Chooses the camera that took the most of these photos, and returns it with its photos. Of two that took as
+/// many, it is the one with the first photo by name.
 ///
 /// A photo that lost what it said about its camera belongs to the only one it can be from. If it can be from
-/// several, it counts as one from yet another camera, because two cameras must never be mixed.
-fn from_one_camera(details: &[Details], places: impl Iterator<Item = usize> + Clone) -> Vec<usize> {
+/// several, it isn't used with any of them, because two cameras must never be mixed.
+fn from_one_camera(
+    details: &[Details],
+    places: impl Iterator<Item = usize> + Clone,
+) -> (CameraBody, Vec<usize>) {
     let said: HashSet<_> = places.clone().map(|place| &details[place].camera).collect();
     let is_vague = |one: &CameraBody| {
         let mut others = said.iter().filter(|&&other| other != one);
@@ -98,8 +107,9 @@ fn from_one_camera(details: &[Details], places: impl Iterator<Item = usize> + Cl
         };
         photos.entry(camera).or_default().push(place);
     }
-    let most = photos
-        .into_values()
-        .max_by_key(|photos| (photos.len(), Reverse(photos[0])));
-    most.unwrap_or_default()
+    let (camera, photos) = photos
+        .into_iter()
+        .max_by_key(|(_, photos)| (photos.len(), Reverse(photos[0])))
+        .expect("a folder without photos is refused before");
+    (camera.clone(), photos)
 }

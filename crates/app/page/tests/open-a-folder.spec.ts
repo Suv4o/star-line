@@ -136,7 +136,11 @@ test("nothing that the engine left out or couldn't do stays unsaid", async ({ pa
     ...picture,
     report: {
       order: { sure: false },
-      frames_left_out: [{ file: "DSC_0007 copy.NEF" }, { file: "IMG_0412.CR2" }],
+      frames_left_out: [
+        { file: "DSC_0007 copy.NEF", reason: "same_frame", as: "DSC_0007.NEF" },
+        { file: "IMG_0412.CR2", reason: "other_camera" },
+        { file: "IMG_0413.CR2", reason: "maybe_other_camera" },
+      ],
       files_ignored: ["DSC_0001.JPG", "notes.txt"],
       cameras: [
         { name: "Nikon D800", tested: true },
@@ -147,7 +151,12 @@ test("nothing that the engine left out or couldn't do stays unsaid", async ({ pa
   });
 
   await expect(page.getByText("The order isn't certain")).toBeVisible();
-  await expect(page.getByText("2 frames left out")).toHaveAttribute("title", "DSC_0007 copy.NEF\nIMG_0412.CR2");
+  await expect(page.getByText("3 frames left out")).toHaveAttribute(
+    "title",
+    "DSC_0007 copy.NEF: shows the same as DSC_0007.NEF\n" +
+      "IMG_0412.CR2: taken by another camera\n" +
+      "IMG_0413.CR2: may be from another camera",
+  );
   await expect(page.getByText("2 files not used")).toHaveAttribute("title", "DSC_0001.JPG\nnotes.txt");
   await expect(page.getByText("Canon EOS 6D: not tested yet")).toBeVisible();
   await expect(page.getByText("Nikon D800")).toBeHidden();

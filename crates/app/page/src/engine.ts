@@ -18,11 +18,17 @@ export interface Picture {
   sizes: [width: number, height: number][];
 }
 
+/** A photo that isn't in the stack, and why. */
+export type LeftOutFrame = { file: string } & (
+  | { reason: "same_frame"; /** The one that is used. */ as: string }
+  | { reason: "other_camera" | "maybe_other_camera" }
+);
+
 /** The parts of the engine's report that the page uses. */
 export interface Report {
   frames_used: string[];
   order: { sure: boolean };
-  frames_left_out: { file: string }[];
+  frames_left_out: LeftOutFrame[];
   files_ignored: string[];
   cameras: { name: string; tested: boolean }[];
   graphics_card_trouble: string | null;

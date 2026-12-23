@@ -1,4 +1,4 @@
-//! Finds photos that show the same frame: exact copies, and a RAW file next to the DNG made from it.
+//! Finds duplicates: photos that show the same frame, because a file is there twice or was turned into a DNG.
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -20,16 +20,16 @@ pub(crate) fn find(photos: &[PathBuf], details: &[Details]) -> HashMap<usize, us
         let photo = &details[place];
         Some((photo.time?, photo.shutter_count?, &photo.camera))
     });
-    // Without a shutter count, only a file with the same content is a copy. Look at as few files as
+    // Without a shutter count, only a file with the same content is a duplicate. Look at as few files as
     // possible as a whole, because a night of large TIFF files takes minutes to read.
     let same_size = split(all(), |place| {
         let size = photos[place].metadata().ok()?.len();
         Some((size, details[place].time))
     });
     let same_parts = split(same_size, |place| some_parts(&photos[place]).ok());
-    let same_content = split(same_parts, |place| whole(&photos[place]).ok());
+    let same_content = split(same_parts, |place| fingerprint(&photos[place]).ok());
 
-    let mut copies = HashMap::new();
+    let mut duplicates = HashMap::new();
     // The same moment counts last: photos with the same content can all be converted from another one.
     for same in same_content.into_iter().chain(same_moment) {
         let to_use = same.iter().min_by_key(|&&place| {
@@ -40,9 +40,9 @@ pub(crate) fn find(photos: &[PathBuf], details: &[Details]) -> HashMap<usize, us
         });
         let to_use = *to_use.expect("no group is empty");
         let others = same.into_iter().filter(|&place| place != to_use);
-        copies.extend(others.map(|place| (place, to_use)));
+        duplicates.extend(others.map(|place| (place, to_use)));
     }
-    copies
+    duplicates
 }
 
 /// Splits groups of photos into smaller ones that also have this in common. Those that are alone then are
@@ -81,7 +81,7 @@ fn some_parts(file: &Path) -> io::Result<Vec<u8>> {
 }
 
 /// A number made from everything in a file. No two photos have the same one by chance.
-fn whole(file: &Path) -> io::Result<u64> {
+fn fingerprint(file: &Path) -> io::Result<u64> {
     let mut file = File::open(file)?;
     let mut hasher = DefaultHasher::new();
     let mut piece = vec![0; 1 << 20];

@@ -63,8 +63,11 @@ const ENOUGH_TO_TELL: usize = 8;
 pub(crate) fn find(files: &[PathBuf], frames: &[Details]) -> (Vec<usize>, Order) {
     let with_time = frames.iter().filter(|frame| frame.time.is_some()).count();
     let most_have_a_time = with_time * 2 > frames.len();
-    let clock_goes_back =
-        |places: &[usize]| steps(frames, places).filter(|step| step.is_lt()).count();
+    let clock_goes_back = |places: &[usize]| {
+        clock_steps(frames, places)
+            .filter(|step| step.is_lt())
+            .count()
+    };
     let counters = counters(frames);
     let agree: Vec<_> = counters
         .iter()
@@ -112,7 +115,7 @@ pub(crate) fn find(files: &[PathBuf], frames: &[Details]) -> (Vec<usize>, Order)
             } else if overlap {
                 doubts.push(Doubt::Overlap);
             }
-            if steps(frames, &places).any(Ordering::is_eq) {
+            if clock_steps(frames, &places).any(Ordering::is_eq) {
                 doubts.push(Doubt::SameTime);
             }
             if names_go_back_once && (overlap || skips_a_day(frames, &places)) {
@@ -140,7 +143,7 @@ pub(crate) fn find(files: &[PathBuf], frames: &[Details]) -> (Vec<usize>, Order)
 }
 
 /// Which way the clock went from each frame to the next, where both say when they were taken.
-fn steps(frames: &[Details], places: &[usize]) -> impl Iterator<Item = Ordering> {
+fn clock_steps(frames: &[Details], places: &[usize]) -> impl Iterator<Item = Ordering> {
     let time = |place: usize| frames[place].time;
     places
         .windows(2)
@@ -201,7 +204,8 @@ fn by_name(files: &[PathBuf]) -> (Source, Vec<usize>) {
     }
 }
 
-/// The number of a folder, that of a file in it, and the frame's place.
+/// The number of a folder and that of a file in it, and the frame's place. Shutter counts and the numbers in
+/// names go on from folder to folder, so for them the folder is always 0.
 type Numbered = ((u16, u32), usize);
 
 /// Sorts frames by their numbers. `None` unless every frame has one of its own.
