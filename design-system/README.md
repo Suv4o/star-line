@@ -1,6 +1,6 @@
 # Design system
 
-The colours, gradients and type for Star Line's interface. The remaining colour roles, tokens in code and components come with the first interface code.
+The colours, gradients and type for Star Line's interface. [tokens.css](tokens.css) holds them for code, under the names in the tables below.
 
 ## Colours
 
@@ -27,6 +27,18 @@ The colours, gradients and type for Star Line's interface. The remaining colour 
 | Main button, with a white label | `primary-strong` | `#d2453c` | White on `primary` has a contrast of only 3.28:1. On this deeper coral it is 4.51:1, above the 4.5:1 that WCAG asks for |
 | Around the picture | `surround` | `#1f1f1f` | A neutral dark grey, so it doesn't tint how the picture looks |
 | Around the picture, for judging brightness | `surround-assess` | `#777777` | Mid grey with a thin white frame, switched with one key |
+
+These are provisional until 0.1 is released:
+
+| Role | Token | Hex |
+|---|---|---|
+| Main button under the mouse | `primary-stronger` | `#c1342d` |
+| Darkest part of the welcome screen | `secondary-dark` | `#0f2540` |
+| Bars and messages next to the picture | `bar` | `#242424` |
+| Pressed buttons and the empty part of a progress bar | `raised` | `#393939` |
+| Edges of buttons | `edge` | `#777777` |
+| Text | `text` | `#e8e8e8` |
+| Less important text | `text-soft` | `#ababab` |
 
 `primary` stays the brand colour. Next to the picture, use neutral greys; navy and beige are for screens without one, such as the welcome screen.
 

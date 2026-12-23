@@ -1,0 +1,35 @@
+/* The design system in code. README.md explains the colours and says which are still provisional. */
+:root {
+  --primary: #ee5f53;
+  --primary-light: #f1918b;
+  --inline-blue: #295a92;
+  --secondary: #173353;
+  --secondary-light: #37506e;
+  --green-light: #00dd82;
+  --green-blue: #bfd9db;
+  --green: #40979d;
+  --beige: #d8d7c1;
+  --beige-light: #efe8df;
+  --beige-gray: #9b9b9b;
+  --gray: #6d6e71;
+  --gray-secondary: #74869b;
+
+  --primary-strong: #d2453c;
+  --surround: #1f1f1f;
+  --surround-assess: #777777;
+
+  --gradient-primary: linear-gradient(90deg, #f1918b, #ee5f53);
+  --gradient-secondary: linear-gradient(90deg, #37506e, #173353);
+  --gradient-primary-reverse: linear-gradient(90deg, #ee5f53, #f1918b);
+
+  /* Provisional */
+  --primary-stronger: #c1342d;
+  --secondary-dark: #0f2540;
+  --bar: #242424;
+  --raised: #393939;
+  --edge: #777777;
+  --text: #e8e8e8;
+  --text-soft: #ababab;
+
+  --font: "Ubuntu Sans Variable", system-ui, sans-serif;
+}
