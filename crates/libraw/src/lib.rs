@@ -1,7 +1,8 @@
 //! Unpacks RAW files with LibRaw, and nothing more: the values each photosite recorded, and what the
 //! file says about them. Black level, white balance, colour and demosaicing are left to the engine.
 //!
-//! LibRaw's source is in the folder `LibRaw`, unchanged. We use it under its LGPL-2.1 option.
+//! LibRaw's source is in the folder `LibRaw`, unchanged. We use it under its LGPL-2.1 option. `build.rs`
+//! corrects one line of it in a copy.
 
 #![allow(unsafe_code)] // calling C++ needs it
 

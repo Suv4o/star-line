@@ -6,7 +6,7 @@ Star Line is a free, open-source desktop app for macOS, Windows and Linux that t
 
 - `crates/engine/`: the Rust library that does all the image work.
 - `crates/cli/`: the `star-line` command, a thin layer over the engine. Its tests are the engine's tests.
-- `crates/libraw/`: unpacks RAW files with LibRaw and nothing more. LibRaw's own source, in `crates/libraw/LibRaw/`, is never edited.
+- `crates/libraw/`: unpacks RAW files with LibRaw and nothing more. LibRaw's own source, in `crates/libraw/LibRaw/`, is never edited. `build.rs` corrects one line of it in a copy while building.
 - `crates/made-up-sequences/`: draws test sequences with a known right answer.
 - `scripts/check.sh`: every check in one command. Go by its last line.
 - `CODING_STANDARDS.md`: the rules code review checks.

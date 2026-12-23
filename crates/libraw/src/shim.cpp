@@ -2,13 +2,9 @@
 //
 // Serial numbers and locations stay behind here: nothing in this file passes them on.
 
-#include <algorithm>
 #include <cstdint>
 #include <cstring>
-#include <map>
 #include <new>
-#include <set>
-#include <vector>
 
 #include "libraw/libraw.h"
 
@@ -34,108 +30,6 @@ const float (*daylight_matrix(const libraw_data_t &file))[3] {
   }
   return file.color.cam_xyz;
 }
-
-const unsigned NO_PATTERN = 0, X_TRANS = 9; // instead of a pattern in `filters`
-const int PANASONIC = -1;                   // LibRaw doesn't number the directories of these files
-const int UNKNOWN = -1;
-
-// LibRaw looks up each colour of the colour pattern in a table that it only fills in part. If a damaged
-// file names any other colour, LibRaw 0.22.3 takes whatever was in memory there, and the same file is
-// accepted one time and refused the next. This keeps track of what LibRaw has filled in, to find such files.
-// The rules are those of `parse_tiff_ifd` and `apply_tiff` in LibRaw's `tiff.cpp`.
-class RawFile : public LibRaw {
-public:
-  RawFile() : LibRaw(LIBRAW_OPTIONS_NO_DATAERR_CALLBACK) { set_exifparser_handler(before_tag, this); }
-
-  // Whether the pattern LibRaw settled on depends on what was in memory. Ask after opening the file.
-  bool pattern_depends_on_chance() const {
-    if (!imgdata.idata.dng_version)
-      return imgdata.idata.filters != NO_PATTERN && imgdata.idata.filters != X_TRANS && last_is_by_chance;
-
-    // In a DNG, LibRaw takes the pattern from the directory with the photo.
-    const int bayer_or_x_trans = 32803, all_colours = 34892;
-    int photo = libraw_internal_data.unpacker_data.dng_frames[0] >> 8 & 0xff;
-    if (tiff_ifd[photo].samples == 2)
-      return last_is_by_chance;
-    if (tiff_ifd[photo].phint == all_colours)
-      return false;
-    if (!tiff_ifd[photo].t_filters && tiff_ifd[photo].phint == bayer_or_x_trans &&
-        tiff_ifd[0].phint == bayer_or_x_trans)
-      photo = 0;
-    return tiff_ifd[photo].t_filters != X_TRANS && (is_by_chance(photo) || is_by_chance(PANASONIC));
-  }
-
-private:
-  struct Directory {
-    std::vector<int> pattern = std::vector<int>(16, UNKNOWN);
-    std::vector<int> colours = {0, 1, 2, 3};
-    std::set<int> filled_in;
-    bool is_by_chance = false;
-  };
-
-  // LibRaw calls this for every tag, right before it reads the tag itself.
-  static void before_tag(void *raw, int tag, int, int length, unsigned, void *file, INT64) {
-    // LibRaw adds the number of the directory, from 1 on, or a 3 for Panasonic's. Other places have tags
-    // with the same numbers, and those mean something else.
-    const int place = tag >> 16;
-    if (place == 3 || (place > 0 && place % 16 == 0))
-      static_cast<RawFile *>(raw)->look(place == 3 ? PANASONIC : place / 16 - 1, tag & 0xffff,
-                                        static_cast<unsigned>(length),
-                                        *static_cast<LibRaw_abstract_datastream *>(file));
-  }
-
-  void look(int number, int tag, unsigned length, LibRaw_abstract_datastream &file) {
-    const int cfa_pattern = 33422, kodak_pattern = 64777, cfa_plane_color = 50710;
-    const bool is_x_trans = imgdata.idata.filters == X_TRANS;
-    unsigned count = 0;
-    if (tag == kodak_pattern || (tag == cfa_pattern && !is_x_trans)) {
-      if (length == 0)
-        return;
-      Directory &directory = directories[number];
-      if (length == 36) { // X-Trans, which needs no table
-        directory.is_by_chance = last_is_by_chance = false;
-        return;
-      }
-      directory.pattern.resize(length < 16 ? length : 16, UNKNOWN);
-      read(directory.pattern, directory.pattern.size(), file);
-      std::set<int> named;
-      for (int colour : directory.pattern)
-        if (colour >= 0 && colour < 32 && named.size() < 4)
-          named.insert(colour);
-      if (named == std::set<int>{3, 4, 5}) // cyan, magenta and yellow
-        directory.colours = {3, 4, 5, directory.colours[3]};
-      if (named == std::set<int>{1, 3, 4, 5}) // and green
-        directory.colours = {5, 3, 4, 1};
-      count = named.size();
-    } else if (tag == cfa_plane_color && !is_x_trans) {
-      count = length < 4 ? length : 4;
-      read(directories[number].colours, count, file);
-    } else {
-      return;
-    }
-
-    Directory &directory = directories[number];
-    directory.filled_in.insert(directory.colours.begin(), directory.colours.begin() + count);
-    directory.is_by_chance = last_is_by_chance =
-        std::any_of(directory.pattern.begin(), directory.pattern.end(),
-                    [&](int colour) { return !directory.filled_in.count(colour); });
-  }
-
-  // Replaces the first `count` values. Those after the end of the file stay as they are.
-  static void read(std::vector<int> &values, size_t count, LibRaw_abstract_datastream &file) {
-    uint8_t found[16];
-    const int read = file.read(found, 1, count);
-    std::copy_n(found, read > 0 ? read : 0, values.begin());
-  }
-
-  bool is_by_chance(int number) const {
-    const auto directory = directories.find(number);
-    return directory != directories.end() && directory->second.is_by_chance;
-  }
-
-  std::map<int, Directory> directories; // by number, only those with a pattern or its colours
-  bool last_is_by_chance = false;
-};
 
 } // namespace
 
@@ -174,22 +68,20 @@ typedef wchar_t path_char;
 typedef char path_char;
 #endif
 
-RawFile *star_line_raw_new() {
+LibRaw *star_line_raw_new() {
   try {
-    return new (std::nothrow) RawFile;
+    return new (std::nothrow) LibRaw(LIBRAW_OPTIONS_NO_DATAERR_CALLBACK);
   } catch (...) {
     return nullptr;
   }
 }
 
-void star_line_raw_free(RawFile *raw) { delete raw; }
+void star_line_raw_free(LibRaw *raw) { delete raw; }
 
-int star_line_raw_open(RawFile *raw, const path_char *file, StarLineDetails *details) {
+int star_line_raw_open(LibRaw *raw, const path_char *file, StarLineDetails *details) {
   int result;
   try {
     result = raw->open_file(file);
-    if (result == LIBRAW_SUCCESS && raw->pattern_depends_on_chance())
-      result = LIBRAW_DATA_ERROR;
   } catch (...) {
     return LIBRAW_UNSPECIFIED_ERROR;
   }
@@ -234,7 +126,7 @@ int star_line_raw_open(RawFile *raw, const path_char *file, StarLineDetails *det
 }
 
 // The values belong to `raw` and live as long as it does.
-int star_line_raw_unpack(RawFile *raw, StarLineValues *values) {
+int star_line_raw_unpack(LibRaw *raw, StarLineValues *values) {
   int result;
   try {
     result = raw->unpack();
