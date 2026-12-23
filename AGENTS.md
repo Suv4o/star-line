@@ -1,11 +1,12 @@
 # Star Line
 
-Star Line is a free, open-source desktop app for macOS, Windows and Linux that turns a sequence of night-sky photos into a star-trail image or video. It is in development: the engine and its command-line tool come first, then the window.
+Star Line is a free, open-source desktop app for macOS, Windows and Linux that turns a sequence of night-sky photos into a star-trail image or video. It is in development: the engine, its command-line tool and a first window are there.
 
 ## Where things live
 
 - `crates/engine/`: the Rust library that does all the image work.
 - `crates/cli/`: the `star-line` command, a thin layer over the engine. Its tests are the engine's tests.
+- `crates/app/`: the window, a thin layer over the engine, in Tauri 2. `page/` is the TypeScript page inside it, and `page/src/engine.ts` its only connection to the engine. `tests/start_up.rs` starts the real app.
 - `crates/libraw/`: unpacks RAW files with LibRaw and nothing more. LibRaw's own source, in `crates/libraw/LibRaw/`, is never edited. `build.rs` corrects one line of it in a copy while building.
 - `crates/made-up-sequences/`: draws test sequences with a known right answer.
 - `scripts/check.sh`: every check in one command. Go by its last line.
@@ -13,7 +14,7 @@ Star Line is a free, open-source desktop app for macOS, Windows and Linux that t
 - `CONTRIBUTING.md`: how to build and test, the workflow, test images, and branch/commit/PR conventions.
 - `GLOSSARY.md`: the project's words. Use them in code, tickets and PRs.
 - `docs/adr/`: decisions and the reasons behind them. Read the ADRs for an area before changing it.
-- `design-system/`: colours, gradients and type for the interface.
+- `design-system/`: colours, gradients and type for the interface, and `tokens.css`, which the page uses.
 
 ## Workflow
 

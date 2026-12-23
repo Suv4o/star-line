@@ -1,0 +1,283 @@
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+body {
+  color-scheme: dark;
+  background: var(--secondary);
+  color: var(--text);
+  font: 450 13px/1.45 var(--font);
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+h1,
+h2,
+p {
+  margin: 0;
+}
+
+h1,
+h2 {
+  font-weight: 600;
+}
+
+button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+}
+
+button:hover {
+  background: rgb(255 255 255 / 8%);
+}
+
+button[aria-pressed="true"] {
+  background: var(--raised);
+}
+
+button:disabled {
+  opacity: 0.4;
+}
+
+button.main {
+  border-color: var(--primary-strong);
+  background: var(--primary-strong);
+  color: white;
+  font-weight: 600;
+}
+
+button.main:hover {
+  border-color: var(--primary-stronger);
+  background: var(--primary-stronger);
+}
+
+button.large {
+  height: 44px;
+  padding: 0 22px;
+  border-radius: 8px;
+  font-size: 15px;
+}
+
+:focus-visible {
+  outline: 2px solid var(--green-blue);
+  outline-offset: 2px;
+}
+
+svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Before there is a picture */
+
+#welcome {
+  display: grid;
+  position: relative;
+  height: 100%;
+  place-items: center;
+  background: radial-gradient(120% 90% at 70% 110%, var(--secondary-light), var(--secondary) 55%, var(--secondary-dark));
+}
+
+#welcome .trails {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0.5;
+  mask: radial-gradient(420px 330px at 50% 50%, transparent 70%, black);
+}
+
+#welcome .middle {
+  position: relative;
+  width: min(560px, 88%);
+  padding-bottom: 60px;
+  text-align: center;
+}
+
+#welcome h1 {
+  font-size: 44px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 1.1;
+}
+
+#welcome h2 {
+  margin-bottom: 18px;
+  font-size: 20px;
+}
+
+#welcome .promise {
+  margin: 8px 0 26px;
+  color: var(--green-blue);
+  font-size: 16px;
+}
+
+#drop {
+  padding: 38px 20px 32px;
+  border: 2px dashed rgb(191 217 219 / 53%);
+  border-radius: 16px;
+  background: rgb(15 37 64 / 40%);
+}
+
+#drop p {
+  margin-top: 18px;
+  color: var(--green-blue);
+}
+
+.dropping #drop {
+  border-color: var(--green-light);
+}
+
+/* The picture */
+
+#picture {
+  display: grid;
+  height: 100%;
+  grid-template: 48px minmax(0, 1fr) / minmax(0, 1fr);
+}
+
+#picture header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px 0 16px;
+  background: var(--bar);
+}
+
+#picture h1 {
+  overflow: hidden;
+  font-size: 15px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.notes {
+  flex: 1;
+  overflow: hidden;
+  margin-left: 4px;
+  color: var(--text-soft);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.notes span + span::before {
+  content: " · ";
+}
+
+output {
+  min-width: 40px;
+  color: var(--text-soft);
+  text-align: right;
+}
+
+.surround {
+  position: relative;
+  overflow: hidden;
+  background: var(--surround);
+  cursor: grab;
+  touch-action: none;
+}
+
+.surround.held {
+  cursor: grabbing;
+}
+
+.surround canvas {
+  display: block;
+}
+
+.dropping .surround::after {
+  position: absolute;
+  inset: 0;
+  border: 3px solid var(--green-light);
+  content: "";
+  pointer-events: none;
+}
+
+/* What is going on */
+
+#work,
+#trouble {
+  position: absolute;
+  bottom: 40px;
+  left: 50%;
+  width: min(460px, 90%);
+  padding: 18px 20px;
+  border-radius: 12px;
+  background: var(--bar);
+  box-shadow: 0 8px 30px rgb(0 0 0 / 50%);
+  transform: translateX(-50%);
+}
+
+#work h2 {
+  overflow: hidden;
+  font-size: 15px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#work p {
+  color: var(--text-soft);
+}
+
+progress {
+  display: block;
+  width: 100%;
+  height: 6px;
+  margin: 12px 0 10px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 3px;
+  appearance: none;
+  background: var(--raised);
+}
+
+progress::-webkit-progress-bar {
+  background: var(--raised);
+}
+
+progress::-webkit-progress-value {
+  background: var(--gradient-primary);
+}
+
+#trouble {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  border-left: 4px solid var(--primary);
+}
+
+#trouble p {
+  flex: 1;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}

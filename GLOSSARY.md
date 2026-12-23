@@ -35,6 +35,10 @@ _Avoid_: Deleted, rejected, removed
 The saved settings for one sequence, kept in its own file. It points to the photos and never contains or changes them.
 _Avoid_: Session, catalogue
 
+**Window**:
+What the photographer sees of the app. It shows the picture and what the engine reports, and does no image work itself.
+_Avoid_: GUI, frontend
+
 **Report**:
 What the engine found and did for one stack: the frames used, the cameras, the white balance, the files it ignored, what did the work and the time each step took. It is written next to the picture.
 _Avoid_: Log, summary
@@ -87,6 +91,18 @@ The measurements used to correct one lens's distortion, dark corners and colour 
 The single picture made by combining a sequence's frames.
 _Avoid_: Composite, merge
 
+**Tile**:
+A square piece of the finished picture, 512 points wide. The window fetches and draws only the ones it needs.
+_Avoid_: Strip (that's for working on a picture, not for showing it), chunk
+
+**100%**:
+The zoom at which each point of the picture fills one point of the screen.
+_Avoid_: Actual size, 1:1
+
+**Surround**:
+What the window shows around the picture: a neutral dark grey.
+_Avoid_: Background, canvas
+
 **Plain stack**:
 A stack that only keeps the brightest light at each point, with no gaps closed and nothing corrected. Better stacks are measured against it.
 
@@ -129,10 +145,14 @@ _Avoid_: CPU
 
 **Strip**:
 Some rows of the picture that are worked on in one go, because the whole picture is too large.
-_Avoid_: Tile, chunk
+_Avoid_: Tile (that's for showing a finished picture), chunk
 
 ### Tests
 
 **Made-up sequence**:
 A sequence drawn by our own test code: known stars turning around a known pole, so the right answer is known.
 _Avoid_: Synthetic, fake, mock
+
+**Stand-in engine**:
+What answers the window's page in place of the engine when the page is tested in a browser.
+_Avoid_: Mock, fake

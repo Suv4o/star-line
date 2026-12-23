@@ -1,0 +1,53 @@
+// The page's only connection to the engine. The other end is `crates/app/src/lib.rs`.
+
+import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+
+export interface Progress {
+  frames_done: number;
+  frames: number;
+}
+
+/** A finished stack. The engine keeps the picture and hands it out in tiles. */
+export interface Picture {
+  /** Tells it from the pictures before it. */
+  number: number;
+  /** The width and height of a tile. Those at the right and at the bottom edge can be smaller. */
+  tile_size: number;
+  /** The width and height of the picture and of its smaller copies, each half as large as the one before. */
+  sizes: [width: number, height: number][];
+}
+
+/** The parts of the engine's report that the page uses. */
+export interface Report {
+  frames_used: string[];
+  files_ignored: string[];
+  cameras: { name: string; tested: boolean }[];
+  graphics_card_trouble: string | null;
+}
+
+export interface Opened {
+  picture: Picture;
+  report: Report;
+}
+
+/** Asks for a folder. `null` if the user closes the dialog without choosing one. */
+export const chooseFolder = () => invoke<string | null>("choose_folder");
+
+/** Stacks a folder of photos. If that isn't possible, the promise is rejected with the reason as text. */
+export const openFolder = (folder: string, onProgress: (progress: Progress) => void) =>
+  invoke<Opened>("open_folder", { folder, progress: new Channel(onProgress) });
+
+/** The points of one tile, row by row: red, green, blue and opacity. */
+export async function fetchTile(picture: number, copy: number, column: number, row: number) {
+  const answer = await fetch(`${convertFileSrc("", "tile")}${picture}/${copy}/${column}/${row}`);
+  if (!answer.ok) throw new Error(`there is no tile ${picture}/${copy}/${column}/${row}`);
+  return new Uint8ClampedArray(await answer.arrayBuffer());
+}
+
+/** Says when something is held over the window, and what is dropped on it. */
+export const onDrop = (over: (isOver: boolean) => void, dropped: (paths: string[]) => void) =>
+  getCurrentWebview().onDragDropEvent(({ payload }) => {
+    if (payload.type !== "over") over(payload.type === "enter");
+    if (payload.type === "drop") dropped(payload.paths);
+  });

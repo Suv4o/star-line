@@ -11,6 +11,8 @@ Code review checks a change against these rules. `cargo fmt` and `cargo clippy` 
 ## Where code goes
 
 - The engine does all the image work and knows nothing about windows or the command line. The command-line tool and the window stay thin.
+- The page in the window talks to the engine only through `crates/app/page/src/engine.ts`, and all its words are in `text.ts`. Colours, gradients and the font come from `design-system/tokens.css`.
+- The page may load nothing but its own files and tiles. The rules for that (`csp`) and what it may ask Tauri for (`capabilities/`) stay as strict as they can be.
 - Inside the engine, light is linear and in 32-bit floating point. Only developing TIFF and JPEG photos and writing the picture deal with the sRGB curve.
 - Developing a frame and keeping the brightest light are there twice: in Rust for the processor and in `crates/engine/src/graphics_card.wgsl` for the graphics card. Change both together.
 - Frames are streamed. Never keep all of them, in memory or in temporary files: a night has hundreds, and it has to fit a computer with 16 GB.
@@ -33,6 +35,7 @@ Code review checks a change against these rules. `cargo fmt` and `cargo clippy` 
 ## Tests
 
 - Test the engine by running the `star-line` command: photos and settings go in, and the picture and the report are checked. Don't test the steps in between, so the inside can change freely.
+- Test the page in a browser with the stand-in engine (`crates/app/page/tests/`), and by what the screen shows. Whether the window, the page and the real engine work together is checked by starting the app (`crates/app/tests/start_up.rs`).
 - Expected values come from somewhere other than the code under test: a known star position, a number worked out by hand, or the spec.
 - Prefer made-up sequences, which run anywhere. Tests on real sequences read `STAR_LINE_TEST_DATA` and skip cleanly without it.
 - Tests check final colours, not brightness alone.
@@ -40,5 +43,5 @@ Code review checks a change against these rules. `cargo fmt` and `cargo clippy` 
 
 ## Dependencies
 
-- Add one only when it saves real work. CI checks the licences of Rust libraries against `deny.toml`. Check anything else we ship, such as fonts, data and C libraries, against [ADR 0001](docs/adr/0001-gpl-3-or-later.md).
-- Versions are set once, in the workspace `Cargo.toml`. `Cargo.lock` is committed.
+- Add one only when it saves real work. CI checks the licences of Rust libraries against `deny.toml`. Check anything else we ship, such as npm packages, fonts, data and C libraries, against [ADR 0001](docs/adr/0001-gpl-3-or-later.md).
+- Versions are set once, in the workspace `Cargo.toml` and in the page's `package.json`. `Cargo.lock` and `package-lock.json` are committed.

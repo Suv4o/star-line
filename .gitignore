@@ -43,3 +43,9 @@ Thumbs.db
 
 # Build output
 /target/
+
+# The window's page
+node_modules/
+/crates/app/page/dist/
+/crates/app/page/test-results/
+/crates/app/gen/
