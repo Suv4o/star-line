@@ -345,10 +345,6 @@ fn ahead_of_utc(parts: &Parts) -> Option<i64> {
     let (sign, time) = zone.split_at_checked(1)?;
     let (hours, minutes) = time.split_once(':')?;
     let (hours, minutes): (u8, u8) = (hours.parse().ok()?, minutes.parse().ok()?);
-    // No place on Earth is further ahead or behind.
-    if hours > 14 || minutes > 59 {
-        return None;
-    }
     let seconds = (i64::from(hours) * 60 + i64::from(minutes)) * 60;
     match sign {
         "+" => Some(seconds),

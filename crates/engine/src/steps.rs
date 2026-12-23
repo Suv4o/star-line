@@ -39,8 +39,8 @@ struct Step<'a> {
     exposure_seconds: f64,
 }
 
-/// Nobody pauses for longer in the middle of a night.
-const DAY: f64 = 86_400.0;
+pub(crate) const DAY: f64 = 86_400.0;
+pub(crate) const YEAR: f64 = 365.0 * DAY;
 
 /// Finds the breaks and where the clock was changed. The frames are in the order they were taken.
 pub(crate) fn find(names: &[String], frames: &[&Details]) -> (Vec<Break>, Vec<ClockChange>) {
@@ -56,9 +56,9 @@ pub(crate) fn find(names: &[String], frames: &[&Details]) -> (Vec<Break>, Vec<Cl
         if let Some(change) = seconds.map(|shown| shown - usual) {
             let was_set_back = seconds < Some(0.0);
             let is_put_right = set_back.is_some_and(|back| (change - back).abs() < 0.1 * back);
-            // Without missing frames, the camera took no photos for days, or its clock was wrong before.
-            let is_set_forward =
-                change > DAY && (set_back.is_some() || step.missing_frames == Some(0));
+            // Somebody may take a photo and the next one days later, but not years later. A camera that was
+            // used in between shows it by its shutter count.
+            let is_set_forward = change > YEAR && step.missing_frames.unwrap_or(0) == 0;
             if was_set_back || is_put_right || is_set_forward {
                 set_back = was_set_back.then_some(-change);
                 clock_changes.push(ClockChange {

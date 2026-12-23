@@ -70,23 +70,26 @@ impl Sequence {
     }
 }
 
-/// Turns the times into UTC if summer time started or ended during the night. A photo that doesn't say on which
-/// side of that it was taken has no time then.
+/// Turns the times into UTC if they are from several time zones, as when summer time ends during the night. A
+/// photo has no time then if it doesn't give its zone, or if that is too far from the others'.
 fn use_utc(details: &mut [Details]) {
-    let zones: HashSet<_> = details
-        .iter()
-        .filter_map(|photo| photo.ahead_of_utc)
-        .collect();
-    if zones.len() > 1 {
-        for photo in details {
-            photo.time = photo
-                .time
-                .zip(photo.ahead_of_utc)
-                .map(|(time, ahead)| Time {
-                    seconds: time.seconds - ahead,
-                    ..time
-                });
-        }
+    const SUMMER_TIME: i64 = 3600;
+    let mut zones = HashMap::<_, usize>::new();
+    for zone in details.iter().filter_map(|photo| photo.ahead_of_utc) {
+        *zones.entry(zone).or_default() += 1;
+    }
+    let usual = zones.iter().max_by_key(|&(zone, photos)| (photos, zone));
+    let Some((&usual, _)) = usual.filter(|_| zones.len() > 1) else {
+        return;
+    };
+    for photo in details {
+        let zone = photo
+            .ahead_of_utc
+            .filter(|zone| (zone - usual).abs() <= SUMMER_TIME);
+        photo.time = photo.time.zip(zone).map(|(time, ahead)| Time {
+            seconds: time.seconds - ahead,
+            ..time
+        });
     }
 }
 
