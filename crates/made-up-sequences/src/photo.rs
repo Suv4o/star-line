@@ -76,14 +76,18 @@ impl Photo<'_> {
             field(Tag::RowsPerStrip, Value::Long(vec![self.height])),
         ];
         fields.extend(self.details.fields());
-        fs::write(file, tiff(&fields, Some(samples))?)
+        fs::write(file, tiff(&fields, Some(samples), false)?)
     }
 
     fn write_jpeg(&self, file: &Path, samples: &[u8]) -> io::Result<()> {
         let mut jpeg = Vec::new();
         let mut encoder = JpegEncoder::new_with_quality(&mut jpeg, 95);
         encoder
-            .set_exif_metadata(tiff(&self.details.fields(), None)?)
+            .set_exif_metadata(tiff(
+                &self.details.fields(),
+                None,
+                self.details.big_end_first,
+            )?)
             .map_err(io::Error::other)?;
         encoder
             .write_image(samples, self.width, self.height, ExtendedColorType::Rgb8)
@@ -93,7 +97,11 @@ impl Photo<'_> {
 }
 
 /// A TIFF file with these fields. Without samples it is what a JPEG carries as its details.
-pub(crate) fn tiff(fields: &[Field], samples: Option<&[u8]>) -> io::Result<Vec<u8>> {
+pub(crate) fn tiff(
+    fields: &[Field],
+    samples: Option<&[u8]>,
+    big_end_first: bool,
+) -> io::Result<Vec<u8>> {
     let strips = samples.map(|samples| [samples]);
     let mut writer = Writer::new();
     fields.iter().for_each(|field| writer.push_field(field));
@@ -101,7 +109,9 @@ pub(crate) fn tiff(fields: &[Field], samples: Option<&[u8]>) -> io::Result<Vec<u
         writer.set_strips(strips, In::PRIMARY);
     }
     let mut file = Cursor::new(Vec::new());
-    writer.write(&mut file, true).map_err(io::Error::other)?;
+    writer
+        .write(&mut file, !big_end_first)
+        .map_err(io::Error::other)?;
     Ok(file.into_inner())
 }
 

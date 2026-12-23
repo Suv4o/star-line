@@ -149,6 +149,7 @@ impl MadeUpSequence {
             file_number: None,
             serial_number: None,
             converted: false,
+            big_end_first: false,
         }
     }
 
