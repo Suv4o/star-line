@@ -28,6 +28,17 @@ test("a dropped folder is stacked and shown", async ({ page }) => {
   await expect(page.getByRole("heading", { name: "Star Line" })).toBeHidden();
 });
 
+test("the page only asks for a folder once it can take one", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.listenAfter = 700;
+  });
+  await StandInEngine.start(page);
+  await page.waitForTimeout(300);
+  await expect(page.getByText("Drop a folder of photos here")).toHaveCount(0);
+
+  await expect(page.getByText("Drop a folder of photos here")).toBeVisible();
+});
+
 test("a folder can be chosen with the button, on Windows too", async ({ page }) => {
   const engine = await StandInEngine.start(page);
   const choose = page.getByRole("button", { name: "Choose a folder…" });

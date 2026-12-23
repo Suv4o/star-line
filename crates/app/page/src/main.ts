@@ -47,8 +47,6 @@ const closeButton = element("button", {}, text.close);
 const trouble = element("section", { id: "trouble", hidden: true }, troubleText, closeButton);
 troubleText.setAttribute("role", "alert");
 
-document.body.append(welcome, picture, element("div", { id: "messages" }, trouble, work));
-
 let viewer: Viewer | null = null;
 let working = false;
 
@@ -66,13 +64,17 @@ wholeButton.addEventListener("click", () => viewer?.showWhole());
 at100Button.addEventListener("click", () => viewer?.showAt100());
 closeButton.addEventListener("click", () => (trouble.hidden = true));
 
-void onDrop(
+const listening = onDrop(
   (isOver) => document.body.classList.toggle("dropping", isOver),
   ([folder, ...others]) => {
     if (folder === undefined || others.length > 0) say(text.dropOneFolder);
     else void open(folder);
   },
 );
+// The page only asks for a folder once it can take one.
+void listening
+  .catch((reason) => say(String(reason)))
+  .finally(() => document.body.append(welcome, picture, element("div", { id: "messages" }, trouble, work)));
 
 async function open(folder: string) {
   if (working) {
@@ -112,6 +114,7 @@ function show(folderName: string, opened: Opened) {
   picture.hidden = false;
   name.textContent = name.title = folderName;
   notes.replaceChildren(...notesOn(opened.report));
+  notes.title = [...notes.children].map((note) => note.textContent).join(" · ");
   viewer = new Viewer(surround, opened.picture, text.picture(folderName), (now, whole) => {
     zoom.textContent = text.zoom(now);
     wholeButton.setAttribute("aria-pressed", String(whole));
