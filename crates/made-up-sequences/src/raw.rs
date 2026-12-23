@@ -135,7 +135,7 @@ impl Camera {
         ];
         fields.extend(self.mosaic.fields());
         fields.extend(photo.details.fields());
-        fs::write(file, tiff(&fields, Some(&values))?)
+        fs::write(file, tiff(&fields, Some(&values), false)?)
     }
 }
 

@@ -26,6 +26,8 @@ pub struct Details {
     pub serial_number: Option<&'static str>,
     /// Whether Adobe's converter made this DNG. It moves the note to another place.
     pub converted: bool,
+    /// Whether the numbers next to a JPEG's picture start with their big end, as in Nikon's own files.
+    pub big_end_first: bool,
 }
 
 const SERIAL_NUMBER: Tag = Tag(Context::Tiff, 50_735); // CameraSerialNumber
@@ -84,6 +86,14 @@ impl Details {
         const TEXT: u16 = 2;
         const LONG: u16 = 4;
         const UNDEFINED: u16 = 7;
+        let turned = |mut bytes: Vec<u8>| {
+            if self.big_end_first {
+                bytes.reverse();
+            }
+            bytes
+        };
+        let short = |number: u16| turned(number.to_be_bytes().to_vec());
+        let long = |number: u32| turned(number.to_be_bytes().to_vec());
         let mut entries: Vec<(u16, u16, Vec<u8>)> = Vec::new();
         if self.shutter_count.is_none() && self.file_number.is_none() {
             return None;
@@ -92,27 +102,28 @@ impl Details {
             entries.push((0x001D, TEXT, [serial.as_bytes(), b"\0"].concat()));
         }
         if let Some(count) = self.shutter_count {
-            entries.push((0x00A7, LONG, count.to_be_bytes().to_vec()));
+            entries.push((0x00A7, LONG, long(count)));
         }
         if let Some((folder, file)) = self.file_number {
             let card = 1_u16;
-            let numbers = [card, folder, file].map(u16::to_be_bytes).concat();
+            let numbers = [card, folder, file].map(short).concat();
             entries.push((0x00B8, UNDEFINED, [b"0100", &numbers[..]].concat()));
         }
 
-        let mut note = b"MM\0*\0\0\0\x08".to_vec();
-        note.extend((entries.len() as u16).to_be_bytes());
+        let start = if self.big_end_first { "II" } else { "MM" };
+        let mut note = [start.as_bytes(), &short(42), &long(8)].concat();
+        note.extend(short(entries.len() as u16));
         let mut values_at = 8 + 2 + 12 * entries.len() + 4;
         let mut values = Vec::new();
         for (tag, kind, value) in entries {
             let count = if kind == LONG { 1 } else { value.len() };
-            note.extend(tag.to_be_bytes());
-            note.extend(kind.to_be_bytes());
-            note.extend((count as u32).to_be_bytes());
+            note.extend(short(tag));
+            note.extend(short(kind));
+            note.extend(long(count as u32));
             if value.len() <= 4 {
                 note.extend(&value);
             } else {
-                note.extend((values_at as u32).to_be_bytes());
+                note.extend(long(values_at as u32));
                 values_at += value.len();
                 values.extend(value);
             }
