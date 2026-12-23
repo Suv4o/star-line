@@ -3,5 +3,5 @@
   "identifier": "main",
   "description": "What the page may ask Tauri for, besides our own commands: to be told when something is dropped on the window",
   "windows": ["main"],
-  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+  "permissions": ["core:event:allow-listen"]
 }

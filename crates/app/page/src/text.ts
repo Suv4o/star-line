@@ -19,7 +19,7 @@ export const text = {
   open: "Open…",
   close: "Close",
   wholePicture: "Whole picture",
-  fullSize: "100%",
+  at100: "100%",
   zoom: (zoom: number) => `${Math.round(zoom * 100)}%`,
   picture: (folder: string) => `The star trails of ${folder}`,
 

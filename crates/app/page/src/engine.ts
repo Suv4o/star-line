@@ -38,8 +38,17 @@ export const chooseFolder = () => invoke<string | null>("choose_folder");
 export const openFolder = (folder: string, onProgress: (progress: Progress) => void) =>
   invoke<Opened>("open_folder", { folder, progress: new Channel(onProgress) });
 
+/** Where a tile is in a picture. */
+export interface Address {
+  /** 0 is the picture itself, and each further one is half as large. */
+  copy: number;
+  /** Columns and rows count from the top left. */
+  column: number;
+  row: number;
+}
+
 /** The points of one tile, row by row: red, green, blue and opacity. */
-export async function fetchTile(picture: number, copy: number, column: number, row: number) {
+export async function fetchTile(picture: number, { copy, column, row }: Address) {
   const answer = await fetch(`${convertFileSrc("", "tile")}${picture}/${copy}/${column}/${row}`);
   if (!answer.ok) throw new Error(`there is no tile ${picture}/${copy}/${column}/${row}`);
   return new Uint8ClampedArray(await answer.arrayBuffer());

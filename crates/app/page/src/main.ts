@@ -25,13 +25,13 @@ const name = element("h1", {});
 const notes = element("p", { className: "notes" });
 const zoom = element("output", {});
 const wholeButton = element("button", {}, text.wholePicture);
-const fullSizeButton = element("button", {}, text.fullSize);
+const at100Button = element("button", {}, text.at100);
 const openButton = element("button", {}, folderIcon(), text.open);
 const surround = element("div", { className: "surround" });
 const picture = element(
   "main",
   { id: "picture", hidden: true },
-  element("header", {}, name, notes, zoom, wholeButton, fullSizeButton, openButton),
+  element("header", {}, name, notes, zoom, wholeButton, at100Button, openButton),
   surround,
 );
 
@@ -47,7 +47,7 @@ const closeButton = element("button", {}, text.close);
 const trouble = element("section", { id: "trouble", hidden: true }, troubleText, closeButton);
 troubleText.setAttribute("role", "alert");
 
-document.body.append(welcome, picture, work, trouble);
+document.body.append(welcome, picture, element("div", { id: "messages" }, trouble, work));
 
 let viewer: Viewer | null = null;
 let working = false;
@@ -63,7 +63,7 @@ for (const button of [chooseButton, openButton]) {
   });
 }
 wholeButton.addEventListener("click", () => viewer?.showWhole());
-fullSizeButton.addEventListener("click", () => viewer?.showFullSize());
+at100Button.addEventListener("click", () => viewer?.showAt100());
 closeButton.addEventListener("click", () => (trouble.hidden = true));
 
 void onDrop(
@@ -110,12 +110,12 @@ function show(folderName: string, opened: Opened) {
   viewer?.close();
   welcome.hidden = true;
   picture.hidden = false;
-  name.textContent = folderName;
+  name.textContent = name.title = folderName;
   notes.replaceChildren(...notesOn(opened.report));
   viewer = new Viewer(surround, opened.picture, text.picture(folderName), (now, whole) => {
     zoom.textContent = text.zoom(now);
     wholeButton.setAttribute("aria-pressed", String(whole));
-    fullSizeButton.setAttribute("aria-pressed", String(now === 1));
+    at100Button.setAttribute("aria-pressed", String(now === 1));
   });
 }
 

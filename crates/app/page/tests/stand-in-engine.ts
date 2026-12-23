@@ -2,7 +2,8 @@
 // `crates/app/tests/start_up.rs` checks the page with the real ones.
 
 import type { Page } from "@playwright/test";
-import { recordedReport, type Report } from "./recorded-report.ts";
+import type { Report } from "../src/engine.ts";
+import { recordedReport } from "./recorded-report.ts";
 
 export type Colour = [red: number, green: number, blue: number];
 
@@ -24,12 +25,13 @@ export interface StandInPicture {
 }
 
 /** What the window's graphics card is like. The page can only find out by asking the browser. */
-export type GraphicsCard = "a card" | "none" | "made of software";
+export type GraphicsCard = "a card" | "none" | { name: string };
 
 interface InPage {
   calls: { command: string; folder?: string }[];
   chosen: string | null;
   dialogTrouble: string | null;
+  moveToScreen(density: number): void;
   tell(event: string, payload: unknown): void;
   progress(frames_done: number, frames: number): void;
   answer(result: { opened?: unknown; trouble?: string }): void;
@@ -112,6 +114,14 @@ export class StandInEngine {
     }, trouble);
   }
 
+  /**
+   * The window is now on a screen with so many points to a CSS pixel. Like Safari's engine, this only tells those who
+   * ask for it: the page keeps its size.
+   */
+  async moveToScreen(density: number) {
+    await this.page.evaluate((density) => window.standIn.moveToScreen(density), density);
+  }
+
   /** The folders that the engine was asked to stack. */
   async opened(): Promise<string[]> {
     const calls = await this.page.evaluate(() => window.standIn.calls);
@@ -156,10 +166,22 @@ function standInForTauri() {
   };
   let progress = { id: 0, index: 0 };
 
+  const densityQueries: MediaQueryList[] = [];
+  const matchMedia = window.matchMedia.bind(window);
+  window.matchMedia = (query) => {
+    const list = matchMedia(query);
+    if (query.includes("resolution")) densityQueries.push(list);
+    return list;
+  };
+
   window.standIn = {
     calls: [],
     chosen: null,
     dialogTrouble: null,
+    moveToScreen(density) {
+      Object.defineProperty(window, "devicePixelRatio", { value: density, configurable: true });
+      for (const query of densityQueries.splice(0)) query.dispatchEvent(new Event("change"));
+    },
     tell(event, payload) {
       for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ event, id, payload });
     },
@@ -210,7 +232,7 @@ function standInForGraphicsCard(card: GraphicsCard) {
     return original.call(this, type, { ...options, failIfMajorPerformanceCaveat: false });
   } as typeof HTMLCanvasElement.prototype.getContext;
 
-  const name = card === "a card" ? "Made-up Graphics 3000" : "llvmpipe (LLVM 21.1.0, 256 bits)";
+  const name = typeof card === "object" ? card.name : "Made-up Graphics 3000";
   const getParameter = WebGL2RenderingContext.prototype.getParameter;
   WebGL2RenderingContext.prototype.getParameter = function (what) {
     const unmaskedRenderer = 0x9246;

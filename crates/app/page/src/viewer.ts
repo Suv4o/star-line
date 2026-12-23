@@ -1,4 +1,4 @@
-import { fetchTile, type Picture } from "./engine.ts";
+import { fetchTile, type Address, type Picture } from "./engine.ts";
 import { canvasPainter, choosePainter, type Colour, type Painter, type Place, type Tile } from "./painters.ts";
 import { View } from "./view.ts";
 
@@ -7,6 +7,12 @@ const FETCH_AT_ONCE = 8;
 
 /** How many tiles are kept, a megabyte each. More if the window needs more than half of them. */
 const KEEP = 128;
+
+/**
+ * For how many milliseconds every picture of the screen is drawn after a movement. Drawing only once the next
+ * movement has arrived misses a picture whenever it arrives a little late.
+ */
+const KEEP_DRAWING = 200;
 
 /** From this zoom on, the points of the picture show as squares. */
 const SHOW_POINTS_FROM = 2;
@@ -19,12 +25,6 @@ interface Stored {
   drawn: number;
 }
 
-interface Name {
-  copy: number;
-  column: number;
-  row: number;
-}
-
 /** Shows a picture in an element, and lets the user move it and zoom. */
 export class Viewer {
   private painter: Painter;
@@ -34,12 +34,15 @@ export class Viewer {
   private drawings = 0;
   private scheduled = false;
   private closed = false;
+  private told: { sharp?: boolean; zoom?: number; whole?: boolean } = {};
+  /** Until when every picture of the screen is drawn. */
+  private movingUntil = 0;
   /** Points of the screen for each CSS pixel. */
   private density = 1;
   private readonly resizes = new ResizeObserver(() => this.schedule());
   private readonly closing = new AbortController();
 
-  /** `onZoom` is told every time the zoom may have changed. */
+  /** `onZoom` is told every time the zoom has changed. */
   constructor(
     private readonly element: HTMLElement,
     private readonly picture: Picture,
@@ -51,14 +54,15 @@ export class Viewer {
     this.placeCanvas();
     this.listen();
     this.resizes.observe(element);
+    this.watchDensity();
   }
 
   showWhole() {
-    this.view.zoomTo(0);
+    this.view.showWhole();
     this.schedule();
   }
 
-  showFullSize() {
+  showAt100() {
     this.view.zoomTo(1);
     this.schedule();
   }
@@ -69,6 +73,7 @@ export class Viewer {
     this.resizes.disconnect();
     this.forgetTiles();
     this.painter.canvas.remove();
+    this.painter.close();
   }
 
   /** The graphics card has stopped working, and its tiles are gone with it. */
@@ -84,9 +89,16 @@ export class Viewer {
   private placeCanvas() {
     const { canvas, name } = this.painter;
     canvas.dataset.drawnWith = name;
+    this.told = {};
     canvas.setAttribute("role", "img");
     canvas.setAttribute("aria-label", this.label);
     this.element.prepend(canvas);
+  }
+
+  /** The user has moved the picture, and will probably move it further. */
+  private moved() {
+    this.movingUntil = performance.now() + KEEP_DRAWING;
+    this.schedule();
   }
 
   /** Draws before the screen shows its next picture. Nothing is drawn while nothing changes. */
@@ -95,7 +107,9 @@ export class Viewer {
     this.scheduled = true;
     requestAnimationFrame(() => {
       this.scheduled = false;
-      if (!this.closed) this.draw();
+      if (this.closed) return;
+      this.draw();
+      if (performance.now() < this.movingUntil) this.schedule();
     });
   }
 
@@ -105,25 +119,44 @@ export class Viewer {
     const wanted = this.visibleTiles(this.copyFor(this.view.zoom), 0);
     const ready = this.ready(wanted);
     const sharp = ready.length === wanted.length;
-    // Under tiles that are still on their way lies the smallest copy, which is always there.
+    // Under tiles that are still on their way lies the smallest copy, which is fetched first and always kept.
     const smallest = this.visibleTiles(this.picture.sizes.length - 1, 0);
     const drawn = sharp ? ready : [...this.ready(smallest), ...ready];
-    this.painter.draw(drawn, this.background(), this.view.zoom < SHOW_POINTS_FROM);
-    this.painter.canvas.dataset.sharp = String(sharp);
-    this.onZoom(this.view.zoom, this.view.whole);
+    this.painter.draw(drawn, this.surround(), this.view.zoom < SHOW_POINTS_FROM);
+    this.tell(sharp);
 
     this.fetch([...smallest, ...wanted]);
     this.fetch(this.visibleTiles(this.copyFor(this.view.zoom), 1));
     this.forgetOldTiles(wanted.length);
   }
 
+  /** Tells only what has changed. Otherwise the browser would draw the page around the picture again each time. */
+  private tell(sharp: boolean) {
+    const { zoom, whole } = this.view;
+    if (sharp !== this.told.sharp) this.painter.canvas.dataset.sharp = String(sharp);
+    if (zoom !== this.told.zoom || whole !== this.told.whole) this.onZoom(zoom, whole);
+    this.told = { sharp, zoom, whole };
+  }
+
+  /** Draws again once the window is on a screen with finer or coarser points. Its size in CSS pixels stays the same. */
+  private watchDensity() {
+    const redraw = () => {
+      this.schedule();
+      this.watchDensity();
+    };
+    const sameDensity = matchMedia(`(resolution: ${devicePixelRatio}dppx)`);
+    sameDensity.addEventListener("change", redraw, { once: true, signal: this.closing.signal });
+  }
+
   /** Gives the canvas exactly as many points as the screen has there. */
   private fitCanvas() {
     this.density = devicePixelRatio;
     const { canvas } = this.painter;
-    const { width: cssWidth, height: cssHeight } = this.element.getBoundingClientRect();
-    const width = Math.max(1, Math.round(cssWidth * this.density));
-    const height = Math.max(1, Math.round(cssHeight * this.density));
+    const { left, top, right, bottom } = this.element.getBoundingClientRect();
+    // The browser starts the element on a whole point of the screen, wherever its edge would be.
+    const [firstX, firstY] = [Math.round(left * this.density), Math.round(top * this.density)];
+    const width = Math.max(1, Math.round(right * this.density) - firstX);
+    const height = Math.max(1, Math.round(bottom * this.density) - firstY);
     if (canvas.width !== width || canvas.height !== height) {
       [canvas.width, canvas.height] = [width, height];
       canvas.style.width = `${width / this.density}px`;
@@ -132,7 +165,7 @@ export class Viewer {
     this.view.resize(width, height);
   }
 
-  private background(): Colour {
+  private surround(): Colour {
     const colour = getComputedStyle(this.element).backgroundColor.match(/\d+/g) ?? [];
     return [Number(colour[0]), Number(colour[1]), Number(colour[2])];
   }
@@ -144,7 +177,7 @@ export class Viewer {
   }
 
   /** The tiles of a copy that can be seen, and `margin` more on every side, from the middle outwards. */
-  private visibleTiles(copy: number, margin: number): Name[] {
+  private visibleTiles(copy: number, margin: number): Address[] {
     const size = this.picture.tile_size * 2 ** copy;
     const [width, height] = this.picture.sizes[0]!;
     const { left, right, top, bottom } = this.view.visible;
@@ -154,22 +187,22 @@ export class Viewer {
       return Array.from({ length: Math.max(0, last - first + 1) }, (_, index) => first + index);
     };
     const middle = [(left + right) / 2 / size - 0.5, (top + bottom) / 2 / size - 0.5] as const;
-    const distance = ({ column, row }: Name) => Math.hypot(column - middle[0], row - middle[1]);
+    const distance = ({ column, row }: Address) => Math.hypot(column - middle[0], row - middle[1]);
     return span(top, bottom, height)
       .flatMap((row) => span(left, right, width).map((column) => ({ copy, column, row })))
       .sort((a, b) => distance(a) - distance(b));
   }
 
-  private ready(names: Name[]): [Tile, Place][] {
-    return names.flatMap((name) => {
-      const stored = this.tiles.get(key(name));
+  private ready(addresses: Address[]): [Tile, Place][] {
+    return addresses.flatMap((address) => {
+      const stored = this.tiles.get(key(address));
       if (!stored?.tile) return [];
       stored.drawn = this.drawings;
-      return [[stored.tile, this.place(name)] as [Tile, Place]];
+      return [[stored.tile, this.place(address)] as [Tile, Place]];
     });
   }
 
-  private place({ copy, column, row }: Name): Place {
+  private place({ copy, column, row }: Address): Place {
     const { tile_size: size, sizes } = this.picture;
     const scale = 2 ** copy;
     const [width, height] = sizes[0]!;
@@ -187,33 +220,33 @@ export class Viewer {
     };
   }
 
-  private tileSize({ copy, column, row }: Name): [number, number] {
+  private tileSize({ copy, column, row }: Address): [number, number] {
     const { tile_size: size, sizes } = this.picture;
     const [width, height] = sizes[copy]!;
     return [Math.min(size, width - column * size), Math.min(size, height - row * size)];
   }
 
-  private fetch(names: Name[]) {
-    for (const name of names) {
+  private fetch(addresses: Address[]) {
+    for (const address of addresses) {
       if (this.fetching >= FETCH_AT_ONCE) return;
-      if (!this.tiles.has(key(name))) void this.fetchOne(name);
+      if (!this.tiles.has(key(address))) void this.fetchOne(address);
     }
   }
 
-  private async fetchOne(name: Name) {
+  private async fetchOne(address: Address) {
     const { painter, tiles } = this;
-    const stored: Stored = { tile: null, copy: name.copy, drawn: this.drawings };
-    tiles.set(key(name), stored);
+    const stored: Stored = { tile: null, copy: address.copy, drawn: this.drawings };
+    tiles.set(key(address), stored);
     this.fetching++;
     try {
-      const points = await fetchTile(this.picture.number, name.copy, name.column, name.row);
-      const tile = await painter.load(points, ...this.tileSize(name));
-      if (tiles.get(key(name)) === stored && painter === this.painter && !this.closed) stored.tile = tile;
+      const points = await fetchTile(this.picture.number, address);
+      const tile = await painter.load(points, ...this.tileSize(address));
+      if (tiles.get(key(address)) === stored && painter === this.painter && !this.closed) stored.tile = tile;
       else painter.free(tile);
       this.schedule();
     } catch (reason) {
       // It is asked for again when the picture moves. Drawing now would ask all the time.
-      tiles.delete(key(name));
+      tiles.delete(key(address));
       console.error(reason);
     } finally {
       this.fetching--;
@@ -248,11 +281,11 @@ export class Viewer {
     };
     const zoomTo = (zoom: number, event: MouseEvent) => {
       this.view.zoomTo(zoom, ...at(event));
-      this.schedule();
+      this.moved();
     };
     const move = (right: number, down: number) => {
       this.view.move(right * this.density, down * this.density);
-      this.schedule();
+      this.moved();
     };
 
     let held: { x: number; y: number } | null = null;
@@ -285,7 +318,7 @@ export class Viewer {
         options,
       );
     }
-    element.addEventListener("dblclick", (event) => zoomTo(this.view.whole ? 1 : 0, event), options);
+    element.addEventListener("dblclick", (event) => (this.view.whole ? zoomTo(1, event) : this.showWhole()), options);
     element.addEventListener(
       "wheel",
       (event) => {
@@ -312,4 +345,4 @@ export class Viewer {
   }
 }
 
-const key = ({ copy, column, row }: Name) => `${copy}/${column}/${row}`;
+const key = ({ copy, column, row }: Address) => `${copy}/${column}/${row}`;

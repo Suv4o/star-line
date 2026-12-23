@@ -19,8 +19,10 @@ export interface Painter {
   readonly canvas: HTMLCanvasElement;
   load(points: Uint8ClampedArray<ArrayBuffer>, width: number, height: number): Tile | Promise<Tile>;
   free(tile: Tile): void;
-  /** Draws tiles over each other, on an empty background. `smooth` blends points that are enlarged or reduced. */
-  draw(tiles: [Tile, Place][], background: Colour, smooth: boolean): void;
+  /** Gives back all memory now. The browser would keep it for as long as it likes. */
+  close(): void;
+  /** Draws tiles over each other, on an empty surround. `smooth` blends points that are enlarged or reduced. */
+  draw(tiles: [Tile, Place][], surround: Colour, smooth: boolean): void;
 }
 
 /** Red, green and blue, from 0 to 255. */
@@ -39,8 +41,9 @@ export function canvasPainter(): Painter {
     canvas,
     load: (points, width, height) => createImageBitmap(new ImageData(points, width, height)),
     free: (tile) => (tile as ImageBitmap).close(),
-    draw(tiles, background, smooth) {
-      context.fillStyle = `rgb(${background})`;
+    close: () => ([canvas.width, canvas.height] = [0, 0]),
+    draw(tiles, surround, smooth) {
+      context.fillStyle = `rgb(${surround})`;
       context.fillRect(0, 0, canvas.width, canvas.height);
       context.imageSmoothingEnabled = smooth;
       for (const [tile, { left, top, width, height, shareX, shareY }] of tiles) {
@@ -112,6 +115,7 @@ function webGlPainter(onLost: () => void): Painter | null {
       return texture;
     },
     free: (tile) => gl.deleteTexture(tile as WebGLTexture),
+    close: () => gl.getExtension("WEBGL_lose_context")?.loseContext(),
     draw(tiles, [red, green, blue], smooth) {
       gl.viewport(0, 0, canvas.width, canvas.height);
       gl.clearColor(red / 255, green / 255, blue / 255, 1);

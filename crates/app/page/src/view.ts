@@ -31,7 +31,12 @@ export class View {
   /** The window has another size. */
   resize(width: number, height: number) {
     [this.width, this.height] = [width, height];
-    this.zoomTo(this.whole ? 0 : this.zoom);
+    if (this.whole) this.showWhole();
+    else this.zoomTo(this.zoom);
+  }
+
+  showWhole() {
+    this.zoomTo(this.wholeZoom);
   }
 
   move(right: number, down: number) {
