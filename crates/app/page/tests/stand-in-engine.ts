@@ -40,6 +40,8 @@ interface InPage {
 declare global {
   interface Window {
     standIn: InPage;
+    /** How many milliseconds it takes until the page is told about drops. */
+    listenAfter?: number;
   }
 }
 
@@ -198,7 +200,8 @@ function standInForTauri() {
         progress = { id: options.progress.id, index: 0 };
         answer = ({ opened, trouble }) => (trouble === undefined ? resolve(opened) : reject(trouble));
       }),
-    "plugin:event|listen"({ event, handler }) {
+    async "plugin:event|listen"({ event, handler }) {
+      if (window.listenAfter) await new Promise((later) => setTimeout(later, window.listenAfter));
       listeners.set(event, [...(listeners.get(event) ?? []), handler]);
       return handler;
     },

@@ -271,21 +271,84 @@ test("a new window size keeps the whole picture whole, and 100% at its place", a
   expect({ x: x + 300, y: y + 226 }).toEqual({ x: 2000, y: 1304 });
 });
 
-test("a tile that doesn't come is asked for again when the picture moves, and not all the time", async ({ page }) => {
+test("a tile that doesn't come is asked for again once per movement", async ({ page }) => {
   const engine = await StandInEngine.start(page);
   await engine.show({ width: 4000, height: 3000, paint: positions });
-
   engine.outOfTiles = true;
-  engine.tiles.length = 0;
-  await page.getByRole("button", { name: "100%" }).click();
-  await expect.poll(() => engine.tiles.length).toBeGreaterThan(0);
-  await page.waitForTimeout(500);
-  expect(engine.tiles.length).toBeLessThan(20);
+  const movements = [
+    () => page.getByRole("button", { name: "100%" }).click(),
+    async () => {
+      await page.mouse.move(600, 500);
+      for (let step = 0; step < 30; step++) {
+        await page.mouse.wheel(4, 2);
+        await page.waitForTimeout(16);
+      }
+    },
+  ];
+
+  for (const move of movements) {
+    engine.tiles.length = 0;
+    await move();
+    await page.waitForTimeout(500);
+    expect(engine.tiles.length).toBeGreaterThan(0);
+    expect(engine.tiles.length).toBe(new Set(engine.tiles).size);
+  }
 
   engine.outOfTiles = false;
   await page.mouse.move(600, 500);
   await page.mouse.wheel(30, 0);
   await sharp(page);
+});
+
+test("every picture of the screen is drawn while the picture moves, and none while it rests", async ({ page }) => {
+  await page.addInitScript(() => {
+    const original = window.requestAnimationFrame.bind(window);
+    Object.assign(window, { drawings: 0 });
+    window.requestAnimationFrame = (draw) => {
+      (window as any).drawings++;
+      return original(draw);
+    };
+  });
+  const drawings = () => page.evaluate(() => (window as any).drawings as number);
+  const engine = await StandInEngine.start(page);
+  await engine.show({ width: 4000, height: 3000, paint: positions });
+  await at100(page);
+  await page.waitForLoadState("networkidle");
+  await page.waitForTimeout(500);
+
+  const before = await drawings();
+  await page.mouse.move(600, 500);
+  await page.mouse.wheel(1, 0);
+  await page.waitForTimeout(400);
+  const after = await drawings();
+  // The next movement may come a little late, so the page doesn't wait for it.
+  expect(after - before).toBeGreaterThan(4);
+
+  await page.waitForTimeout(400);
+  expect(await drawings()).toBe(after);
+});
+
+test("the bar isn't touched while the picture is dragged", async ({ page }) => {
+  const engine = await StandInEngine.start(page);
+  await engine.show({ width: 4000, height: 3000, paint: positions });
+  await at100(page);
+  await page.evaluate(() => {
+    Object.assign(window, { changes: 0 });
+    const count = (changes: MutationRecord[]) => ((window as any).changes += changes.length);
+    new MutationObserver(count).observe(document.querySelector("header")!, { attributes: true, childList: true, characterData: true, subtree: true });
+  });
+  const changes = () => page.evaluate(() => (window as any).changes as number);
+
+  await page.mouse.move(600, 500);
+  await page.mouse.down();
+  await page.mouse.move(400, 440, { steps: 10 });
+  await page.mouse.up();
+  await photograph(page);
+  expect(await changes()).toBe(0);
+
+  await page.getByRole("button", { name: "Whole picture" }).click();
+  await expect(page.getByRole("button", { name: "Whole picture" })).toHaveAttribute("aria-pressed", "true");
+  expect(await changes()).toBeGreaterThan(0);
 });
 
 test("from further away, smaller copies are enough", async ({ page }) => {

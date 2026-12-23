@@ -23,6 +23,24 @@ test("a long folder name leaves room for what the engine says, and can be read i
   expect(open.x + open.width).toBeLessThanOrEqual(640);
 });
 
+test("notes that don't fit can be read by pointing at them", async ({ page }) => {
+  const engine = await StandInEngine.start(page);
+
+  await engine.show({
+    ...picture,
+    report: {
+      files_ignored: ["notes.txt"],
+      cameras: [{ name: "Canon EOS 6D Mark II", tested: false }],
+      graphics_card_trouble: "the card has too little memory",
+    },
+  });
+
+  await expect(page.locator(".notes")).toHaveAttribute(
+    "title",
+    "3 frames · 1 file not used · Canon EOS 6D Mark II: not tested yet · Stacked without the graphics card",
+  );
+});
+
 test("a long message stays inside the window, and can be closed", async ({ page }) => {
   const engine = await StandInEngine.start(page);
 

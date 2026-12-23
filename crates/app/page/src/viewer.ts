@@ -30,6 +30,8 @@ export class Viewer {
   private painter: Painter;
   private view: View;
   private tiles = new Map<string, Stored>();
+  /** Tiles that didn't come. They are asked for again once per movement. */
+  private missing = new Set<string>();
   private fetching = 0;
   private drawings = 0;
   private scheduled = false;
@@ -59,12 +61,12 @@ export class Viewer {
 
   showWhole() {
     this.view.showWhole();
-    this.schedule();
+    this.moved();
   }
 
   showAt100() {
     this.view.zoomTo(1);
-    this.schedule();
+    this.moved();
   }
 
   close() {
@@ -97,6 +99,7 @@ export class Viewer {
 
   /** The user has moved the picture, and will probably move it further. */
   private moved() {
+    if (performance.now() > this.movingUntil) this.missing.clear();
     this.movingUntil = performance.now() + KEEP_DRAWING;
     this.schedule();
   }
@@ -229,7 +232,8 @@ export class Viewer {
   private fetch(addresses: Address[]) {
     for (const address of addresses) {
       if (this.fetching >= FETCH_AT_ONCE) return;
-      if (!this.tiles.has(key(address))) void this.fetchOne(address);
+      const name = key(address);
+      if (!this.tiles.has(name) && !this.missing.has(name)) void this.fetchOne(address);
     }
   }
 
@@ -245,8 +249,8 @@ export class Viewer {
       else painter.free(tile);
       this.schedule();
     } catch (reason) {
-      // It is asked for again when the picture moves. Drawing now would ask all the time.
       tiles.delete(key(address));
+      this.missing.add(key(address));
       console.error(reason);
     } finally {
       this.fetching--;

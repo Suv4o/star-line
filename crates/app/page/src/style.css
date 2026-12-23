@@ -173,7 +173,6 @@ svg {
 }
 
 #picture h1 {
-  min-width: 90px;
   overflow: hidden;
   font-size: 15px;
   text-overflow: ellipsis;
