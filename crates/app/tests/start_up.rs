@@ -149,7 +149,15 @@ fn a_night_is_shown_exactly_as_the_engine_stacks_it(window: &WebviewWindow, fold
     assert_eq!(steps, expected);
 
     let drawn_with = ask(window, "canvas().dataset.drawnWith");
-    println!("the window draws with: {drawn_with}");
+    let card = ask(
+        window,
+        "(() => {
+            const gl = document.createElement('canvas').getContext('webgl2');
+            const names = gl?.getExtension('WEBGL_debug_renderer_info');
+            return gl && gl.getParameter(names ? names.UNMASKED_RENDERER_WEBGL : gl.RENDERER);
+        })()",
+    );
+    println!("the window draws with: {drawn_with}, and the graphics card is called: {card}");
     // Every Mac that the app runs on has a graphics card.
     assert!(!cfg!(target_os = "macos") || drawn_with == "webgl");
 

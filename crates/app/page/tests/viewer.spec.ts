@@ -54,7 +54,8 @@ for (const card of cards) {
 
     for (const density of [1, 1.25, 2]) {
       test.describe(() => {
-        test.use({ deviceScaleFactor: density });
+        // The app's smallest window. With more points, taking 14 photos is too slow on small computers.
+        test.use({ deviceScaleFactor: density, viewport: { width: 640, height: 480 } });
 
         test(`tiles meet on whole points of the screen at every zoom, ${density} to a CSS pixel`, async ({ page }) => {
           // Every tile has one colour, so a seam or a blurred edge shows as any other colour.
