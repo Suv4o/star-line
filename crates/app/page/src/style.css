@@ -142,9 +142,9 @@ svg {
 
 #drop {
   padding: 38px 20px 32px;
-  border: 2px dashed rgb(191 217 219 / 53%);
+  border: 2px dashed color-mix(in srgb, var(--green-blue) 53%, transparent);
   border-radius: 16px;
-  background: rgb(15 37 64 / 40%);
+  background: color-mix(in srgb, var(--secondary-dark) 40%, transparent);
 }
 
 #drop p {
@@ -173,6 +173,7 @@ svg {
 }
 
 #picture h1 {
+  min-width: 90px;
   overflow: hidden;
   font-size: 15px;
   text-overflow: ellipsis;
@@ -180,6 +181,7 @@ svg {
 }
 
 .notes {
+  min-width: 110px;
   flex: 1;
   overflow: hidden;
   margin-left: 4px;
@@ -224,17 +226,22 @@ output {
 
 /* What is going on */
 
-#work,
-#trouble {
+#messages {
+  display: flex;
   position: absolute;
   bottom: 40px;
   left: 50%;
   width: min(460px, 90%);
+  flex-direction: column;
+  gap: 12px;
+  transform: translateX(-50%);
+}
+
+#messages section {
   padding: 18px 20px;
   border-radius: 12px;
   background: var(--bar);
   box-shadow: 0 8px 30px rgb(0 0 0 / 50%);
-  transform: translateX(-50%);
 }
 
 #work h2 {
@@ -277,6 +284,8 @@ progress::-webkit-progress-value {
 
 #trouble p {
   flex: 1;
+  max-height: 40vh;
+  overflow-y: auto;
   overflow-wrap: anywhere;
   -webkit-user-select: text;
   user-select: text;

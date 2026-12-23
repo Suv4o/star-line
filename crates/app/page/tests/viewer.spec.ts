@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { chromium, expect, test, type Page } from "@playwright/test";
 import { photograph, type Screen } from "./screen.ts";
 import { positionOf, positions, StandInEngine, type Colour, type GraphicsCard, type Paint } from "./stand-in-engine.ts";
 
@@ -6,7 +6,7 @@ const SURROUND: Colour = [31, 31, 31];
 const cards: GraphicsCard[] = ["a card", "none"];
 
 const sharp = (page: Page) => page.locator("canvas[data-sharp=true]").waitFor();
-const fullSize = async (page: Page) => {
+const at100 = async (page: Page) => {
   await page.getByRole("button", { name: "100%" }).click();
   await expect(page.locator("output")).toHaveText("100%");
   await sharp(page);
@@ -15,11 +15,13 @@ const fullSize = async (page: Page) => {
 /** Checks that the screen shows the picture point for point, and returns the point in the top left corner. */
 function expectPointForPoint(screen: Screen) {
   const corner = positionOf(screen.at(0, 0));
+  const tile = { copy: 0, column: 0, row: 0 };
   for (let y = 0; y < screen.height; y += 1) {
     for (let x = 0; x < screen.width; x += 1) {
-      const shown = positionOf(screen.at(x, y));
-      if (shown.x !== corner.x + x || shown.y !== corner.y + y) {
-        throw new Error(`${x}, ${y} shows the picture at ${shown.x}, ${shown.y}, and 0, 0 at ${corner.x}, ${corner.y}`);
+      const shown = screen.at(x, y);
+      const expected = positions(corner.x + x, corner.y + y, tile);
+      if (shown.some((value, colour) => value !== expected[colour])) {
+        throw new Error(`${x}, ${y} is ${shown} instead of ${expected}, and 0, 0 shows the picture at ${corner.x}, ${corner.y}`);
       }
     }
   }
@@ -35,7 +37,7 @@ for (const card of cards) {
         test(`100% shows each point of the picture on one of the screen, ${density} to a CSS pixel`, async ({ page }) => {
           const engine = await StandInEngine.start(page, card);
           await engine.show({ width: 4000, height: 3000, paint: positions });
-          await fullSize(page);
+          await at100(page);
 
           const before = expectPointForPoint(await photograph(page));
 
@@ -158,6 +160,21 @@ function edgesIn(screen: Screen, x: number) {
   return [first, rows.findLast((y) => !isSurround(y))! + 1];
 }
 
+// Playwright's `deviceScaleFactor` blurs what isn't on a whole CSS pixel, and a real screen like this doesn't.
+for (const density of [1.1, 1.3, 1.75]) {
+  test(`100% is just as exact on a Windows screen scaled to ${Math.round(density * 100)}%`, async ({ baseURL, browserName }) => {
+    test.skip(browserName !== "chromium", "only Windows has such screens, and its window is Chromium");
+    const browser = await chromium.launch({ args: [`--force-device-scale-factor=${density}`] });
+    const page = await browser.newPage({ viewport: null, baseURL });
+    const engine = await StandInEngine.start(page);
+    await engine.show({ width: 4000, height: 3000, paint: positions });
+    expect(await page.evaluate(() => devicePixelRatio)).toBeCloseTo(density);
+    await at100(page);
+    expectPointForPoint(await photograph(page));
+    await browser.close();
+  });
+}
+
 test("a double-click goes to 100% at that place, and back", async ({ page }) => {
   const engine = await StandInEngine.start(page);
   await engine.show({ width: 4000, height: 2608, paint: positions });
@@ -173,10 +190,42 @@ test("a double-click goes to 100% at that place, and back", async ({ page }) => 
   await expect(page.getByRole("button", { name: "Whole picture" })).toHaveAttribute("aria-pressed", "true");
 });
 
+test("a pinch zooms at that place, in the way Safari's engine reports it", async ({ page }) => {
+  const engine = await StandInEngine.start(page);
+  await engine.show({ width: 4000, height: 3000, paint: positions });
+  await at100(page);
+  const before = positionOf((await photograph(page)).at(600, 400));
+
+  await page.evaluate(() => {
+    const { left, top } = document.querySelector("canvas")!.getBoundingClientRect();
+    for (const [type, scale] of [["gesturestart", 1], ["gesturechange", 1.5], ["gesturechange", 2]] as const) {
+      const pinch = new Event(type, { bubbles: true, cancelable: true });
+      Object.assign(pinch, { scale, clientX: left + 600, clientY: top + 400 });
+      document.querySelector("canvas")!.dispatchEvent(pinch);
+    }
+  });
+
+  await expect(page.locator("output")).toHaveText("200%");
+  await sharp(page);
+  expect(positionOf((await photograph(page)).at(600, 400))).toEqual(before);
+});
+
+test("a picture that was replaced gives the graphics card its memory back", async ({ page }) => {
+  const engine = await StandInEngine.start(page);
+  await engine.show({ width: 900, height: 600, paint: positions });
+  const first = await page.evaluateHandle(() => document.querySelector("canvas")!.getContext("webgl2")!);
+  expect(await first.evaluate((card) => card.isContextLost())).toBe(false);
+
+  await engine.show({ width: 900, height: 600, paint: positions });
+
+  await expect.poll(() => first.evaluate((card) => card.isContextLost())).toBe(true);
+  expect(await page.locator("canvas").getAttribute("data-drawn-with")).toBe("webgl");
+});
+
 test("scrolling moves the picture, and it can't be lost", async ({ page }) => {
   const engine = await StandInEngine.start(page);
   await engine.show({ width: 3000, height: 2000, paint: positions });
-  await fullSize(page);
+  await at100(page);
   const corner = async () => positionOf((await photograph(page)).at(0, 0));
   const before = await corner();
   await page.mouse.move(500, 400);
@@ -189,6 +238,24 @@ test("scrolling moves the picture, and it can't be lost", async ({ page }) => {
   await expect.poll(corner).toEqual({ x: 2000, y: 2000 - 652 });
 });
 
+test("on a screen with finer points, 100% is point for point again", async ({ page }) => {
+  const engine = await StandInEngine.start(page);
+  await engine.show({ width: 4000, height: 3000, paint: positions });
+  await at100(page);
+  const size = () => page.evaluate(() => [document.querySelector("canvas")!.width, document.querySelector("canvas")!.height]);
+  expect(await size()).toEqual([1000, 652]);
+  // Until then, tiles from around the edge make the page draw.
+  await page.waitForLoadState("networkidle");
+
+  await engine.moveToScreen(2);
+  await expect.poll(size).toEqual([2000, 1304]);
+  await page.waitForTimeout(500);
+  await engine.moveToScreen(1);
+  await expect.poll(size).toEqual([1000, 652]);
+  await sharp(page);
+  expectPointForPoint(await photograph(page));
+});
+
 test("a new window size keeps the whole picture whole, and 100% at its place", async ({ page }) => {
   const engine = await StandInEngine.start(page);
   await engine.show({ width: 4000, height: 2608, paint: positions });
@@ -196,7 +263,7 @@ test("a new window size keeps the whole picture whole, and 100% at its place", a
   await page.setViewportSize({ width: 800, height: 700 });
   await expect(page.locator("output")).toHaveText("20%");
 
-  await fullSize(page);
+  await at100(page);
   await page.setViewportSize({ width: 600, height: 500 });
   await expect.poll(async () => (await photograph(page)).width).toBe(600);
   await sharp(page);
@@ -236,11 +303,16 @@ test.describe("the canvas takes over", () => {
   const picture = { width: 1500, height: 1000, paint: positions };
 
   for (const [card, expected] of [
-    ["a card", "webgl"],
     ["none", "canvas"],
-    ["made of software", "canvas"],
+    [{ name: "Apple GPU" }, "webgl"],
+    [{ name: "Mesa Intel(R) UHD Graphics 620 (KBL GT2)" }, "webgl"],
+    [{ name: "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 (0x00002504) Direct3D11 vs_5_0 ps_5_0, D3D11)" }, "webgl"],
+    // These are made of software.
+    [{ name: "llvmpipe (LLVM 21.1.0, 256 bits)" }, "canvas"],
+    [{ name: "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)" }, "canvas"],
+    [{ name: "ANGLE (Microsoft, Microsoft Basic Render Driver (0x0000008C) Direct3D11 vs_5_0 ps_5_0, D3D11)" }, "canvas"],
   ] as const) {
-    test(`with ${card}, the window draws with ${expected}`, async ({ page }) => {
+    test(`with ${typeof card === "object" ? card.name : card}, the window draws with ${expected}`, async ({ page }) => {
       const engine = await StandInEngine.start(page, card);
       await engine.show(picture);
       expect(await drawnWith(page)).toBe(expected);
@@ -250,7 +322,7 @@ test.describe("the canvas takes over", () => {
   test("when the graphics card stops working", async ({ page }) => {
     const engine = await StandInEngine.start(page);
     await engine.show(picture);
-    await fullSize(page);
+    await at100(page);
     const before = await photograph(page);
 
     await page.evaluate(() => {
