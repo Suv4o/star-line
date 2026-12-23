@@ -123,8 +123,14 @@ function show(folderName: string, opened: Opened) {
 }
 
 /** What the user has to know about the stack. The full list of what the engine noticed comes later. */
-function notesOn({ frames_used, files_ignored, cameras, graphics_card_trouble }: Report): HTMLElement[] {
+function notesOn(report: Report): HTMLElement[] {
+  const { frames_used, order, frames_left_out, files_ignored, cameras, graphics_card_trouble } = report;
   const notes = [element("span", {}, text.frames(frames_used.length))];
+  if (!order.sure) notes.push(element("span", {}, text.orderNotCertain));
+  if (frames_left_out.length > 0) {
+    const files = frames_left_out.map(({ file }) => file).join("\n");
+    notes.push(element("span", { title: files }, text.framesLeftOut(frames_left_out.length)));
+  }
   if (files_ignored.length > 0) {
     notes.push(element("span", { title: files_ignored.join("\n") }, text.filesNotUsed(files_ignored.length)));
   }
