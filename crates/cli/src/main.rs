@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand, ValueEnum};
-use star_line_engine::{Hardware, Project};
+use star_line_engine::{Doubt, Hardware, Order, Project, Reason, Report, Source};
 
 const ISSUES: &str = "https://github.com/Suv4o/star-line/issues";
 
@@ -90,6 +90,35 @@ fn main() -> anyhow::Result<()> {
             );
         }
     }
+    println!("Order: {}", order(&report.order));
+    for doubt in &report.order.doubts {
+        println!(
+            "The order isn't certain: {}",
+            reason_for(*doubt, &report.order)
+        );
+    }
+    if !report.clock_changes.is_empty() {
+        println!("The camera's clock was changed during the sequence. The report says where");
+    }
+    if let Some(breaks) = breaks(&report) {
+        println!("Breaks in the sequence: {breaks}. The report lists them");
+    }
+    let left_out = |is_reason: fn(&Reason) -> bool| {
+        let photos = report.frames_left_out.iter();
+        photos.filter(|photo| is_reason(&photo.reason)).count()
+    };
+    let copies = left_out(|reason| matches!(reason, Reason::SameFrame { .. }));
+    if copies > 0 {
+        println!(
+            "Not used, because they show the same as another: {copies} photos. The report lists them"
+        );
+    }
+    let from_others = left_out(|reason| matches!(reason, Reason::OtherCamera));
+    if from_others > 0 {
+        println!(
+            "Not used, because another camera took them: {from_others} photos. The report lists them"
+        );
+    }
     if !report.files_ignored.is_empty() {
         let wanted = if report.cameras.is_empty() {
             "TIFF or JPEG"
@@ -102,4 +131,83 @@ fn main() -> anyhow::Result<()> {
         );
     }
     Ok(())
+}
+
+fn order(order: &Order) -> String {
+    let from = match order.from {
+        Source::CaptureTime => "by capture time",
+        Source::ShutterCount => "by shutter count",
+        Source::FileNumbers => "by file number",
+        Source::FileNames => "by file name",
+    };
+    let others: Vec<_> = order
+        .confirmed_by
+        .iter()
+        .map(|&source| name(source))
+        .collect();
+    if others.is_empty() {
+        from.to_owned()
+    } else {
+        format!("{from}, confirmed by {}", others.join(" and "))
+    }
+}
+
+fn name(source: Source) -> &'static str {
+    match source {
+        Source::CaptureTime => "the capture times",
+        Source::ShutterCount => "the shutter count",
+        Source::FileNumbers => "the file numbers",
+        Source::FileNames => "the file names",
+    }
+}
+
+fn reason_for(doubt: Doubt, order: &Order) -> String {
+    match doubt {
+        Doubt::Unconfirmed => format!(
+            "it comes from {} alone, and nothing else confirms it",
+            name(order.from)
+        ),
+        Doubt::Contradiction => {
+            "the capture times contradict the camera's counters or the file names".to_owned()
+        }
+        Doubt::TimeUnknown => "some photos don't say when they were taken".to_owned(),
+        Doubt::SameTime => {
+            "some photos have the same capture time, and only their names tell them apart".to_owned()
+        }
+        Doubt::Overlap => {
+            "some photos start before the one before them ended, as if there were two cameras or the \
+             clock was wrong"
+                .to_owned()
+        }
+    }
+}
+
+/// Counts the pauses and the missing frames. `None` if there are none.
+fn breaks(report: &Report) -> Option<String> {
+    let (mut pauses, mut missing, mut unknown) = (0_u64, 0_u64, 0_u64);
+    for one in &report.breaks {
+        if one.pause_seconds > Some(0.0) {
+            pauses += 1;
+        }
+        match one.missing_frames {
+            Some(frames) => missing += u64::from(frames),
+            None => unknown += 1,
+        }
+    }
+    let count = |number, one: &str, more: &str| match number {
+        0 => None,
+        1 => Some(format!("1 {one}")),
+        _ => Some(format!("{number} {more}")),
+    };
+    let counts = [
+        count(pauses, "pause", "pauses"),
+        count(missing, "missing frame", "missing frames"),
+        count(
+            unknown,
+            "pause or missing frame",
+            "pauses or missing frames",
+        ),
+    ];
+    let counts: Vec<_> = counts.into_iter().flatten().collect();
+    (!counts.is_empty()).then(|| counts.join(", "))
 }

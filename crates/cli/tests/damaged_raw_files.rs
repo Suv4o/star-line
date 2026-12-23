@@ -1,5 +1,5 @@
-//! Damages RAW files in thousands of ways. The command may stack such a file or refuse it by name, but
-//! it may never crash.
+//! Damages photos in thousands of ways, most of them RAW files. The command may stack such a file or refuse it
+//! by name, but it may never crash.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -137,35 +137,23 @@ fn no_damage_to_the_details_of_a_raw_file_crashes_the_command() {
     let tried = damages.len();
     assert!(tried > 3_000, "only {tried} damaged files");
 
-    let left = Mutex::new(damages);
-    let problems = Mutex::new(Vec::new());
     let stacked = Mutex::new(BTreeMap::<_, Vec<Damaged>>::new());
-    thread::scope(|scope| {
-        for _ in 0..thread::available_parallelism().map_or(4, usize::from) {
-            scope.spawn(|| {
-                let folder = tempfile::tempdir().unwrap();
-                loop {
-                    let next = left.lock().unwrap().pop();
-                    let Some((what, damaged)) = next else { break };
-                    let mut result = stack_alone(&damaged, folder.path(), &[]);
-                    if cfg!(unix) && result != stack_alone(&damaged, folder.path(), &FILLED_MEMORY)
-                    {
-                        result = Err("the result depends on chance".to_owned());
-                    }
-                    match result {
-                        Ok(None) => {}
-                        Ok(Some((size, _))) => {
-                            let mut stacked = stacked.lock().unwrap();
-                            stacked.entry(size).or_default().push((what, damaged));
-                        }
-                        Err(problem) => problems.lock().unwrap().push(format!("{what}: {problem}")),
-                    }
-                }
-            });
+    let mut problems = for_each_at_once(damages, |folder, (what, damaged)| {
+        let mut result = stack_alone(&damaged, folder, &[]);
+        if cfg!(unix) && result != stack_alone(&damaged, folder, &FILLED_MEMORY) {
+            result = Err("the result depends on chance".to_owned());
+        }
+        match result {
+            Ok(None) => None,
+            Ok(Some((size, _))) => {
+                let mut stacked = stacked.lock().unwrap();
+                stacked.entry(size).or_default().push((what, damaged));
+                None
+            }
+            Err(problem) => Some(format!("{what}: {problem}")),
         }
     });
 
-    let mut problems = problems.into_inner().unwrap();
     // Starting the graphics card takes far longer than one of these files does, so it gets all of the same
     // size at once.
     let stacked = stacked.into_inner().unwrap();
@@ -202,4 +190,98 @@ fn an_unknown_colour_in_a_raw_file_always_counts_as_red() {
             assert!(stacked == expected, "colour {unknown} wasn't red");
         }
     }
+}
+
+/// Runs a test on many things, each thread with a folder of its own. Returns what went wrong.
+fn for_each_at_once<T: Send>(
+    things: Vec<T>,
+    test: impl Fn(&Path, T) -> Option<String> + Sync,
+) -> Vec<String> {
+    let left = Mutex::new(things);
+    let problems = Mutex::new(Vec::new());
+    thread::scope(|scope| {
+        for _ in 0..thread::available_parallelism().map_or(4, usize::from) {
+            scope.spawn(|| {
+                let folder = tempfile::tempdir().unwrap();
+                loop {
+                    let next = left.lock().unwrap().pop();
+                    let Some(thing) = next else { break };
+                    let problem = test(folder.path(), thing);
+                    problems.lock().unwrap().extend(problem);
+                }
+            });
+        }
+    });
+    problems.into_inner().unwrap()
+}
+
+/// Every byte in front of the picture is replaced: the time, the counters and where they are, too. The frames
+/// before and after it are healthy, so whatever it says is compared with something.
+#[test]
+fn no_damage_to_times_and_counters_crashes_the_command() {
+    let mut damages = Vec::new();
+    for (file_type, converted) in [(FileType::Jpeg, false), (FileType::Raw, true)] {
+        let photos = tempfile::tempdir().unwrap();
+        let night = MadeUpSequence {
+            width: 48,
+            height: 32,
+            frames: 3,
+            ..Default::default()
+        };
+        let files = night
+            .write_with(photos.path(), file_type, |frame, details| {
+                details.shutter_count = Some(48_211 + frame);
+                details.file_number = Some((101, 9998 + frame as u16));
+                details.serial_number = Some("6054321");
+                details.time_zone = Some("+01:00");
+                details.converted = converted;
+            })
+            .unwrap();
+        let healthy = files
+            .iter()
+            .map(|file| fs::read(file).unwrap())
+            .collect::<Vec<_>>();
+        let end = files[0].extension().unwrap().to_str().unwrap().to_owned();
+        let start_of_picture = [0xFF, 0xDA];
+        let before_picture = match file_type {
+            FileType::Jpeg => healthy[1]
+                .windows(2)
+                .position(|part| part == start_of_picture),
+            _ => Some(healthy[1].len() - 48 * 32 * 2),
+        };
+        for at in 0..before_picture.unwrap() {
+            for value in [0, 3, 255] {
+                if healthy[1][at] != value {
+                    let mut files = healthy.clone();
+                    files[1][at] = value;
+                    damages.push((end.clone(), format!("byte {at} is {value}"), files));
+                }
+            }
+        }
+    }
+    let tried = damages.len();
+    assert!(tried > 4_000, "only {tried} damaged files");
+
+    let problems = for_each_at_once(damages, |folder, (end, what, files)| {
+        let (photos, out) = (folder.join("photos"), folder.join("out"));
+        fs::create_dir_all(&photos).unwrap();
+        for (number, file) in files.iter().enumerate() {
+            fs::write(photos.join(format!("{number}.{end}")), file).unwrap();
+        }
+        let output = stack(&photos, &out)
+            .args(["--on", "processor"])
+            .env("RAYON_NUM_THREADS", "1")
+            .output()
+            .unwrap();
+        fs::remove_dir_all(&photos).unwrap();
+        // It may be used, left out or refused.
+        let is_fine = matches!(output.status.code(), Some(0 | 1));
+        (!is_fine).then(|| format!("{end}, {what}: {}", String::from_utf8_lossy(&output.stderr)))
+    });
+    assert!(
+        problems.is_empty(),
+        "{} of {tried}: {:?}",
+        problems.len(),
+        &problems[..problems.len().min(5)]
+    );
 }

@@ -1224,11 +1224,13 @@ fn most_memory(command: &mut Command) -> (Output, u64) {
     (run.wait_with_output().unwrap(), most)
 }
 
-/// Fills a folder with links to one photo, and gives them these names.
+/// Fills a folder with a photo under each of these names. The files end differently, after the picture, because
+/// exact copies are only used once.
 #[cfg(unix)]
-fn link_often(photo: &Path, folder: &Path, names: impl Iterator<Item = String>) {
+fn write_often(photo: &Path, folder: &Path, names: impl Iterator<Item = String>) {
+    let photo = fs::read(photo).unwrap();
     for name in names {
-        std::os::unix::fs::symlink(photo, folder.join(name)).unwrap();
+        fs::write(folder.join(&name), [&photo, name.as_bytes()].concat()).unwrap();
     }
 }
 
@@ -1242,23 +1244,25 @@ fn a_longer_sequence_needs_no_more_memory() {
         frames: 1,
         ..Default::default()
     };
-    let photo = night.write(home.path(), FileType::Tiff16).unwrap();
+    let photo = night.write(home.path(), FileType::Jpeg).unwrap();
     let night_of = |frames: usize| {
         let folder = home.path().join(frames.to_string());
         fs::create_dir(&folder).unwrap();
-        let names = (0..frames).map(|frame| format!("{frame:03}.tif"));
-        link_often(&photo[0], &folder, names);
+        let names = (0..frames).map(|frame| format!("{frame:03}.jpg"));
+        write_often(&photo[0], &folder, names);
         folder
     };
     let (short, long) = (night_of(20), night_of(120));
-    // The frames that are only in the longer one take up this much, as they are in the files.
+    // The frames that are only in the longer one take up this much once they are read.
     let more = 100 * 2000 * 1500 * 6;
 
     for on in all_hardware() {
-        let [short, long] = [&short, &long].map(|photos| {
+        let [short, long] = [(&short, 20), (&long, 120)].map(|(photos, frames)| {
             let out = tempfile::tempdir().unwrap();
             let (output, most) = most_memory(&mut stack_command(&["--on", on], photos, out.path()));
             assert_worked(&output);
+            let report = report(out.path());
+            assert_eq!(report["frames_used"].as_array().unwrap().len(), frames);
             most
         });
         assert!(long < short + more / 10, "{on}: {short} bytes, then {long}");
@@ -1279,7 +1283,7 @@ fn a_tiny_first_photo_does_not_make_the_others_need_more_memory() {
         .unwrap();
     save_row(&photos.path().join("0.tif"), [[1, 2, 3]]);
     let names = (1..=8).map(|frame| format!("{frame}.jpg"));
-    link_often(&large, photos.path(), names);
+    write_often(&large, photos.path(), names);
 
     let mut command = stack_command(&["--on", "processor"], photos.path(), out.path());
     let (output, most) = most_memory(command.env("RAYON_NUM_THREADS", "8"));

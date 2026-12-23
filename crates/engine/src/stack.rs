@@ -4,11 +4,13 @@ use std::time::Instant;
 use serde::Serialize;
 
 use crate::graphics_card::GraphicsCard;
-use crate::photo::{Folder, Frame, Reader};
+use crate::names::file_name;
+use crate::photo::{Frame, Reader};
 use crate::picture::turned_size;
 use crate::processor::Processor;
 use crate::read_ahead::read_ahead;
 use crate::report::StepSeconds;
+use crate::sequence::Sequence;
 use crate::{Error, Picture, Project, Report, photo};
 
 /// What does the work. The picture is the same either way, give or take the last digits.
@@ -64,7 +66,8 @@ pub fn stack(
     let started = Instant::now();
     let mut seconds = StepSeconds::default();
     let folder = photo::find(&project.photos)?;
-    let reader = Reader::new(&folder)?;
+    let sequence = Sequence::find(&folder.photos);
+    let reader = Reader::new(&sequence.frames, folder.raw)?;
     let card = match on {
         Some(Hardware::Processor) => Ok(None),
         Some(Hardware::GraphicsCard) => GraphicsCard::start(true),
@@ -79,7 +82,7 @@ pub fn stack(
             graphics_card = Some(card.name().to_owned());
             Some(run(
                 Box::new(card),
-                &folder,
+                &sequence.frames,
                 &reader,
                 &mut seconds,
                 &mut progress,
@@ -97,13 +100,23 @@ pub fn stack(
             }
             graphics_card = None;
             let processor = Box::<Processor>::default();
-            let picture = run(processor, &folder, &reader, &mut seconds, &mut progress)?;
+            let picture = run(
+                processor,
+                &sequence.frames,
+                &reader,
+                &mut seconds,
+                &mut progress,
+            )?;
             (picture.expect("the processor has no trouble"), trouble)
         }
     };
     let report = Report {
         version: Report::VERSION,
-        frames_used: names(&folder.photos),
+        frames_used: names(&sequence.frames),
+        order: sequence.order,
+        breaks: sequence.breaks,
+        clock_changes: sequence.clock_changes,
+        frames_left_out: sequence.left_out,
         files_ignored: names(&folder.others),
         cameras: reader.cameras().to_vec(),
         white_balance: reader.white_balance(),
@@ -118,19 +131,19 @@ pub fn stack(
 /// Stacks all photos on one kind of hardware.
 fn run(
     mut stacker: Box<dyn Stacker>,
-    folder: &Folder,
+    files: &[PathBuf],
     reader: &Reader,
     seconds: &mut StepSeconds,
     progress: &mut impl FnMut(Progress),
 ) -> Result<Result<Picture, Trouble>, Error> {
-    let frames = folder.photos.len();
+    let frames = files.len();
     progress(Progress {
         frames_done: 0,
         frames,
     });
-    read_ahead(reader, &folder.photos, |readings| {
+    read_ahead(reader, files, |readings| {
         let mut expected = None;
-        for (index, file) in folder.photos.iter().enumerate() {
+        for (index, file) in files.iter().enumerate() {
             let reading = measure(&mut seconds.waiting_for_photos, || readings.next())
                 .expect("every photo is read");
             seconds.reading_photos += reading.seconds;
@@ -173,9 +186,5 @@ fn measure<T>(seconds: &mut f64, work: impl FnOnce() -> T) -> T {
 }
 
 fn names(files: &[PathBuf]) -> Vec<String> {
-    files
-        .iter()
-        .filter_map(|file| file.file_name())
-        .map(|name| name.to_string_lossy().into_owned())
-        .collect()
+    files.iter().map(|file| file_name(file)).collect()
 }

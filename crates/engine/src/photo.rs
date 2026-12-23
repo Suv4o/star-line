@@ -8,6 +8,7 @@ use image::{DynamicImage, ImageError, ImageFormat, ImageReader, Limits};
 use libraw::Turn;
 use rayon::prelude::*;
 
+use crate::names::by_name;
 use crate::raw::{self, RawFrame};
 use crate::{Camera, Error, Picture, srgb};
 
@@ -61,7 +62,7 @@ pub(crate) fn find(folder: &Path) -> Result<Folder, Error> {
             files.push(file);
         }
     }
-    files.sort();
+    files.sort_by_cached_key(|file| by_name(file));
     // With RAW and JPEG versions of the same frames, only the better ones count.
     let raw = files.iter().any(|file| has_type(file, &RAW_FILE_TYPES));
     let wanted: &[&str] = if raw {
@@ -89,7 +90,7 @@ fn is_hidden(file: &Path) -> bool {
         .is_some_and(|name| name.as_encoded_bytes().starts_with(b"."))
 }
 
-fn has_type(file: &Path, types: &[&str]) -> bool {
+pub(crate) fn has_type(file: &Path, types: &[&str]) -> bool {
     file.extension().is_some_and(|extension| {
         types
             .iter()
@@ -124,16 +125,17 @@ pub(crate) struct FinishedFrame {
 }
 
 impl Reader {
-    pub fn new(folder: &Folder) -> Result<Self, Error> {
-        if folder.raw {
-            raw::Sequence::new(&folder.photos).map(Reader::Raw)
+    /// `raw` says whether the files are RAW files. There is at least one.
+    pub fn new(files: &[PathBuf], raw: bool) -> Result<Self, Error> {
+        if raw {
+            raw::Sequence::new(files).map(Reader::Raw)
         } else {
             let points = |file| {
                 // If this doesn't work, reading the photo says why.
                 let (width, height) = image::image_dimensions(file).unwrap_or_default();
                 (width as usize).saturating_mul(height as usize)
             };
-            let most_points = folder.photos.par_iter().map(points).max();
+            let most_points = files.par_iter().map(points).max();
             Ok(Reader::Finished {
                 most_points: most_points.expect("there is at least one"),
             })

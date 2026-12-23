@@ -1,0 +1,94 @@
+//! Finds photos that show the same frame: exact copies, and a RAW file next to the DNG made from it.
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+use rayon::prelude::*;
+
+use crate::details::Details;
+use crate::photo::has_type;
+
+/// For each photo that shows the same frame as another, the place of the one to use. The photos are sorted
+/// by name.
+pub(crate) fn find(photos: &[PathBuf], details: &[Details]) -> HashMap<usize, usize> {
+    let all = || vec![(0..photos.len()).collect::<Vec<_>>()];
+    // A camera takes only one photo with the same time and the same shutter count.
+    let same_moment = split(all(), |place| {
+        let photo = &details[place];
+        Some((photo.time?, photo.shutter_count?, &photo.camera))
+    });
+    // Without a shutter count, only a file with the same content is a copy. Look at as few files as
+    // possible as a whole, because a night of large TIFF files takes minutes to read.
+    let same_size = split(all(), |place| {
+        let size = photos[place].metadata().ok()?.len();
+        Some((size, details[place].time))
+    });
+    let same_parts = split(same_size, |place| some_parts(&photos[place]).ok());
+    let same_content = split(same_parts, |place| whole(&photos[place]).ok());
+
+    let mut copies = HashMap::new();
+    // The same moment counts last: photos with the same content can all be converted from another one.
+    for same in same_content.into_iter().chain(same_moment) {
+        let to_use = same.iter().min_by_key(|&&place| {
+            let file = &photos[place];
+            // Camera files before converted ones, and "a.jpg" before "a copy.jpg".
+            let is_second_choice = has_type(file, &["dng", "jpg", "jpeg"]);
+            (is_second_choice, file.as_os_str().len(), place)
+        });
+        let to_use = *to_use.expect("no group is empty");
+        let others = same.into_iter().filter(|&place| place != to_use);
+        copies.extend(others.map(|place| (place, to_use)));
+    }
+    copies
+}
+
+/// Splits groups of photos into smaller ones that also have this in common. Those that are alone then are
+/// left out, and so are those without a key.
+fn split<K: Eq + Hash + Send>(
+    groups: Vec<Vec<usize>>,
+    key: impl Fn(usize) -> Option<K> + Sync,
+) -> Vec<Vec<usize>> {
+    let split_one = |group: Vec<usize>| {
+        let keys: Vec<_> = group.par_iter().map(|&place| key(place)).collect();
+        let mut smaller = HashMap::<_, Vec<_>>::new();
+        for (place, key) in group.into_iter().zip(keys) {
+            if let Some(key) = key {
+                smaller.entry(key).or_default().push(place);
+            }
+        }
+        smaller.into_values().filter(|group| group.len() > 1)
+    };
+    groups.into_iter().flat_map(split_one).collect()
+}
+
+/// Pieces from all over a file, which are enough to tell most photos apart.
+fn some_parts(file: &Path) -> io::Result<Vec<u8>> {
+    const PARTS: u64 = 16;
+    const LENGTH: u64 = 1024;
+    let mut file = File::open(file)?;
+    let size = file.metadata()?.len();
+    let mut parts = Vec::new();
+    for part in 0..PARTS {
+        file.seek(SeekFrom::Start(size / PARTS * part))?;
+        Read::by_ref(&mut file)
+            .take(LENGTH)
+            .read_to_end(&mut parts)?;
+    }
+    Ok(parts)
+}
+
+/// A number made from everything in a file. No two photos have the same one by chance.
+fn whole(file: &Path) -> io::Result<u64> {
+    let mut file = File::open(file)?;
+    let mut hasher = DefaultHasher::new();
+    let mut piece = vec![0; 1 << 20];
+    loop {
+        match file.read(&mut piece)? {
+            0 => return Ok(hasher.finish()),
+            length => hasher.write(&piece[..length]),
+        }
+    }
+}

@@ -1,11 +1,13 @@
 //! Stacks real sequences, read in place from the folder in `STAR_LINE_TEST_DATA`: one folder per
 //! sequence. Without it, these tests have nothing to do and pass.
 
+use std::collections::HashMap;
 use std::env;
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 
 use image::{ImageBuffer, Rgb};
@@ -44,8 +46,12 @@ fn sequences(types: &[&str]) -> Vec<(PathBuf, Vec<PathBuf>)> {
     found
 }
 
-/// Runs a test on several sequences at once. Each can need 3 GB of memory, so only on three.
+/// Runs a test on several sequences at once. Each can need 3 GB of memory, so only on three, and one test after
+/// the other.
 fn for_each_sequence(types: &[&str], test: fn(&Path, &[PathBuf])) {
+    static ONE_TEST: Mutex<()> = Mutex::new(());
+    // The turn of a test that failed is over too.
+    let _turn = ONE_TEST.lock().unwrap_or_else(PoisonError::into_inner);
     let left = Mutex::new(sequences(types).into_iter());
     thread::scope(|scope| {
         for _ in 0..3 {
@@ -208,4 +214,40 @@ fn no_light_is_lost_from_real_raw_sequences() {
             );
         }
     });
+}
+
+/// Stacks frames from the whole of every sequence, from links with random names. The original names are in the
+/// order the frames were taken.
+#[test]
+fn real_sequences_are_put_in_order_whatever_the_files_are_called() {
+    // Unpacking all frames takes minutes, and the order doesn't depend on what is in them.
+    const EVERY: usize = 4;
+    for types in [&RAW[..], &FINISHED] {
+        for_each_sequence(types, |folder, frames| {
+            let name = folder.display();
+            let last = frames.len() - 1;
+            let is_used = |(place, _): &(usize, _)| place % EVERY == 0 || *place == last;
+            let frames = frames.iter().enumerate().filter(is_used);
+            let frames: Vec<_> = frames.map(|(_, frame)| frame.clone()).collect();
+            let renamed = tempfile::tempdir().unwrap();
+            let mut originals = HashMap::new();
+            for frame in &frames {
+                let mut random = DefaultHasher::new();
+                frame.hash(&mut random);
+                let end = frame.extension().unwrap().to_str().unwrap();
+                let new_name = format!("{:016x}.{end}", random.finish());
+                link(frame, &renamed.path().join(&new_name));
+                originals.insert(new_name, frame.clone());
+            }
+
+            let (_, report) = stack(renamed.path());
+
+            let used = report["frames_used"].as_array().unwrap().iter();
+            let used: Vec<_> = used
+                .map(|name| originals[name.as_str().unwrap()].clone())
+                .collect();
+            println!("ordered {name}: {} frames, {}", used.len(), report["order"]);
+            assert!(used == frames, "{name}: the order is wrong");
+        });
+    }
 }
