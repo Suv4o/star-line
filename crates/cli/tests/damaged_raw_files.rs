@@ -193,10 +193,13 @@ fn an_unknown_colour_in_a_raw_file_always_counts_as_red() {
 
     let pattern = [0x8e, 0x82, 1, 0, 4, 0, 0, 0, 0, 1, 1, 2]; // CFAPattern: red, green, green, blue
     let at = file.windows(12).position(|entry| entry == pattern).unwrap();
-    file[at + 8] = 9;
 
-    for settings in [&[][..], &FILLED_MEMORY] {
-        let stacked = stack_alone(&file, folder.path(), settings).unwrap();
-        assert!(stacked == expected, "red was something else");
+    // Many, because what is in memory can also be right by chance.
+    for unknown in (3..=255).step_by(12) {
+        file[at + 8] = unknown;
+        for settings in [&[][..], &FILLED_MEMORY] {
+            let stacked = stack_alone(&file, folder.path(), settings).unwrap();
+            assert!(stacked == expected, "colour {unknown} wasn't red");
+        }
     }
 }

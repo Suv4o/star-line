@@ -72,9 +72,12 @@ fn with_empty_tables(tiff: &Path) -> PathBuf {
     let tables = "uchar cfa_pat[16], cfa_pc[] = {0, 1, 2, 3}, tab[256];";
     let times = source.matches(tables).count();
     assert_eq!(times, 1, "LibRaw has changed. Does it still need this?");
-    let empty = "/* Changed for Star Line, December 2026: `= {}` */ \
-                 uchar cfa_pat[16] = {}, cfa_pc[] = {0, 1, 2, 3}, tab[256] = {};";
+    let empty = "uchar cfa_pat[16] = {}, cfa_pc[] = {0, 1, 2, 3}, tab[256] = {};";
+    // LibRaw's licence asks for a notice in changed files.
+    let notice =
+        "// Changed for Star Line on 2026-12-23: `cfa_pat` and `tab` start out as zeros.\n";
     let copy = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets it")).join("tiff.cpp");
-    fs::write(&copy, source.replace(tables, empty)).expect("the build folder can be written to");
+    let changed = notice.to_owned() + &source.replace(tables, empty);
+    fs::write(&copy, changed).expect("the build folder can be written to");
     copy
 }
