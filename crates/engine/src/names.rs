@@ -24,6 +24,13 @@ pub(crate) fn by_name(file: &Path) -> impl Ord + use<> {
     )
 }
 
+/// The words in a file's name, without the numbers. Photos that were named together have the same.
+pub(crate) fn pattern(file: &Path) -> Vec<String> {
+    let name = file.file_stem().unwrap_or_default().to_string_lossy();
+    let pairs = words_and_numbers(&name).into_iter();
+    pairs.map(|(word, ..)| word).collect()
+}
+
 /// Pairs of a word and the number after it. Of two numbers without zeros in front, the longer is larger.
 fn words_and_numbers(mut name: &str) -> Vec<(String, usize, String)> {
     let mut pairs = Vec::new();

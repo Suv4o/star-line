@@ -88,7 +88,6 @@ impl Details {
             ahead_of_utc: ahead_of_utc(&parts),
             shutter_count: note
                 .and_then(|note| note.number(NIKON_SHUTTER_COUNT))
-                .or_else(|| parts.number(IMAGE_NUMBER))
                 // Cameras that don't count write zero or a number no camera reaches.
                 .filter(|count| (1..=100_000_000).contains(count)),
             file_number: note.and_then(file_number),
@@ -113,8 +112,6 @@ const EXPOSURE_TIME: u16 = 0x829A;
 const DATE_TIME_ORIGINAL: u16 = 0x9003;
 const OFFSET_TIME_ORIGINAL: u16 = 0x9011;
 const SUB_SEC_TIME_ORIGINAL: u16 = 0x9291;
-/// Adobe's converter puts Nikon's shutter count here.
-const IMAGE_NUMBER: u16 = 0x9211;
 const MAKER_NOTE: u16 = 0x927C;
 const BODY_SERIAL_NUMBER: u16 = 0xA431;
 const CAMERA_SERIAL_NUMBER: u16 = 0xC62F; // only in DNG files
@@ -317,8 +314,8 @@ fn file_number(note: &Parts) -> Option<(u16, u16)> {
     // After four bytes for its version and two for the memory card.
     let (folder, file) = (info.get(6..8)?, info.get(8..10)?);
     let (folder, file) = (note.tiff.short(folder), note.tiff.short(file));
-    // What the rules for memory cards allow.
-    ((100..=999).contains(&folder) && file <= 9999).then_some((folder, file))
+    // No camera goes further.
+    (file <= 9999).then_some((folder, file))
 }
 
 fn time(parts: &Parts) -> Option<Time> {

@@ -32,6 +32,16 @@ pub enum Error {
         size: (usize, usize),
         expected: (usize, usize),
     },
+    #[error(
+        "{} was taken with a {camera}, but the photos before it with a {expected}. Put the photos of each \
+         camera in a folder of their own",
+        file.display()
+    )]
+    SeveralCameras {
+        file: PathBuf,
+        camera: String,
+        expected: String,
+    },
     #[error("can't use the graphics card: {reason}")]
     GraphicsCard { reason: String },
     #[error(

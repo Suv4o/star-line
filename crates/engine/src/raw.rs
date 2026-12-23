@@ -26,7 +26,7 @@ const TESTED_BRANDS: [&str; 1] = ["Nikon"];
 pub(crate) struct Sequence {
     /// How strongly red, green and blue are multiplied, with green at 1.
     pub white_balance: [f32; 3],
-    /// Every camera of the sequence, in the order they turn up.
+    /// The camera that took the photos.
     pub cameras: Vec<Camera>,
     /// How to turn the pictures upright.
     pub turn: Turn,
@@ -45,9 +45,9 @@ impl Sequence {
                 Ok((colours.as_shot, raw.details().clone()))
             })
             .collect();
-        let (mut as_shot, mut turns, mut cameras) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut as_shot, mut turns, mut first) = (Vec::new(), Vec::new(), None);
         let mut most_values = 0;
-        for frame in frames {
+        for (file, frame) in files.iter().zip(frames) {
             let (strengths, details) = frame?;
             as_shot.push(strengths);
             turns.push(details.turn);
@@ -57,13 +57,24 @@ impl Sequence {
             };
             most_values = most_values.max(details.width * details.height * per_point);
             let camera = camera(&details);
-            if !cameras.contains(&camera) {
-                cameras.push(camera);
+            match &first {
+                None => first = Some((details.model, camera)),
+                // If a file lost its brand, LibRaw makes one up or takes it from the model's name.
+                Some((model, first)) if *model == details.model || *first == camera => {}
+                // Usually these were found before and left out. LibRaw also knows files in which we don't
+                // find any details.
+                Some((_, first)) => {
+                    return Err(Error::SeveralCameras {
+                        file: file.clone(),
+                        camera: camera.name,
+                        expected: first.name.clone(),
+                    });
+                }
             }
         }
         Ok(Self {
             white_balance: middle_white_balance(&as_shot),
-            cameras,
+            cameras: first.into_iter().map(|(_, camera)| camera).collect(),
             turn: most_common(&turns),
             most_values,
         })

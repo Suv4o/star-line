@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use rayon::prelude::*;
 
-use crate::details::{CameraBody, Details};
+use crate::details::{CameraBody, Details, Time};
 use crate::names::file_name;
 use crate::steps::{self, Break, ClockChange};
 use crate::{LeftOutFrame, Order, Reason, duplicates, order};
@@ -70,13 +70,22 @@ impl Sequence {
     }
 }
 
-/// Turns all times into UTC if every photo says how. Then summer time can end during the night.
+/// Turns the times into UTC if summer time started or ended during the night. A photo that doesn't say on which
+/// side of that it was taken has no time then.
 fn use_utc(details: &mut [Details]) {
-    if details.iter().all(|photo| photo.ahead_of_utc.is_some()) {
+    let zones: HashSet<_> = details
+        .iter()
+        .filter_map(|photo| photo.ahead_of_utc)
+        .collect();
+    if zones.len() > 1 {
         for photo in details {
-            if let (Some(time), Some(ahead)) = (&mut photo.time, photo.ahead_of_utc) {
-                time.seconds -= ahead;
-            }
+            photo.time = photo
+                .time
+                .zip(photo.ahead_of_utc)
+                .map(|(time, ahead)| Time {
+                    seconds: time.seconds - ahead,
+                    ..time
+                });
         }
     }
 }
