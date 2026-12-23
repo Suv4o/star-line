@@ -24,6 +24,8 @@ export const text = {
   picture: (folder: string) => `The star trails of ${folder}`,
 
   frames: (frames: number) => count(frames, "frame", "frames"),
+  orderNotCertain: "The order isn't certain",
+  framesLeftOut: (frames: number) => `${count(frames, "frame", "frames")} left out`,
   filesNotUsed: (files: number) => `${count(files, "file", "files")} not used`,
   notTestedYet: (camera: string) => `${camera}: not tested yet`,
   withoutGraphicsCard: "Stacked without the graphics card",

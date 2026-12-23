@@ -21,6 +21,8 @@ export interface Picture {
 /** The parts of the engine's report that the page uses. */
 export interface Report {
   frames_used: string[];
+  order: { sure: boolean };
+  frames_left_out: { file: string }[];
   files_ignored: string[];
   cameras: { name: string; tested: boolean }[];
   graphics_card_trouble: string | null;
