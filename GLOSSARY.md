@@ -17,6 +17,19 @@ _Avoid_: Sub, light, shot, exposure
 **RAW file**:
 What the camera's sensor recorded, before the camera made a picture of it. Every brand has its own kind, such as NEF for Nikon, and DNG is a common one.
 
+**Details**:
+What the camera wrote into a photo besides the picture: when it was taken, for how long, with which camera, and its counters.
+_Avoid_: Metadata, EXIF
+
+**Shutter count**:
+How many photos the camera had ever taken when it took this one. It goes on when the clock is changed or photos are deleted.
+
+**File number**:
+The number of the camera's folder and of the file in it, such as 100 and 0042 for `DSC_0042.NEF` in `100ND800`. After 9999 the camera goes on at 0001, mostly in a new folder: that is a rollover.
+
+**Capture time**:
+When a frame's exposure started, by the camera's clock.
+
 **Tested camera**:
 A camera of a brand that Star Line has been tried with on real sequences, so far only Nikon. RAW files from other brands open if they can be read, and are marked "not tested yet".
 _Avoid_: Supported
@@ -31,6 +44,17 @@ A photo in the same folder that isn't part of the sequence, such as a daylight p
 A frame that stays in the sequence but isn't used in the stack, with the reason shown. The app or the photographer can leave a frame out or bring it back.
 _Avoid_: Deleted, rejected, removed
 
+**Break**:
+A place in a sequence where the camera didn't go straight on: a pause, missing frames, or both.
+_Avoid_: Gap (that's in a trail)
+
+**Pause**:
+A time between two frames in which the camera took no photos, beyond the usual dead time.
+
+**Missing frame**:
+A photo that the camera took and numbered between two frames, but that isn't in the folder.
+_Avoid_: Left-out frame (that one is there, but not used), lost, dropped
+
 **Project**:
 The saved settings for one sequence, kept in its own file. It points to the photos and never contains or changes them.
 _Avoid_: Session, catalogue
@@ -40,7 +64,7 @@ What the photographer sees of the app. It shows the picture and what the engine 
 _Avoid_: GUI, frontend
 
 **Report**:
-What the engine found and did for one stack: the frames used, the cameras, the white balance, the files it ignored, what did the work and the time each step took. It is written next to the picture.
+What the engine found and did for one stack: the frames used, how their order was found and how sure it is, the breaks between them, the frames it left out, the cameras, the white balance, the files it ignored, what did the work and the time each step took. It is written next to the picture.
 _Avoid_: Log, summary
 
 ### Trails

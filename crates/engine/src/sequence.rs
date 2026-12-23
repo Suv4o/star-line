@@ -1,0 +1,105 @@
+//! Works out which photos of a folder are the sequence, and in which order they were taken.
+
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+
+use rayon::prelude::*;
+
+use crate::details::{CameraBody, Details};
+use crate::names::file_name;
+use crate::steps::{self, Break, ClockChange};
+use crate::{LeftOutFrame, Order, Reason, copies, order};
+
+pub(crate) struct Sequence {
+    /// The frames in the order they were taken. There is at least one.
+    pub frames: Vec<PathBuf>,
+    pub order: Order,
+    pub breaks: Vec<Break>,
+    pub clock_changes: Vec<ClockChange>,
+    /// The photos that aren't used, sorted by name.
+    pub left_out: Vec<LeftOutFrame>,
+}
+
+impl Sequence {
+    /// The photos are sorted by name, and there is at least one.
+    pub fn find(photos: &[PathBuf]) -> Self {
+        let details: Vec<_> = photos.par_iter().map(|file| Details::read(file)).collect();
+        let copies = copies::find(photos, &details);
+        let originals = (0..photos.len()).filter(|place| !copies.contains_key(place));
+        let from_one_camera = from_one_camera(&details, originals);
+
+        let (mut files, mut frames, mut left_out) = (Vec::new(), Vec::new(), Vec::new());
+        for (place, (file, details)) in photos.iter().zip(details).enumerate() {
+            let reason = if let Some(&used) = copies.get(&place) {
+                Reason::SameFrame {
+                    used: file_name(&photos[used]),
+                }
+            } else if !from_one_camera.contains(&place) {
+                Reason::OtherCamera
+            } else {
+                files.push(file.clone());
+                frames.push(details);
+                continue;
+            };
+            left_out.push(LeftOutFrame {
+                file: file_name(file),
+                reason,
+            });
+        }
+
+        use_utc(&mut frames);
+        let (places, order) = order::find(&files, &frames);
+        let files: Vec<_> = places.iter().map(|&place| files[place].clone()).collect();
+        let names: Vec<_> = files.iter().map(|file| file_name(file)).collect();
+        let frames: Vec<_> = places.iter().map(|&place| &frames[place]).collect();
+        let (breaks, clock_changes) = steps::find(&names, &frames);
+        Self {
+            order,
+            breaks,
+            clock_changes,
+            left_out,
+            frames: files,
+        }
+    }
+}
+
+/// Turns all times into UTC if every photo says how. Then summer time can end during the night.
+fn use_utc(details: &mut [Details]) {
+    if details.iter().all(|photo| photo.ahead_of_utc.is_some()) {
+        for photo in details {
+            if let (Some(time), Some(ahead)) = (&mut photo.time, photo.ahead_of_utc) {
+                time.seconds -= ahead;
+            }
+        }
+    }
+}
+
+/// Chooses the camera that took the most of these photos, and returns its photos. Of two that took as many, it
+/// is the one with the first photo by name.
+///
+/// A photo that lost what it said about its camera belongs to the only one it can be from. If it can be from
+/// several, it counts as one from yet another camera, because two cameras must never be mixed.
+fn from_one_camera(details: &[Details], places: impl Iterator<Item = usize> + Clone) -> Vec<usize> {
+    let said: HashSet<_> = places.clone().map(|place| &details[place].camera).collect();
+    let is_vague = |one: &CameraBody| {
+        let mut others = said.iter().filter(|&&other| other != one);
+        others.any(|other| one.could_be(other))
+    };
+    let cameras: Vec<_> = said.iter().filter(|camera| !is_vague(camera)).collect();
+
+    let mut photos = HashMap::<_, Vec<_>>::new();
+    for place in places {
+        let camera = &details[place].camera;
+        let mut possible = cameras.iter().filter(|other| camera.could_be(other));
+        let camera = match (possible.next(), possible.next()) {
+            (Some(only), None) => only,
+            _ => camera,
+        };
+        photos.entry(camera).or_default().push(place);
+    }
+    let most = photos
+        .into_values()
+        .max_by_key(|photos| (photos.len(), Reverse(photos[0])));
+    most.unwrap_or_default()
+}

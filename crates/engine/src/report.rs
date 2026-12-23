@@ -3,15 +3,23 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use crate::{Error, results};
+use crate::{Break, ClockChange, Error, Order, results};
 
 /// What the engine found and did, for people and for the app to read.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Report {
     /// The version of this document's layout.
     pub version: u32,
-    /// The file names of the frames in the stack, in the order they were used.
+    /// The file names of the frames in the stack, in the order they were taken.
     pub frames_used: Vec<String>,
+    /// How that order was found.
+    pub order: Order,
+    /// Where the camera paused or frames are missing.
+    pub breaks: Vec<Break>,
+    /// Where the camera's clock was changed.
+    pub clock_changes: Vec<ClockChange>,
+    /// The photos that aren't in the stack, each with the reason.
+    pub frames_left_out: Vec<LeftOutFrame>,
     /// The other files in the photo folder. If it has RAW files, that is everything else, and
     /// otherwise anything that isn't a TIFF or a JPEG. Hidden files aren't listed.
     pub files_ignored: Vec<String>,
@@ -48,6 +56,28 @@ pub struct StepSeconds {
     pub keeping_the_brightest: f64,
     /// Fetching the stack from the graphics card and turning it upright.
     pub finishing: f64,
+}
+
+/// A photo that isn't used.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LeftOutFrame {
+    pub file: String,
+    #[serde(flatten)]
+    pub reason: Reason,
+}
+
+/// Why a photo isn't used.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub enum Reason {
+    /// It is a copy of another photo, or another version of it.
+    SameFrame {
+        /// The one that is used.
+        #[serde(rename = "as")]
+        used: String,
+    },
+    /// Another camera took it than the one that took the most photos.
+    OtherCamera,
 }
 
 /// A camera model.
