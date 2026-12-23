@@ -27,6 +27,10 @@ skip() { # its name, then the reason
   skipped="$skipped Skipped: $1."
 }
 
+in_page() { # an npm command
+  (cd crates/app/page && npm "$@")
+}
+
 real_sequences() {
   cargo test --locked -p star-line-cli --test real_sequences -- --nocapture || return 1
   grep -q '^tested ' "$output" || {
@@ -36,10 +40,17 @@ real_sequences() {
 }
 
 check "formatting" cargo fmt --check
+# The window can't be compiled without its page.
+check "page packages" in_page ci --no-audit --no-fund
+check "page types" in_page run types
+check "page in browsers" in_page test
 check "code warnings" cargo clippy --workspace --all-targets --locked -- -D warnings
 check "tests" env -u STAR_LINE_TEST_DATA cargo test --workspace --locked -- --show-output
 if grep -q '^skipped: .*graphics card' "$output"; then
   skip "graphics card" "there is none that can be used"
+fi
+if grep -q '^skipped: the window' "$output"; then
+  skip "window" "there is no screen to open it on"
 fi
 if [[ -n ${STAR_LINE_TEST_DATA:-} ]]; then
   check "real sequences" real_sequences

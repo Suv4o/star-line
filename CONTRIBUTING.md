@@ -46,6 +46,13 @@ Outside the loop, `/research` writes a note that cites a primary source for ever
 
 3. Install Rust with [rustup](https://rustup.rs). It reads `rust-toolchain.toml` and fetches what the project needs the first time you build.
 4. LibRaw, which reads RAW files, is C++ and is compiled along with the rest, so you need a C++ compiler too: Xcode's command-line tools on macOS (`xcode-select --install`), the C++ build tools for Visual Studio on Windows, or `g++` on Linux.
+5. For the window, install [Node](https://nodejs.org) 24 or newer. On Linux it also needs WebKitGTK (`libwebkit2gtk-4.1-dev` on Debian and Ubuntu). Then get the page's packages and the browsers it is tested in:
+
+   ```bash
+   cd crates/app/page && npm ci && npx playwright install chromium webkit
+   ```
+
+   Without this you can still work on the engine and the command: plain `cargo` commands leave the window out.
 
 ## Build and test
 
@@ -53,13 +60,21 @@ Outside the loop, `/research` writes a note that cites a primary source for ever
 cargo test
 ```
 
-The tests run the real `star-line` command on made-up sequences: known stars turning around a known pole. They need no photos, and CI runs them on macOS, Windows and Linux. Before you push, run everything CI checks except the licences, and your [real sequences](#test-images) if you have any:
+The tests run the real `star-line` command on made-up sequences: known stars turning around a known pole. They need no photos, and CI runs them on macOS, Windows and Linux, together with those of the window. Before you push, run everything CI checks except the licences, and your [real sequences](#test-images) if you have any:
 
 ```bash
 scripts/check.sh
 ```
 
 Its last line says whether everything passed, and what was skipped. On Windows, run it in Git Bash.
+
+To open the window, run this in `crates/app/page`. It builds the page first:
+
+```bash
+npm start
+```
+
+After changing only the page, `npm test` there checks it in the browser engines that the window has on each system. A stand-in answers in place of the real engine. `cargo test -p star-line-app` starts the real app for a few seconds, drops made-up nights on it and compares what the window shows with what the engine writes. It uses the page as it was built last (`npm run build`). On Linux it is skipped without a screen, unless `STAR_LINE_NEEDS_WINDOW` is set, as it is in CI.
 
 To try the command, stack a folder of RAW, TIFF or JPEG photos:
 
