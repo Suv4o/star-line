@@ -21,19 +21,57 @@ jobs:
     env:
       # Fail rather than skip the comparison of the graphics card with the processor.
       STAR_LINE_NEEDS_GRAPHICS_CARD: 1
+      # Fail rather than skip starting the app.
+      STAR_LINE_NEEDS_WINDOW: 1
     steps:
       - uses: actions/checkout@v7
       # Only the ones with macOS have a graphics card. Windows brings a stand-in made of software, and so does
-      # Mesa.
+      # Mesa. The window needs WebKitGTK on Linux, and Xvfb is a screen made of software.
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install --yes mesa-vulkan-drivers
+        run: >
+          sudo apt-get update && sudo apt-get install --yes
+          mesa-vulkan-drivers libwebkit2gtk-4.1-dev xvfb
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: crates/app/page/package-lock.json
+      - run: npm ci && npm run build
+        working-directory: crates/app/page
       - run: rustup toolchain install
-      - run: cargo test --workspace --locked
+      - if: runner.os == 'Linux'
+        run: xvfb-run --auto-servernum cargo test --workspace --locked
+      - if: runner.os != 'Linux'
+        run: cargo test --workspace --locked
+
+  # The page in the window, with a stand-in engine
+  page:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: crates/app/page
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: crates/app/page/package-lock.json
+      - run: npm ci
+      - run: npm run types
+      - run: npx playwright install --with-deps chromium webkit
+      - run: npm test
 
   lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install --yes libwebkit2gtk-4.1-dev
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm ci && npm run build
+        working-directory: crates/app/page
       - run: rustup toolchain install
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
