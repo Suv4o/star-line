@@ -9,7 +9,7 @@ use exif::{Context, Field, Rational, SRational, Tag, Value};
 
 use crate::photo::{Photo, field, text, tiff};
 
-/// The camera that takes the RAW files. Other kinds of file don't use it.
+/// The camera that takes the photos. Only RAW files show more of it than its maker and model.
 #[derive(Clone, Debug)]
 pub struct Camera {
     pub maker: &'static str,
@@ -119,8 +119,6 @@ impl Camera {
             field(Tag::ImageLength, Value::Long(vec![height])),
             field(Tag::BitsPerSample, Value::Short(vec![16; samples])),
             field(Tag::Compression, Value::Short(vec![1])),
-            field(Tag::Make, text(self.maker.to_owned())),
-            field(Tag::Model, text(self.model.to_owned())),
             field(Tag::Orientation, Value::Short(vec![turn])),
             field(Tag::SamplesPerPixel, Value::Short(vec![samples as u16])),
             field(Tag::RowsPerStrip, Value::Long(vec![height])),
@@ -136,7 +134,7 @@ impl Camera {
             tag(50_778, Value::Short(vec![21])),        // CalibrationIlluminant1: daylight, D65
         ];
         fields.extend(self.mosaic.fields());
-        fields.extend(photo.details());
+        fields.extend(photo.details.fields());
         fs::write(file, tiff(&fields, Some(&values))?)
     }
 }

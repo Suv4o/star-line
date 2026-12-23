@@ -6,11 +6,13 @@
 //! 1. [`MadeUpSequence::capture_time`]: when the frame was taken.
 //! 2. [`MadeUpSequence::star_position`]: where a star is at that moment.
 //! 3. `light`: the light that reaches the camera while the shutter is open.
-//! 4. `Photo::write`: the file the camera saves.
+//! 4. `Photo::write`: the file the camera saves, with its [`Details`].
 //!
 //! To add an effect (dusk, a pause, clouds, hot pixels...), add a field to [`MadeUpSequence`] that is
 //! off by default, and read it in the one stage it belongs to. Sequences without it stay the same.
+//! What only changes the details, such as a wrong clock, needs no field: use [`MadeUpSequence::write_with`].
 
+mod details;
 mod photo;
 mod raw;
 
@@ -18,6 +20,7 @@ use std::f64::consts::TAU;
 use std::io;
 use std::path::{Path, PathBuf};
 
+pub use details::Details;
 pub use photo::FileType;
 use photo::Photo;
 pub use raw::{Camera, Mosaic};
@@ -65,7 +68,9 @@ pub struct MadeUpSequence {
     pub exposure_seconds: f64,
     /// The time between the end of one exposure and the start of the next.
     pub dead_seconds: f64,
-    /// What takes the photos, if they are RAW files.
+    /// Where the camera paused: the frame after each pause, and how many seconds it adds.
+    pub pauses: Vec<(u32, f64)>,
+    /// What takes the photos.
     pub camera: Camera,
 }
 
@@ -91,6 +96,7 @@ impl Default for MadeUpSequence {
             frames: 24,
             exposure_seconds: 298.0,
             dead_seconds: 2.0,
+            pauses: Vec::new(),
             camera: Camera::default(),
         }
     }
@@ -99,9 +105,21 @@ impl Default for MadeUpSequence {
 impl MadeUpSequence {
     /// Draws every frame and writes it to `folder`. Returns the files in capture order.
     pub fn write(&self, folder: &Path, file_type: FileType) -> io::Result<Vec<PathBuf>> {
+        self.write_with(folder, file_type, |_, _| {})
+    }
+
+    /// The same, but `change` can change what the camera writes about each frame. Frames count from 0.
+    pub fn write_with(
+        &self,
+        folder: &Path,
+        file_type: FileType,
+        change: impl Fn(u32, &mut Details),
+    ) -> io::Result<Vec<PathBuf>> {
         (0..self.frames)
             .map(|frame| {
-                let name = format!("frame-{:04}.{}", frame + 1, file_type.extension());
+                let mut details = self.details(frame);
+                change(frame, &mut details);
+                let name = format!("{}.{}", details.name, file_type.extension());
                 let file = folder.join(name);
                 let photo = Photo {
                     number: frame,
@@ -109,7 +127,7 @@ impl MadeUpSequence {
                     width: self.width,
                     height: self.height,
                     light: self.light(frame),
-                    capture_time: self.capture_time(frame),
+                    details: &details,
                 };
                 photo.write(&file, file_type)?;
                 Ok(file)
@@ -117,9 +135,28 @@ impl MadeUpSequence {
             .collect()
     }
 
+    /// What a camera without any counters writes about a frame.
+    fn details(&self, frame: u32) -> Details {
+        Details {
+            name: format!("frame-{:04}", frame + 1),
+            maker: Some(self.camera.maker),
+            model: Some(self.camera.model),
+            clock: Some(self.capture_time(frame)),
+            sub_seconds: true,
+            time_zone: None,
+            exposure_seconds: Some(self.exposure_seconds),
+            shutter_count: None,
+            file_number: None,
+            serial_number: None,
+            converted: false,
+        }
+    }
+
     /// When a frame's exposure starts, in seconds after the first frame's. Frames count from 0.
     pub fn capture_time(&self, frame: u32) -> f64 {
-        f64::from(frame) * (self.exposure_seconds + self.dead_seconds)
+        let before = self.pauses.iter().filter(|(after, _)| *after <= frame);
+        let paused: f64 = before.map(|(_, seconds)| seconds).sum();
+        f64::from(frame) * (self.exposure_seconds + self.dead_seconds) + paused
     }
 
     /// Where a star is, a number of seconds after the first frame starts.
