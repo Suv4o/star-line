@@ -2,7 +2,7 @@ import "@fontsource-variable/ubuntu-sans/wght.css";
 import "../../../../design-system/tokens.css";
 import "./style.css";
 
-import { chooseFolder, onDrop, openFolder, type Opened, type Progress, type Report } from "./engine.ts";
+import { chooseFolder, onDrop, openFolder, type LeftOutFrame, type Opened, type Progress, type Report } from "./engine.ts";
 import { text } from "./text.ts";
 import { element, folderIcon, starTrails } from "./elements.ts";
 import { Viewer } from "./viewer.ts";
@@ -128,8 +128,8 @@ function notesOn(report: Report): HTMLElement[] {
   const notes = [element("span", {}, text.frames(frames_used.length))];
   if (!order.sure) notes.push(element("span", {}, text.orderNotCertain));
   if (frames_left_out.length > 0) {
-    const files = frames_left_out.map(({ file }) => file).join("\n");
-    notes.push(element("span", { title: files }, text.framesLeftOut(frames_left_out.length)));
+    const reasons = frames_left_out.map(reasonFor).join("\n");
+    notes.push(element("span", { title: reasons }, text.framesLeftOut(frames_left_out.length)));
   }
   if (files_ignored.length > 0) {
     notes.push(element("span", { title: files_ignored.join("\n") }, text.filesNotUsed(files_ignored.length)));
@@ -141,6 +141,17 @@ function notesOn(report: Report): HTMLElement[] {
     notes.push(element("span", { title: graphics_card_trouble }, text.withoutGraphicsCard));
   }
   return notes;
+}
+
+function reasonFor(frame: LeftOutFrame): string {
+  switch (frame.reason) {
+    case "same_frame":
+      return text.sameFrame(frame.file, frame.as);
+    case "other_camera":
+      return text.otherCamera(frame.file);
+    case "maybe_other_camera":
+      return text.maybeOtherCamera(frame.file);
+  }
 }
 
 /** Shows what went wrong. The engine's messages start in lower case. */

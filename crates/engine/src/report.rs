@@ -70,7 +70,7 @@ pub struct LeftOutFrame {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "reason", rename_all = "snake_case")]
 pub enum Reason {
-    /// It is a copy of another photo, or another version of it.
+    /// It is a duplicate of another photo.
     SameFrame {
         /// The one that is used.
         #[serde(rename = "as")]
@@ -78,6 +78,8 @@ pub enum Reason {
     },
     /// Another camera took it than the one that took the most photos.
     OtherCamera,
+    /// It may be from another camera than the others, because they don't all say enough about theirs.
+    MaybeOtherCamera,
 }
 
 /// A camera model.

@@ -103,21 +103,9 @@ fn main() -> anyhow::Result<()> {
     if let Some(breaks) = breaks(&report) {
         println!("Breaks in the sequence: {breaks}. The report lists them");
     }
-    let left_out = |is_reason: fn(&Reason) -> bool| {
-        let photos = report.frames_left_out.iter();
-        photos.filter(|photo| is_reason(&photo.reason)).count()
-    };
-    let copies = left_out(|reason| matches!(reason, Reason::SameFrame { .. }));
-    if copies > 0 {
-        println!(
-            "Not used, because they show the same as another: {copies} photos. The report lists them"
-        );
-    }
-    let from_others = left_out(|reason| matches!(reason, Reason::OtherCamera));
-    if from_others > 0 {
-        println!(
-            "Not used, because another camera took them: {from_others} photos. The report lists them"
-        );
+    for (reason, photos) in left_out(&report) {
+        let photos = count(photos, "photo", "photos");
+        println!("Not used, because {reason}: {photos}. The report lists them");
     }
     if !report.files_ignored.is_empty() {
         let wanted = if report.cameras.is_empty() {
@@ -134,21 +122,13 @@ fn main() -> anyhow::Result<()> {
 }
 
 fn order(order: &Order) -> String {
-    let from = match order.from {
-        Source::CaptureTime => "by capture time",
-        Source::ShutterCount => "by shutter count",
-        Source::FileNumbers => "by file number",
-        Source::FileNames => "by file name",
-    };
-    let others: Vec<_> = order
-        .confirmed_by
-        .iter()
-        .map(|&source| name(source))
-        .collect();
+    let others = order.confirmed_by.iter().map(|&source| name(source));
+    let others: Vec<_> = others.collect();
+    let from = name(order.from);
     if others.is_empty() {
-        from.to_owned()
+        format!("from {from}")
     } else {
-        format!("{from}, confirmed by {}", others.join(" and "))
+        format!("from {from}, confirmed by {}", others.join(" and "))
     }
 }
 
@@ -182,9 +162,26 @@ fn reason_for(doubt: Doubt, order: &Order) -> String {
     }
 }
 
+/// Why photos aren't used, and how many for each reason.
+fn left_out(report: &Report) -> Vec<(&'static str, u64)> {
+    let mut reasons = Vec::<(_, u64)>::new();
+    for photo in &report.frames_left_out {
+        let reason = match photo.reason {
+            Reason::SameFrame { .. } => "they show the same as another",
+            Reason::OtherCamera => "another camera took them",
+            Reason::MaybeOtherCamera => "another camera may have taken them",
+        };
+        match reasons.iter_mut().find(|(other, _)| *other == reason) {
+            Some((_, photos)) => *photos += 1,
+            None => reasons.push((reason, 1)),
+        }
+    }
+    reasons
+}
+
 /// Counts the pauses and the missing frames. `None` if there are none.
 fn breaks(report: &Report) -> Option<String> {
-    let (mut pauses, mut missing, mut unknown) = (0_u64, 0_u64, 0_u64);
+    let (mut pauses, mut missing, mut unknown) = (0, 0, 0);
     for one in &report.breaks {
         if one.pause_seconds > Some(0.0) {
             pauses += 1;
@@ -194,20 +191,22 @@ fn breaks(report: &Report) -> Option<String> {
             None => unknown += 1,
         }
     }
-    let count = |number, one: &str, more: &str| match number {
-        0 => None,
-        1 => Some(format!("1 {one}")),
-        _ => Some(format!("{number} {more}")),
-    };
     let counts = [
-        count(pauses, "pause", "pauses"),
-        count(missing, "missing frame", "missing frames"),
-        count(
+        (pauses, "pause", "pauses"),
+        (missing, "missing frame", "missing frames"),
+        (
             unknown,
             "pause or missing frame",
             "pauses or missing frames",
         ),
     ];
-    let counts: Vec<_> = counts.into_iter().flatten().collect();
+    let counts = counts.into_iter().filter(|(number, ..)| *number > 0);
+    let counts: Vec<_> = counts
+        .map(|(number, one, more)| count(number, one, more))
+        .collect();
     (!counts.is_empty()).then(|| counts.join(", "))
+}
+
+fn count(number: u64, one: &str, more: &str) -> String {
+    format!("{number} {}", if number == 1 { one } else { more })
 }

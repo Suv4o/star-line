@@ -55,6 +55,13 @@ A time between two frames in which the camera took no photos, beyond the usual d
 A photo that the camera took and numbered between two frames, but that isn't in the folder.
 _Avoid_: Left-out frame (that one is there, but not used), lost, dropped
 
+**Clock change**:
+A place in a sequence where the camera's clock was set, or lost its time, so the capture times before and after it don't go together.
+
+**Duplicate**:
+A photo that shows the same frame as another one in the folder: the same file again, or a DNG made from the RAW file. Only one of them is used.
+_Avoid_: Copy (that's a smaller size of the finished picture)
+
 **Project**:
 The saved settings for one sequence, kept in its own file. It points to the photos and never contains or changes them.
 _Avoid_: Session, catalogue
@@ -64,7 +71,7 @@ What the photographer sees of the app. It shows the picture and what the engine 
 _Avoid_: GUI, frontend
 
 **Report**:
-What the engine found and did for one stack: the frames used, how their order was found and how sure it is, the breaks between them, the frames it left out, the cameras, the white balance, the files it ignored, what did the work and the time each step took. It is written next to the picture.
+What the engine found and did for one stack: the frames used, how their order was found and how sure it is, the breaks and clock changes between them, the frames it left out, the cameras, the white balance, the files it ignored, what did the work and the time each step took. It is written next to the picture.
 _Avoid_: Log, summary
 
 ### Trails
