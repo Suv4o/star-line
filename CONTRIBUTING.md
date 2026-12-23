@@ -102,7 +102,7 @@ Star Line is developed against real star-trail sequences: hundreds of RAW frames
 
 ## LibRaw
 
-`crates/libraw/LibRaw` holds the source of [LibRaw](https://www.libraw.org) 0.22.3, exactly as published, without the parts we don't build. We use it only to unpack RAW files: black level, white balance, colour and demosaicing are in `crates/engine`. To move to a newer release, replace the files and folders that are there with the ones of the same name from the release, and change the number above.
+`crates/libraw/LibRaw` holds the source of [LibRaw](https://www.libraw.org) 0.22.3, exactly as published, without the parts we don't build. We use it only to unpack RAW files: black level, white balance, colour and demosaicing are in `crates/engine`. To move to a newer release, replace the files and folders that are there with the ones of the same name from the release, and change the number above. `build.rs` corrects one line of LibRaw in a copy, and the build stops if that line has changed: check whether the new release still needs it.
 
 ## Branches, commits and pull requests
 
