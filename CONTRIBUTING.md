@@ -60,7 +60,7 @@ Outside the loop, `/research` writes a note that cites a primary source for ever
 cargo test
 ```
 
-The tests run the real `star-line` command on made-up sequences: known stars turning around a known pole. They need no photos, and CI runs them on macOS, Windows and Linux, together with those of the window. Before you push, run everything CI checks except the licences, and your [real sequences](#test-images) if you have any:
+The tests run the real `star-line` command on made-up sequences: known stars turning around a known pole. They need no photos, and CI runs them on macOS, Windows and Linux, and starts the window there too. Before you push, run everything CI checks except the licences, and your [real sequences](#test-images) if you have any:
 
 ```bash
 scripts/check.sh
@@ -74,7 +74,7 @@ To open the window, run this in `crates/app/page`. It builds the page first:
 npm start
 ```
 
-After changing only the page, `npm test` there checks it in the browser engines that the window has on each system. A stand-in answers in place of the real engine. `cargo test -p star-line-app` starts the real app for a few seconds, drops made-up nights on it and compares what the window shows with what the engine writes. It uses the page as it was built last (`npm run build`). On Linux it is skipped without a screen, unless `STAR_LINE_NEEDS_WINDOW` is set, as it is in CI.
+After changing only the page, `npm test` there checks it in the browser engines that the window has on each system. A stand-in answers in place of the real engine. `cargo test -p star-line-app` starts the real app for a few seconds, drops made-up nights on it and compares what the window shows with what the engine writes. It uses the page as it was built last (`npm run build`), and it needs an unlocked screen, because systems don't draw a window that nobody can see. On Linux it is skipped without a screen, unless `STAR_LINE_NEEDS_WINDOW` is set, as it is in CI.
 
 To try the command, stack a folder of RAW, TIFF or JPEG photos:
 
