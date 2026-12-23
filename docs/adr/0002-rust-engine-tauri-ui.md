@@ -12,6 +12,8 @@ We develop on a Mac. On Windows and Linux the viewer first runs in virtual machi
 
 **macOS result, 2026-12-22: pass.** On an M1 Max, a throwaway viewer panned a 36-megapixel image at 100% in a 3456 × 2104 pixel window at 59 to 60 frames per second, and at 55 to 57 with 8 of the 10 CPU cores busy. We counted frames in a recording of the window, because the page's own clock reported a perfect 60 even for versions that stuttered. What worked: the engine serves 512-pixel tiles, the page draws them with WebGL, and tile edges snap to whole screen pixels. A plain 2D canvas also reached 60 on an idle machine and is the fallback where WebGL has no GPU.
 
+**Windows and Linux:** they are tested with the app's first window instead of the throwaway viewer ([#4](https://github.com/Suv4o/star-line/issues/4)), so a little app code depends on Tauri before the test. The window doesn't grow until they have passed.
+
 ## Considered options
 
 - **Rust engine with Qt/QML:** the fallback. [Gyroflow](https://github.com/gyroflow/gyroflow) ships this shape on all three systems.

@@ -40,7 +40,7 @@ real_sequences() {
 }
 
 check "formatting" cargo fmt --check
-# The window can't be compiled without its page.
+# The browser tests also build the page, and the window can't be compiled without it.
 check "page packages" in_page ci --no-audit --no-fund
 check "page types" in_page run types
 check "page in browsers" in_page test

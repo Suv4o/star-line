@@ -43,15 +43,15 @@ impl Tiles {
     /// The points of one tile, row by row: red, green, blue and opacity, a byte each. `None` if there is
     /// no such tile. Columns and rows count from 0 at the top left.
     pub fn tile(&self, copy: usize, column: usize, row: usize) -> Option<Vec<u8>> {
-        let copy = self.copies.get(copy)?;
+        let picture = self.copies.get(copy)?;
         let left = column.checked_mul(Self::SIZE)?;
         let top = row.checked_mul(Self::SIZE)?;
-        if left >= copy.width || top >= copy.height {
+        if left >= picture.width || top >= picture.height {
             return None;
         }
-        let right = copy.width.min(left + Self::SIZE);
-        let bottom = copy.height.min(top + Self::SIZE);
-        let rows = (top..bottom).map(|y| &copy.points[y * copy.width..][left..right]);
+        let right = picture.width.min(left + Self::SIZE);
+        let bottom = picture.height.min(top + Self::SIZE);
+        let rows = (top..bottom).map(|y| &picture.points[y * picture.width..][left..right]);
         Some(rows.flat_map(|row| row.as_flattened()).copied().collect())
     }
 }

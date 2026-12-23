@@ -95,6 +95,10 @@ _Avoid_: Composite, merge
 A square piece of the finished picture, 512 points wide. The window fetches and draws only the ones it needs.
 _Avoid_: Strip (that's for working on a picture, not for showing it), chunk
 
+**Copy**:
+The finished picture at a smaller size, for showing it from further away. Each copy is half as wide and half as high as the one before.
+_Avoid_: Level, thumbnail, preview
+
 **100%**:
 The zoom at which each point of the picture fills one point of the screen.
 _Avoid_: Actual size, 1:1
