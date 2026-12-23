@@ -5,7 +5,7 @@ use std::env;
 use std::fs;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -28,6 +28,7 @@ fn main() -> ExitCode {
         println!("skipped: the window, because there is no screen to open it on");
         return ExitCode::SUCCESS;
     }
+    the_app_opens_and_stays_open();
     let app = star_line_app::builder()
         .setup(|app| {
             let window = app
@@ -55,7 +56,31 @@ fn has_screen() -> bool {
             .any(|screen| env::var_os(screen).is_some_and(|name| !name.is_empty()))
 }
 
+/// The checks below start the app's parts themselves. This one starts what a user starts.
+fn the_app_opens_and_stays_open() {
+    let mut app = Command::new(env!("CARGO_BIN_EXE_star-line-app"))
+        .spawn()
+        .unwrap();
+    thread::sleep(Duration::from_secs(2));
+    let ended = app.try_wait().unwrap();
+    app.kill().ok();
+    app.wait().unwrap();
+    assert!(
+        ended.is_none(),
+        "the app closed by itself: {}",
+        ended.unwrap()
+    );
+}
+
 fn check(window: &WebviewWindow) {
+    // The drops below only pretend, so this makes sure that real ones get to the page too.
+    assert!(window.config().app.windows[0].drag_drop_enabled);
+    let threads = thread::available_parallelism().unwrap().get();
+    assert!(
+        threads <= 2 || rayon::current_num_threads() <= threads - 2,
+        "the engine leaves no threads free for the window"
+    );
+
     let home = tempfile::tempdir().unwrap();
     // Small enough for the pictures below to be larger than it, also on screens with fine pixels.
     window.set_size(LogicalSize::new(900, 700)).unwrap();
@@ -104,12 +129,29 @@ fn a_night_is_shown_exactly_as_the_engine_stacks_it(window: &WebviewWindow, fold
         steps.map(|value| (f64::from(value) / 65_535.0 * 255.0).round() as u8)
     };
 
+    // Everything that the page says while it waits, also what is gone again after a moment.
+    let note_steps = "window.steps = [];
+        const note = change => window.steps.push(...[...change.addedNodes].map(text => text.data));
+        const observer = new MutationObserver(changes => changes.forEach(note));
+        observer.observe(document.querySelector('#work p'), { childList: true });";
+    run(window, note_steps);
     drop_on(window, folder);
     wait_for(window, "button('100%') && text().includes('3 frames')");
-    println!(
-        "the window draws with: {}",
-        ask(window, "document.querySelector('canvas').dataset.drawnWith")
-    );
+    wait_for(window, "window.steps.at(-1) === 'Finishing the picture'");
+    let mut steps: Vec<String> = serde_json::from_value(ask(window, "window.steps")).unwrap();
+    steps.dedup();
+    let expected = [
+        "Getting ready",
+        "1 of 3 frames",
+        "2 of 3 frames",
+        "Finishing the picture",
+    ];
+    assert_eq!(steps, expected);
+
+    let drawn_with = ask(window, "canvas().dataset.drawnWith");
+    println!("the window draws with: {drawn_with}");
+    // Every Mac that the app runs on has a graphics card.
+    assert!(!cfg!(target_os = "macos") || drawn_with == "webgl");
 
     click(window, "100%");
     let corner = look(window, (-1e6, -1e6));
@@ -128,12 +170,20 @@ fn a_night_is_shown_exactly_as_the_engine_stacks_it(window: &WebviewWindow, fold
         let y = (height - 2700.0 * zoom) / 2.0 + y * zoom;
         whole.get_pixel(x as u32, y as u32).0
     };
-    // Worked out by hand from the light of the sky and of the land, with the sRGB curve.
-    let (sky, land) = ([25, 29, 39], [63, 48, 39]);
+    // Worked out by hand from the light of the sky and of the foreground, with the sRGB curve.
+    let (sky, foreground) = ([25, 29, 39], [63, 48, 39]);
     assert_alike(at(3000.0, 60.0), sky, "the sky at the top");
     assert_alike(at(3960.0, 2200.0), sky, "the sky at the right edge");
-    assert_alike(at(40.0, 2400.0), land, "the land at the left edge");
-    assert_alike(at(3960.0, 2660.0), land, "the land in the corner");
+    assert_alike(
+        at(40.0, 2400.0),
+        foreground,
+        "the foreground at the left edge",
+    );
+    assert_alike(
+        at(3960.0, 2660.0),
+        foreground,
+        "the foreground in the corner",
+    );
     let around = whole.get_pixel(whole.width() / 2, 1).0;
     let beside = whole.get_pixel(1, whole.height() / 2).0;
     assert!(
@@ -152,9 +202,25 @@ fn fine_details_keep_their_brightness_from_further_away(window: &WebviewWindow, 
 
     drop_on(window, folder);
     wait_for(window, "button('100%') && text().includes('1 frame')");
+    let [first, second] = [1, 2].map(|picture| length_of_first_tile(window, picture));
+    assert_eq!(first, Value::Null, "the picture before is still handed out");
+    assert_eq!(second, 512 * 512 * 4);
+
     let whole = look(window, (0.0, 0.0));
     let middle = whole.get_pixel(whole.width() / 2, whole.height() / 2).0;
     assert_alike(middle, [188; 3], "rows of black and white");
+}
+
+/// How many bytes the tile at the top left has. Null if the engine doesn't hand it out.
+fn length_of_first_tile(window: &WebviewWindow, picture: u32) -> Value {
+    let fetch = format!(
+        "window.fetched = undefined;
+        const tiles = window.__TAURI_INTERNALS__.convertFileSrc('', 'tile');
+        fetch(tiles + '{picture}/0/0/0')
+            .then(async answer => {{ window.fetched = {{ length: answer.ok ? (await answer.arrayBuffer()).byteLength : null }}; }});"
+    );
+    run(window, &fetch);
+    wait_for(window, "window.fetched")["length"].clone()
 }
 
 /// Checks every point of what the window shows. One step of 255 may be lost on the way to the screen.
@@ -201,7 +267,8 @@ fn look(window: &WebviewWindow, (right, down): (f64, f64)) -> RgbImage {
         }});"
     );
     run(window, &scroll_and_read);
-    wait_for(window, "canvas().dataset.sharp === 'true'");
+    // The first drawing asks for the tiles. Before it, the page still says what was true for the last one.
+    wait_for(window, "window.looked && canvas().dataset.sharp === 'true'");
     run(window, &scroll_and_read);
     let looked = wait_for(window, "window.looked");
     let size = |name: &str| looked[name].as_u64().unwrap() as u32;
@@ -246,11 +313,17 @@ fn wait_for(window: &WebviewWindow, wanted: &str) -> Value {
         if !matches!(found, Value::Null | Value::Bool(false)) {
             return found;
         }
-        assert!(
-            started.elapsed() < PATIENCE,
-            "the window never got to: {wanted}\nIt says: {}",
-            ask(window, "text()")
-        );
+        if started.elapsed() > PATIENCE {
+            // The system doesn't draw a window that can't be seen.
+            let hidden = ask(window, "document.visibilityState === 'hidden'") == true;
+            let hint = if hidden {
+                "\nIt can't be seen. Is the screen locked, or is another window in front?"
+            } else {
+                ""
+            };
+            let says = ask(window, "text()");
+            panic!("the window never got to: {wanted}\nIt says: {says}{hint}");
+        }
         thread::sleep(Duration::from_millis(50));
     }
 }
