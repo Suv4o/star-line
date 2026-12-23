@@ -488,7 +488,9 @@ fn only_the_raw_files_are_used_when_there_are_other_photos_too() {
         ..Default::default()
     };
     night.write(photos.path(), FileType::Raw).unwrap();
-    night.write(photos.path(), FileType::Jpeg).unwrap();
+    // Even if there are more of the others.
+    let longer = MadeUpSequence { frames: 5, ..night };
+    let others = longer.write(photos.path(), FileType::Jpeg).unwrap();
 
     let output = stack(photos.path(), out.path());
 
@@ -498,12 +500,11 @@ fn only_the_raw_files_are_used_when_there_are_other_photos_too() {
         report["frames_used"],
         json!(["frame-0001.dng", "frame-0002.dng"])
     );
-    assert_eq!(
-        report["files_ignored"],
-        json!(["frame-0001.jpg", "frame-0002.jpg"])
-    );
+    let name = |file: &PathBuf| file.file_name().unwrap().to_str().unwrap().to_owned();
+    let others: Vec<_> = others.iter().map(name).collect();
+    assert_eq!(report["files_ignored"], json!(others));
     let said = String::from_utf8(output.stdout).unwrap();
-    assert!(said.contains("aren't RAW files: 2"), "{said}");
+    assert!(said.contains("aren't RAW files: 5"), "{said}");
 }
 
 #[test]

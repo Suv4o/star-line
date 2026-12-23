@@ -248,6 +248,15 @@ fn real_sequences_are_put_in_order_whatever_the_files_are_called() {
                 .collect();
             println!("ordered {name}: {} frames, {}", used.len(), report["order"]);
             assert!(used == frames, "{name}: the order is wrong");
+            assert_eq!(report["order"]["sure"], true, "{name}");
+            if report["order"]["confirmed_by"][0] == "shutter_count" {
+                // Between the frames that are used here, the camera took three others.
+                let breaks = report["breaks"].as_array().unwrap().len();
+                assert!(
+                    breaks + 2 >= frames.len(),
+                    "{name}: missing frames weren't noticed"
+                );
+            }
         });
     }
 }

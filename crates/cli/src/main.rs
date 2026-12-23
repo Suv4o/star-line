@@ -148,11 +148,18 @@ fn reason_for(doubt: Doubt, order: &Order) -> String {
             name(order.from)
         ),
         Doubt::Contradiction => {
-            "the capture times contradict the camera's counters or the file names".to_owned()
+            "the capture times, the camera's counters and the file names contradict each other"
+                .to_owned()
         }
-        Doubt::TimeUnknown => "some photos don't say when they were taken".to_owned(),
+        Doubt::Incomplete => {
+            "some photos don't say enough about when they were taken".to_owned()
+        }
         Doubt::SameTime => {
             "some photos have the same capture time, and only their names tell them apart".to_owned()
+        }
+        Doubt::TooFarApart => {
+            "more than a day passes between two photos, as if the camera's clock had been changed"
+                .to_owned()
         }
         Doubt::Overlap => {
             "some photos start before the one before them ended, as if there were two cameras or the \

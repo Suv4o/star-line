@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use made_up_sequences::{Details, FileType, MadeUpSequence, Star};
+use made_up_sequences::{Camera, Details, FileType, MadeUpSequence, Star};
 use serde_json::{Value, json};
 
 /// Twelve small frames of 30 seconds, 2.2 seconds apart. A star moves about a point from each to the next, so
@@ -137,7 +137,18 @@ fn capture_times_are_checked_against_the_cameras_counters() {
         assert_eq!(order["sure"], true);
     }
 
+    let order = assert_in_order(&night(), FileType::Jpeg, |frame, details| {
+        counted(frame, details);
+        details.name = shuffled(frame);
+        details.big_end_first = true;
+    });
+    assert_eq!(order["confirmed_by"], counters);
+
     let order = assert_in_order(&night(), FileType::Jpeg, |_, _| {});
+    assert_eq!(order["confirmed_by"], json!(["file_names"]));
+    let order = assert_in_order(&night(), FileType::Jpeg, |frame, details| {
+        details.name = shuffled(frame);
+    });
     assert_eq!(order["confirmed_by"], json!([]));
 }
 
@@ -256,6 +267,102 @@ fn counters_and_times_that_contradict_each_other_leave_a_doubt() {
 }
 
 #[test]
+fn counters_that_contradict_each_other_leave_a_doubt() {
+    let photos = tempfile::tempdir().unwrap();
+    night()
+        .write_with(photos.path(), FileType::Raw, |frame, details| {
+            counted(frame, details);
+            details.shutter_count = Some(100 + frame * 7 % 12);
+            details.clock = None;
+        })
+        .unwrap();
+    let (report, _) = stack(photos.path());
+    assert_eq!(report["order"]["sure"], false);
+    assert_eq!(report["order"]["doubts"], json!(["contradiction"]));
+}
+
+/// A clock is set now and then, but not all the time.
+#[test]
+fn a_clock_that_keeps_going_back_leaves_a_doubt() {
+    let night = MadeUpSequence {
+        frames: 32,
+        ..night()
+    };
+    for (times, sure) in [(1, true), (3, true), (4, false)] {
+        let order = assert_in_order(&night, FileType::Raw, |frame, details| {
+            counted(frame, details);
+            details.file_number = None;
+            let set_back = f64::from((frame / 6).min(times)) * 3600.0;
+            details.clock = details.clock.map(|clock| clock - set_back);
+        });
+        assert_eq!(order["from"], "shutter_count");
+        assert_eq!(order["sure"], sure, "set back {times} times");
+    }
+}
+
+/// Two bodies of one model don't look like two if a program has removed their serial numbers.
+#[test]
+fn two_shutter_counts_side_by_side_leave_a_doubt() {
+    let photos = tempfile::tempdir().unwrap();
+    for (name, start) in [("left", 100), ("right", 9000)] {
+        night()
+            .write_with(photos.path(), FileType::Raw, |frame, details| {
+                details.shutter_count = Some(start + frame);
+                details.file_number = Some((101, (start + frame) as u16));
+                details.name = format!("{name} {frame}");
+                let later = f64::from(start) / 1000.0;
+                details.clock = details.clock.map(|clock| clock + later);
+            })
+            .unwrap();
+    }
+    let (report, _) = stack(photos.path());
+    assert_eq!(report["order"]["sure"], false);
+    assert_eq!(report["order"]["doubts"], json!(["contradiction"]));
+}
+
+/// Some programs lose the camera's note. One such photo must not switch off the check for all the others.
+#[test]
+fn a_photo_without_counters_does_not_hide_that_the_clock_was_set_back() {
+    let night = MadeUpSequence {
+        frames: 32,
+        ..night()
+    };
+    for back in [LONG_AGO, 3600.0] {
+        for without in [0, 4, 19, 20, 31] {
+            let order = assert_in_order(&night, FileType::Raw, |frame, details| {
+                counted(frame, details);
+                details.name = format!("photo {}", (frame * 7 + 5) % 32);
+                if frame >= 20 {
+                    details.clock = details.clock.map(|clock| clock - back);
+                }
+                if frame == without {
+                    details.shutter_count = None;
+                    details.file_number = None;
+                }
+            });
+            assert_eq!(order["from"], "shutter_count", "without {without}");
+            assert_eq!(order["doubts"], json!(["incomplete"]));
+        }
+    }
+
+    // If the clock was right, it is all that is needed.
+    let order = assert_in_order(&night, FileType::Raw, |frame, details| {
+        counted(frame, details);
+        details.name = format!("photo {}", (frame * 7 + 5) % 32);
+        if frame == 4 {
+            details.shutter_count = None;
+            details.file_number = None;
+        }
+    });
+    assert_eq!(order["from"], "capture_time");
+    assert_eq!(
+        order["confirmed_by"],
+        json!(["shutter_count", "file_numbers"])
+    );
+    assert_eq!(order["sure"], true);
+}
+
+#[test]
 fn frames_without_a_time_are_placed_by_the_shutter_count() {
     let some = assert_in_order(&night(), FileType::Raw, |frame, details| {
         counted(frame, details);
@@ -279,6 +386,20 @@ fn frames_without_a_time_are_placed_by_the_shutter_count() {
     assert_eq!(none["from"], "shutter_count");
     assert_eq!(none["confirmed_by"], json!(["file_numbers"]));
     assert_eq!(none["sure"], true);
+}
+
+#[test]
+fn a_few_times_that_contradict_the_shutter_count_leave_a_doubt() {
+    let order = assert_in_order(&night(), FileType::Raw, |frame, details| {
+        counted(frame, details);
+        details.file_number = None;
+        // No two of them are next to each other.
+        let time = f64::from(12 - frame) * 32.2;
+        details.clock = (frame % 2 == 0 || frame == 11).then_some(time);
+    });
+    assert_eq!(order["from"], "shutter_count");
+    assert_eq!(order["confirmed_by"], json!([]));
+    assert_eq!(order["doubts"], json!(["contradiction"]));
 }
 
 /// The numbers of files when the camera starts again after 9999.
@@ -348,7 +469,7 @@ fn a_few_frames_without_a_time_do_not_spoil_the_order() {
     });
     assert_eq!(order["from"], "capture_time");
     assert_eq!(order["sure"], false);
-    assert_eq!(order["doubts"], json!(["time_unknown"]));
+    assert_eq!(order["doubts"], json!(["incomplete"]));
 
     // Where they don't, the others go to the end.
     let photos = tempfile::tempdir().unwrap();
@@ -366,13 +487,84 @@ fn a_few_frames_without_a_time_do_not_spoil_the_order() {
     expected[10..].sort(); // "photo 2" and "photo 1"
     assert_eq!(report["frames_used"], names(&expected));
     assert_eq!(report["order"]["from"], "capture_time");
-    assert_eq!(report["order"]["doubts"], json!(["time_unknown"]));
+    assert_eq!(report["order"]["doubts"], json!(["incomplete"]));
+}
+
+#[test]
+fn names_do_not_decide_against_the_times_that_are_known() {
+    let with_time = |frame: u32| frame.is_multiple_of(2) || frame == 11;
+    let photos = tempfile::tempdir().unwrap();
+    let files = night()
+        .write_with(photos.path(), FileType::Jpeg, |frame, details| {
+            details.name = shuffled(frame);
+            details.clock = details.clock.filter(|_| with_time(frame));
+        })
+        .unwrap();
+    let (report, _) = stack(photos.path());
+    let places = [0, 2, 4, 6, 8, 10, 11];
+    let expected = places.map(|place: usize| files[place].clone());
+    let used = report["frames_used"].as_array().unwrap();
+    assert_eq!(json!(used[..7]), names(&expected));
+    assert_eq!(report["order"]["doubts"], json!(["incomplete"]));
+
+    // Fewer than half aren't enough to go by.
+    let order = assert_in_order(&night(), FileType::Jpeg, |frame, details| {
+        details.name = format!("night {}", frame + 1);
+        details.clock = (frame < 5).then_some(f64::from(12 - frame) * 32.2);
+    });
+    assert_eq!(order["from"], "file_names");
+    assert_eq!(order["doubts"], json!(["unconfirmed"]));
+}
+
+/// A camera whose clock was never set can write zeros.
+#[test]
+fn a_date_of_zeros_is_no_date() {
+    let photos = tempfile::tempdir().unwrap();
+    let files = night()
+        .write_with(photos.path(), FileType::Jpeg, |_, _| {})
+        .unwrap();
+    let mut photo = fs::read(&files[4]).unwrap();
+    let date = b"2024:01:10 20:";
+    let at = photo.windows(date.len()).position(|part| part == date);
+    photo[at.unwrap()..][..date.len()].copy_from_slice(b"0000:00:00 00:");
+    fs::write(&files[4], photo).unwrap();
+
+    let (report, _) = stack(photos.path());
+    assert_eq!(report["frames_used"], names(&files));
+    assert_eq!(report["order"]["doubts"], json!(["incomplete"]));
 }
 
 /// Photos that a program has exported keep their time, but not the camera's counters.
 #[test]
 fn names_only_overrule_capture_times_that_cannot_be_right() {
     let named = |frame| format!("_DSC{:04}", 2301 + frame);
+    // A camera's names are enough even for a few frames.
+    let few = MadeUpSequence {
+        frames: 7,
+        ..night()
+    };
+    let order = assert_in_order(&few, FileType::Jpeg, |frame, details| {
+        details.name = named(frame);
+        if frame >= 3 {
+            details.clock = details.clock.map(|clock| clock - LONG_AGO);
+        }
+    });
+    assert_eq!(order["from"], "file_numbers");
+    assert_eq!(order["doubts"], json!(["contradiction"]));
+
+    // The clock was set back twice.
+    let long = MadeUpSequence {
+        frames: 24,
+        ..night()
+    };
+    let order = assert_in_order(&long, FileType::Jpeg, |frame, details| {
+        details.name = named(frame);
+        let times = f64::from(frame / 9);
+        details.clock = details.clock.map(|clock| clock - times * LONG_AGO);
+    });
+    assert_eq!(order["from"], "file_numbers");
+    assert_eq!(order["doubts"], json!(["contradiction"]));
+
     // Twelve frames take six minutes. Set back by one of them, frames seem to overlap.
     for back in [LONG_AGO, 70.0] {
         let (report, _) = report_in_order(&night(), FileType::Jpeg, |frame, details| {
@@ -403,16 +595,65 @@ fn names_only_overrule_capture_times_that_cannot_be_right() {
     assert_eq!(report["order"]["doubts"], json!(["contradiction"]));
 }
 
+/// Other names are only trusted if there are enough of them that it can't be by chance.
+#[test]
+fn other_names_overrule_capture_times_only_for_eight_frames_or_more() {
+    for (frames, from) in [(8, "file_names"), (7, "capture_time")] {
+        let photos = tempfile::tempdir().unwrap();
+        let night = MadeUpSequence { frames, ..night() };
+        let files = night
+            .write_with(photos.path(), FileType::Jpeg, |frame, details| {
+                details.name = format!("night {}", frame + 1);
+                if frame >= 3 {
+                    details.clock = details.clock.map(|clock| clock - LONG_AGO);
+                }
+            })
+            .unwrap();
+        let (report, _) = stack(photos.path());
+        assert_eq!(report["order"]["from"], from);
+        assert_eq!(report["order"]["sure"], false);
+        let expected = match from {
+            "file_names" => files,
+            _ => [&files[3..], &files[..3]].concat(),
+        };
+        assert_eq!(report["frames_used"], names(&expected));
+    }
+}
+
+/// Without counters or names to go by, nobody can tell whether the clock was changed.
+#[test]
+fn a_night_that_seems_to_take_longer_than_a_day_leaves_a_doubt() {
+    let photos = tempfile::tempdir().unwrap();
+    night()
+        .write_with(photos.path(), FileType::Jpeg, |frame, details| {
+            details.name = shuffled(frame);
+            if frame >= 7 {
+                details.clock = details.clock.map(|clock| clock - LONG_AGO);
+            }
+        })
+        .unwrap();
+    let (report, said) = stack(photos.path());
+    assert_eq!(report["order"]["from"], "capture_time");
+    assert_eq!(report["order"]["doubts"], json!(["too_far_apart"]));
+    assert!(said.contains("more than a day"), "{said}");
+}
+
 #[test]
 fn frames_that_overlap_leave_a_doubt() {
-    let order = assert_in_order(&night(), FileType::Jpeg, |frame, details| {
-        details.name = shuffled(frame);
-        details.exposure_seconds = Some(40.0);
-    });
+    // Without fractions of a second, times are up to a second off.
+    for (exposure, doubts) in [
+        (40.0, json!(["overlap"])),
+        (34.5, json!(["overlap"])),
+        (33.0, json!([])),
+    ] {
+        let order = assert_in_order(&night(), FileType::Jpeg, |frame, details| {
+            details.name = shuffled(frame);
+            details.exposure_seconds = Some(exposure);
+        });
 
-    assert_eq!(order["from"], "capture_time");
-    assert_eq!(order["sure"], false);
-    assert_eq!(order["doubts"], json!(["overlap"]));
+        assert_eq!(order["from"], "capture_time");
+        assert_eq!(order["doubts"], doubts, "{exposure} seconds");
+    }
 }
 
 #[test]
@@ -436,6 +677,38 @@ fn the_end_of_summer_time_does_not_change_the_order() {
         if is_winter {
             details.clock = details.clock.map(|clock| clock - 3600.0);
         }
+    });
+    assert_eq!(order["sure"], true);
+}
+
+/// Then an hour is missing between it and the others, or not. Nobody knows.
+#[test]
+fn a_photo_without_a_time_zone_has_no_time_if_summer_time_ended() {
+    let photos = tempfile::tempdir().unwrap();
+    let mut files = night()
+        .write_with(photos.path(), FileType::Jpeg, |frame, details| {
+            details.name = shuffled(frame);
+            let is_winter = frame >= 5;
+            details.time_zone = match frame {
+                8 => None,
+                _ if is_winter => Some("+01:00"),
+                _ => Some("+02:00"),
+            };
+            if is_winter {
+                details.clock = details.clock.map(|clock| clock - 3600.0);
+            }
+        })
+        .unwrap();
+    let (report, _) = stack(photos.path());
+    let without = files.remove(8);
+    files.push(without);
+    assert_eq!(report["frames_used"], names(&files));
+    assert_eq!(report["order"]["doubts"], json!(["incomplete"]));
+
+    // In the same time zone it doesn't matter.
+    let order = assert_in_order(&night(), FileType::Jpeg, |frame, details| {
+        details.name = shuffled(frame);
+        details.time_zone = (frame != 8).then_some("+02:00");
     });
     assert_eq!(order["sure"], true);
 }
@@ -482,6 +755,51 @@ fn a_duplicate_is_used_once() {
         );
         assert!(said.contains("show the same as another: 3 "), "{said}");
     }
+}
+
+#[test]
+fn the_best_of_several_duplicates_is_used() {
+    // Copying it stopped halfway.
+    let photos = tempfile::tempdir().unwrap();
+    let files = night()
+        .write_with(photos.path(), FileType::Raw, counted)
+        .unwrap();
+    let photo = fs::read(&files[4]).unwrap();
+    fs::write(photos.path().join("5.dng"), &photo[..photo.len() - 500]).unwrap();
+    let (report, _) = stack(photos.path());
+    assert_eq!(report["frames_used"], names(&files));
+    let left_out = json!([{ "file": "5.dng", "reason": "same_frame", "as": "frame-0005.dng" }]);
+    assert_eq!(report["frames_left_out"], left_out);
+
+    // A name that doesn't go with the others would only confuse their order.
+    let photos = tempfile::tempdir().unwrap();
+    let files = night()
+        .write_with(photos.path(), FileType::Jpeg, |_, _| {})
+        .unwrap();
+    copy(&files[4], "best.jpg");
+    let (report, _) = stack(photos.path());
+    assert_eq!(report["frames_used"], names(&files));
+    assert_eq!(report["order"]["sure"], true);
+
+    // The same photos, exported twice.
+    let photos = tempfile::tempdir().unwrap();
+    let write = |file_type| {
+        let files = night().write_with(photos.path(), file_type, counted);
+        files.unwrap()
+    };
+    write(FileType::Jpeg);
+    let files = write(FileType::Tiff16);
+    let (report, _) = stack(photos.path());
+    assert_eq!(report["frames_used"], names(&files));
+}
+
+#[test]
+fn a_counter_that_stands_still_makes_no_duplicates() {
+    let order = assert_in_order(&night(), FileType::Raw, |_, details| {
+        details.shutter_count = Some(7);
+        details.file_number = Some((100, 1));
+    });
+    assert_eq!(order["from"], "capture_time");
 }
 
 #[test]
@@ -544,7 +862,7 @@ fn two_cameras_are_kept_apart() {
         (FileType::Raw, converted),
         (FileType::Jpeg, exported),
     ] {
-        // Two cameras of one model stood next to each other. The other one took fewer photos.
+        // One remote control released two cameras of one model, and the other one took fewer photos.
         let photos = tempfile::tempdir().unwrap();
         let files = night()
             .write_with(photos.path(), file_type, |frame, details| {
@@ -561,7 +879,6 @@ fn two_cameras_are_kept_apart() {
                 change(frame, details);
                 details.name = format!("{} right", frame + 1);
                 details.serial_number = Some(OTHER_SERIAL_NUMBER);
-                details.clock = details.clock.map(|clock| clock + 7.0);
             })
             .unwrap();
 
@@ -581,23 +898,91 @@ fn two_cameras_are_kept_apart() {
 
 #[test]
 fn two_models_are_two_cameras_even_without_serial_numbers() {
+    for (large, small) in [
+        (("Some", "Large"), ("Some", "Small")),
+        (("Some", "One"), ("Other", "One")),
+    ] {
+        let photos = tempfile::tempdir().unwrap();
+        let night_from = |frames, (maker, model)| {
+            let night = MadeUpSequence { frames, ..night() };
+            night
+                .write_with(photos.path(), FileType::Jpeg, |frame, details| {
+                    details.name = format!("{} {maker} {model}", frame + 1);
+                    (details.maker, details.model) = (Some(maker), Some(model));
+                })
+                .unwrap()
+        };
+        night_from(4, small);
+        let files = night_from(6, large);
+
+        let (report, _) = stack(photos.path());
+
+        assert_eq!(report["frames_used"], names(&files));
+        assert_eq!(report["frames_left_out"].as_array().unwrap().len(), 4);
+    }
+}
+
+#[test]
+fn of_two_cameras_with_as_many_photos_the_first_by_name_is_used() {
+    for first in ["Large", "Small"] {
+        let photos = tempfile::tempdir().unwrap();
+        let mut written = ["Large", "Small"].map(|model| {
+            let is_first = model == first;
+            let files = night()
+                .write_with(photos.path(), FileType::Jpeg, |frame, details| {
+                    details.name = format!("{} {}", if is_first { "a" } else { "b" }, frame + 1);
+                    details.model = Some(model);
+                })
+                .unwrap();
+            (!is_first, files)
+        });
+        written.sort();
+        let (report, _) = stack(photos.path());
+        assert_eq!(report["frames_used"], names(&written[0].1));
+    }
+}
+
+/// Files that we can't find details in. LibRaw still says which camera took them.
+#[test]
+fn cameras_that_only_libraw_tells_apart_are_never_mixed() {
     let photos = tempfile::tempdir().unwrap();
-    let night_from = |frames, model: &'static str| {
-        let night = MadeUpSequence { frames, ..night() };
-        night
-            .write_with(photos.path(), FileType::Jpeg, |frame, details| {
+    let write = |model: &'static str, frames| {
+        let night = MadeUpSequence {
+            frames,
+            camera: Camera {
+                maker: "Canon",
+                model,
+                ..Default::default()
+            },
+            ..night()
+        };
+        let files = night
+            .write_with(photos.path(), FileType::Raw, |frame, details| {
                 details.name = format!("{} {model}", frame + 1);
-                details.model = Some(model);
             })
-            .unwrap()
+            .unwrap();
+        for file in &files {
+            let mut photo = fs::read(file).unwrap();
+            assert_eq!(photo[..4], *b"II*\0");
+            photo[2..4].copy_from_slice(b"??");
+            fs::write(file, photo).unwrap();
+        }
     };
-    night_from(4, "Small");
-    let files = night_from(6, "Large");
-
+    write("Canon EOS 6D", 3);
     let (report, _) = stack(photos.path());
+    assert_eq!(report["frames_used"].as_array().unwrap().len(), 3);
+    assert_eq!(report["order"]["sure"], false);
 
-    assert_eq!(report["frames_used"], names(&files));
-    assert_eq!(report["frames_left_out"].as_array().unwrap().len(), 4);
+    write("Canon EOS R5", 2);
+    let out = tempfile::tempdir().unwrap();
+    let output = stack_into(out.path(), photos.path());
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success());
+    assert!(
+        error.contains("1 Canon EOS R5.dng was taken with a Canon EOS R5"),
+        "{error}"
+    );
+    assert!(error.contains("with a Canon EOS 6D"), "{error}");
 }
 
 /// Two bodies of one model, and one photo that lost the serial number.
@@ -640,16 +1025,19 @@ fn a_photo_that_may_be_from_another_camera_is_left_out_as_that() {
 /// Some programs lose what a photo says about its camera.
 #[test]
 fn a_photo_that_does_not_name_its_camera_belongs_to_the_only_one() {
-    let order = assert_in_order(&night(), FileType::Jpeg, |frame, details| {
-        counted(frame, details);
-        details.name = shuffled(frame);
-        match frame {
-            3 => details.serial_number = None,
-            8 => (details.maker, details.model, details.serial_number) = (None, None, None),
-            _ => {}
-        }
-    });
-    assert_eq!(order["sure"], true);
+    for file_type in [FileType::Jpeg, FileType::Raw] {
+        let order = assert_in_order(&night(), file_type, |frame, details| {
+            counted(frame, details);
+            details.name = shuffled(frame);
+            match frame {
+                3 => details.serial_number = None,
+                6 => details.maker = None,
+                8 => (details.maker, details.model, details.serial_number) = (None, None, None),
+                _ => {}
+            }
+        });
+        assert_eq!(order["sure"], true);
+    }
 }
 
 #[test]
@@ -777,6 +1165,56 @@ fn a_regular_night_has_no_breaks() {
 }
 
 #[test]
+fn a_short_pause_is_reported_even_among_missing_frames() {
+    let (report, _, files) = stack_without(&[], &[(3, 3.0), (7, 1.2)], counted);
+    let between = |before: usize, after: usize| [files[before].as_path(), &files[after]];
+    // The camera itself can take a second longer.
+    assert_breaks(&report, &[(between(2, 3), Some(35.2), Some(0), Some(3.0))]);
+
+    // Most steps have a missing frame, but they don't tell how long a step usually takes.
+    let (report, _, files) = stack_without(&[1, 3, 5, 7], &[(10, 20.0)], counted);
+    let between = |before: usize, after: usize| [files[before].as_path(), &files[after]];
+    let missing = |before| (between(before, before + 2), Some(64.4), Some(1), Some(0.0));
+    let pause = (between(9, 10), Some(52.2), Some(0), Some(20.0));
+    assert_breaks(
+        &report,
+        &[missing(0), missing(2), missing(4), missing(6), pause],
+    );
+}
+
+/// A clock that is put right isn't a pause of twelve years.
+#[test]
+fn a_clock_that_is_put_right_is_no_pause() {
+    // It was wrong from the start.
+    let (report, _, files) = stack_without(&[], &[], |frame, details| {
+        counted(frame, details);
+        if frame < 4 {
+            details.clock = details.clock.map(|clock| clock - LONG_AGO);
+        }
+    });
+    assert_eq!(report["order"]["sure"], true);
+    assert_breaks(&report, &[]);
+    let changes = report["clock_changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0]["between"], names(&files[3..5]));
+    assert_about(&changes[0]["seconds"], LONG_AGO);
+
+    // It was an hour behind for a while, and setting it took two minutes. The hour at the end is a pause.
+    let pauses = [(8, 120.0), (10, 3600.0)];
+    let (report, _, files) = stack_without(&[], &pauses, |frame, details| {
+        counted(frame, details);
+        if (4..8).contains(&frame) {
+            details.clock = details.clock.map(|clock| clock - 3600.0);
+        }
+    });
+    let changes = report["clock_changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    assert_about(&changes[1]["seconds"], 3720.0);
+    let between = [files[9].as_path(), &files[10]];
+    assert_breaks(&report, &[(between, Some(3632.2), Some(0), Some(3600.0))]);
+}
+
+#[test]
 fn without_a_shutter_count_a_break_has_no_reason() {
     let (report, said, files) = stack_without(&[6, 7], &[(3, 600.0)], |_, _| {});
 
@@ -866,7 +1304,7 @@ fn the_command_points_out_every_kind_of_doubt() {
             details.clock = None;
         }
     });
-    assert!(said.contains("don't say when they were taken"), "{said}");
+    assert!(said.contains("don't say enough about when"), "{said}");
     let said = doubt(FileType::Jpeg, |_, details| {
         details.exposure_seconds = Some(40.0);
     });

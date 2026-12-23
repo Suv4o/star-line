@@ -39,7 +39,7 @@ struct Step<'a> {
     exposure_seconds: f64,
 }
 
-/// After a clock was set back, a step forward this long means that it was put right again.
+/// Nobody pauses for longer in the middle of a night.
 const DAY: f64 = 86_400.0;
 
 /// Finds the breaks and where the clock was changed. The frames are in the order they were taken.
@@ -47,21 +47,26 @@ pub(crate) fn find(names: &[String], frames: &[&Details]) -> (Vec<Break>, Vec<Cl
     let steps = steps(names, frames);
     let usual_dead_time = usual_dead_time(&steps);
     let (mut breaks, mut clock_changes) = (Vec::new(), Vec::new());
-    let mut was_set_back = false;
+    let mut set_back = None::<f64>; // by how many seconds
     for step in &steps {
         let between = || step.between.map(String::clone);
         let frames = f64::from(step.missing_frames.unwrap_or(0)) + 1.0;
         let usual = frames * (step.exposure_seconds + usual_dead_time);
         let mut seconds = step.seconds;
-        if let Some(shown) = seconds
-            && (shown < 0.0 || (was_set_back && shown - usual > DAY))
-        {
-            was_set_back = shown < 0.0;
-            clock_changes.push(ClockChange {
-                between: between(),
-                seconds: shown - usual,
-            });
-            seconds = None; // nobody knows how long it really was
+        if let Some(change) = seconds.map(|shown| shown - usual) {
+            let was_set_back = seconds < Some(0.0);
+            let is_put_right = set_back.is_some_and(|back| (change - back).abs() < 0.1 * back);
+            // Without missing frames, the camera took no photos for days, or its clock was wrong before.
+            let is_set_forward =
+                change > DAY && (set_back.is_some() || step.missing_frames == Some(0));
+            if was_set_back || is_put_right || is_set_forward {
+                set_back = was_set_back.then_some(-change);
+                clock_changes.push(ClockChange {
+                    between: between(),
+                    seconds: change,
+                });
+                seconds = None; // nobody knows how long it really was
+            }
         }
         let pause = seconds.map(|seconds| {
             // Cameras round the times they write, and need a little longer now and then.
