@@ -1041,6 +1041,23 @@ fn a_duplicate_is_used_once() {
     }
 }
 
+/// Large files are only read in parts at first. These differ in their last byte.
+#[test]
+fn photos_that_are_nearly_the_same_are_both_used() {
+    let photos = tempfile::tempdir().unwrap();
+    let files = night()
+        .write_with(photos.path(), FileType::Jpeg, |_, _| {})
+        .unwrap();
+    let photo = fs::read(&files[2]).unwrap();
+    for (name, last) in [("frame-0003.jpg", 0), ("frame-0003b.jpg", 1)] {
+        let padded = [&photo[..], &[0; 100_000], &[last]].concat();
+        fs::write(photos.path().join(name), padded).unwrap();
+    }
+    let (report, _) = stack(photos.path());
+    assert_eq!(report["frames_used"].as_array().unwrap().len(), 13);
+    assert_eq!(report["frames_left_out"], json!([]));
+}
+
 #[test]
 fn the_best_of_several_duplicates_is_used() {
     // Copying one stopped halfway, and another was edited and is larger now.
