@@ -8,13 +8,16 @@
 //! 3. `light`: the light that reaches the camera while the shutter is open.
 //! 4. `Photo::write`: the file the camera saves, with its [`Details`].
 //!
-//! To add an effect (dusk, a pause, clouds, hot pixels...), add a field to [`MadeUpSequence`] that is
+//! To add an effect (a pause, clouds, hot pixels...), add a field to [`MadeUpSequence`] that is
 //! off by default, and read it in the one stage it belongs to. Sequences without it stay the same.
 //! What only changes the details, such as a wrong clock, needs no field: use [`MadeUpSequence::write_with`].
 
 mod details;
 mod photo;
+mod random;
 mod raw;
+mod view;
+mod weather;
 
 use std::f64::consts::TAU;
 use std::io;
@@ -23,7 +26,10 @@ use std::path::{Path, PathBuf};
 pub use details::Details;
 pub use photo::FileType;
 use photo::Photo;
+use random::Random;
 pub use raw::{Camera, Mosaic};
+pub use view::{Lens, Projection, View};
+pub use weather::{Clouds, Dusk};
 
 /// The time the sky takes to turn around once.
 const SIDEREAL_DAY_SECONDS: f64 = 86_164.090_5;
@@ -34,13 +40,36 @@ const STAR_SPREAD: f64 = 0.9;
 /// One star, placed by its distance and direction from the pole.
 #[derive(Clone, Debug)]
 pub struct Star {
-    /// Distance from the pole, in pixels.
+    /// Distance from the pole, in pixels. If the sequence has a [`View`], it is in degrees from the northern
+    /// pole, up to 180.
     pub distance: f64,
     /// Direction from the pole when the first frame starts: degrees anticlockwise from the right.
     pub angle: f64,
     /// Linear light (red, green, blue) at the star's centre if it stood still for a whole frame.
     /// A moving star spreads the same light along its path.
     pub colour: [f64; 3],
+}
+
+impl Star {
+    /// Stars all over the sky, for a sequence with a [`View`]. Most are faint and few are bright, as in the
+    /// real one. The faintest give a trail a peak of about `faintest`. The same `seed` gives the same stars.
+    pub fn all_over_the_sky(count: u32, faintest: f64, seed: u32) -> Vec<Star> {
+        let mut random = Random::new(seed);
+        let star = |_| {
+            // Every part of the sky gets as many.
+            let distance = (1.0 - 2.0 * random.uniform()).acos().to_degrees();
+            let angle = 360.0 * random.uniform();
+            // Twice as bright is about three times as rare.
+            let light = faintest * random.uniform().powf(-1.0 / 1.5).min(100.0);
+            let warmth = 0.3 * (random.uniform() - 0.5);
+            Star {
+                distance,
+                angle,
+                colour: [light * (1.0 + warmth), light, light * (1.0 - warmth)],
+            }
+        };
+        (0..count).map(star).collect()
+    }
 }
 
 /// The land below the sky. It hides the stars behind it.
@@ -52,18 +81,33 @@ pub struct Foreground {
     pub light: [f64; 3],
 }
 
+/// A spot of light that stays where it is, such as a street lamp far away.
+#[derive(Clone, Copy, Debug)]
+pub struct Lamp {
+    pub place: (f64, f64),
+    /// Its linear light at the centre.
+    pub light: [f64; 3],
+}
+
 /// The settings for one made-up sequence. Positions are in pixels from the centre of the top-left
 /// pixel, and light is linear, from 0 (black) to 1 (white).
 #[derive(Clone, Debug)]
 pub struct MadeUpSequence {
     pub width: u32,
     pub height: u32,
-    /// The point the sky turns around, anticlockwise as in the northern sky.
+    /// The point the sky turns around, anticlockwise as in the northern sky. A [`View`] has its own.
     pub pole: (f64, f64),
+    /// A camera with a real lens under a whole sky. Without one, the sky turns like a flat disc.
+    pub view: Option<View>,
     pub stars: Vec<Star>,
     /// The light of the empty sky.
     pub sky: [f64; 3],
+    pub dusk: Option<Dusk>,
+    pub clouds: Vec<Clouds>,
     pub foreground: Option<Foreground>,
+    /// The frames in which a torch or a car lights up the foreground, with all its leaves and stones.
+    pub lit_frames: Vec<u32>,
+    pub lamps: Vec<Lamp>,
     pub frames: u32,
     pub exposure_seconds: f64,
     /// The time between the end of one exposure and the start of the next.
@@ -90,9 +134,14 @@ impl Default for MadeUpSequence {
             width: 320,
             height: 240,
             pole: (190.0, 100.0),
+            view: None,
             stars,
             sky: [0.010, 0.012, 0.020],
+            dusk: None,
+            clouds: Vec::new(),
             foreground: None,
+            lit_frames: Vec::new(),
+            lamps: Vec::new(),
             frames: 24,
             exposure_seconds: 298.0,
             dead_seconds: 2.0,
@@ -160,9 +209,14 @@ impl MadeUpSequence {
         f64::from(frame) * (self.exposure_seconds + self.dead_seconds) + paused
     }
 
-    /// Where a star is, a number of seconds after the first frame starts.
+    /// Where a star is, a number of seconds after the first frame starts. A star that the lens can't show is
+    /// infinitely far away.
     pub fn star_position(&self, star: &Star, seconds: f64) -> (f64, f64) {
         let angle = star.angle.to_radians() + TAU * seconds / SIDEREAL_DAY_SECONDS;
+        if let Some(view) = &self.view {
+            let half_diagonal = f64::from(self.width).hypot(f64::from(self.height)) / 2.0;
+            return view.place(star.distance.to_radians(), angle, half_diagonal);
+        }
         (
             self.pole.0 + star.distance * angle.cos(),
             self.pole.1 - star.distance * angle.sin(),
@@ -175,15 +229,61 @@ impl MadeUpSequence {
         for star in &self.stars {
             self.add_star(star, frame, &mut light);
         }
+        if let Some(dusk) = &self.dusk {
+            dusk.add_to(&mut light, frame);
+        }
+        for clouds in &self.clouds {
+            if clouds.frames.contains(&frame) {
+                clouds.draw_over(&mut light, self.width, frame);
+            }
+        }
         if let Some(foreground) = self.foreground {
             let first = foreground.top as usize * self.width as usize;
             light[first..].fill(foreground.light);
+            if self.lit_frames.contains(&frame) {
+                self.light_up(&mut light[first..]);
+            }
+        }
+        for lamp in &self.lamps {
+            self.add_spot(lamp.place, lamp.light, 1.0, &mut light);
         }
         light
     }
 
+    /// Lights up the foreground: every leaf, five pixels wide, sends back its own share of the light.
+    fn light_up(&self, foreground: &mut [[f64; 3]]) {
+        const LEAF: usize = 5;
+        const LIGHT: f64 = 0.4;
+        let width = self.width as usize;
+        let mut random = Random::new(1);
+        let leaves: Vec<_> = (0..foreground.len())
+            .map(|_| random.uniform().powi(3))
+            .collect();
+        for (place, pixel) in foreground.iter_mut().enumerate() {
+            let leaf = place / width / LEAF * width + place % width / LEAF;
+            pixel
+                .iter_mut()
+                .for_each(|value| *value += LIGHT * leaves[leaf]);
+        }
+    }
+
     fn add_star(&self, star: &Star, frame: u32, light: &mut [[f64; 3]]) {
-        let path = TAU * star.distance * self.exposure_seconds / SIDEREAL_DAY_SECONDS;
+        let turn = TAU * self.exposure_seconds / SIDEREAL_DAY_SECONDS;
+        let path = match self.view {
+            None => star.distance * turn,
+            Some(_) => {
+                let place = |seconds| {
+                    let time = self.capture_time(frame) + seconds;
+                    self.star_position(star, time)
+                };
+                let (start, end) = (place(0.0), place(self.exposure_seconds));
+                let path = (end.0 - start.0).hypot(end.1 - start.1);
+                if !path.is_finite() {
+                    return; // the lens doesn't show it
+                }
+                path
+            }
+        };
         let steps = (path / 0.25).ceil().max(1.0) as u32;
         for step in 0..steps {
             let open_for = self.exposure_seconds * (f64::from(step) + 0.5) / f64::from(steps);
