@@ -27,7 +27,7 @@ pub use details::Details;
 pub use photo::FileType;
 use photo::Photo;
 use random::Random;
-pub use raw::{Camera, Mosaic};
+pub use raw::{Camera, Mosaic, Turned};
 pub use view::{Lens, Projection, View};
 pub use weather::{Clouds, Dusk};
 

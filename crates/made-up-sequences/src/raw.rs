@@ -26,14 +26,24 @@ pub struct Camera {
     pub white_balance_errors: Vec<[f64; 3]>,
     /// The noise of every photosite: the sigma of a Gaussian, in values.
     pub noise: f64,
-    /// Whether each frame's note says that the camera was turned a quarter anticlockwise, for a
-    /// portrait: one per frame, starting again after the last. The file always holds the picture as the
-    /// sensor saw it.
-    pub portrait: Vec<bool>,
+    /// How each frame's note says that the camera was turned: one per frame, starting again after the last.
+    /// The file always holds the picture as the sensor saw it.
+    pub turned: Vec<Turned>,
     /// How many rows and columns the camera records beyond each edge of the picture. The file holds
     /// them, with a note on where the picture is. They repeat the light at the edge. An even number,
     /// as in real cameras.
     pub border: u32,
+}
+
+/// How a camera was turned. Its picture has to be turned the same way to be upright.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Turned {
+    No,
+    /// A quarter anticlockwise, for a portrait.
+    Left,
+    /// A quarter clockwise, for a portrait.
+    Right,
+    UpsideDown,
 }
 
 /// Which colour each photosite sees.
@@ -57,7 +67,7 @@ impl Default for Camera {
             white_level: 16_383,
             white_balance_errors: vec![[1.0; 3]],
             noise: 0.0,
-            portrait: vec![false],
+            turned: vec![Turned::No],
             border: 0,
         }
     }
@@ -112,8 +122,12 @@ impl Camera {
 
         let tag = |number, value| field(Tag(Context::Tiff, number), value);
         let neutral = [0, 1, 2].map(|colour| white[colour] / strongest / error[colour]);
-        let portrait = self.portrait[frame % self.portrait.len()];
-        let turn = if portrait { 8 } else { 1 };
+        let turn = match self.turned[frame % self.turned.len()] {
+            Turned::No => 1,
+            Turned::UpsideDown => 3,
+            Turned::Right => 6,
+            Turned::Left => 8,
+        };
         let samples = self.mosaic.colours(0, 0).len();
         let mut fields = vec![
             field(Tag::ImageWidth, Value::Long(vec![width])),
