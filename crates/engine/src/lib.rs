@@ -34,7 +34,7 @@ pub use order::{Doubt, Order, Source};
 pub use picture::Picture;
 pub use project::Project;
 pub use report::{Camera, LeftOutFrame, Reason, Report, StepSeconds};
-pub use sky_model::{NoSkyModel, SkyModel};
+pub use sky_model::{Assumed, NoSkyModel, SkyModel, UnconfirmedStep};
 pub use stack::{Hardware, Progress, stack};
 pub use steps::{Break, ClockChange};
 pub use tiles::Tiles;

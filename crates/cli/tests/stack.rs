@@ -115,7 +115,7 @@ fn share_of(star: &Star, sky: [f64; 3], light: [f64; 3], tolerance: f64) -> Opti
 fn along_the_trail(night: &MadeUpSequence, star: &Star, picture: &Picture) -> Vec<[f64; 3]> {
     (0..night.frames)
         .filter_map(|frame| {
-            let middle = night.capture_time(frame) + night.exposure_seconds / 2.0;
+            let middle = night.middle(frame);
             light(picture, night.star_position(star, middle))
         })
         .collect()

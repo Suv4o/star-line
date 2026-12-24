@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 pub use details::Details;
 pub use photo::FileType;
 use photo::Photo;
-use random::Random;
+pub use random::Random;
 pub use raw::{Camera, Mosaic, Turned};
 pub use view::{Lens, Projection, View};
 pub use weather::{Clouds, Dusk};
@@ -110,10 +110,14 @@ pub struct MadeUpSequence {
     pub lamps: Vec<Lamp>,
     pub frames: u32,
     pub exposure_seconds: f64,
+    /// Another exposure time for the later frames: the first of them, and how many seconds they get.
+    pub later_exposures: Option<(u32, f64)>,
     /// The time between the end of one exposure and the start of the next.
     pub dead_seconds: f64,
     /// Where the camera paused: the frame after each pause, and how many seconds it adds.
     pub pauses: Vec<(u32, f64)>,
+    /// How far the camera trembles: in every second frame, all stars are so many pixels further to the right.
+    pub trembling: f64,
     /// What takes the photos.
     pub camera: Camera,
 }
@@ -144,8 +148,10 @@ impl Default for MadeUpSequence {
             lamps: Vec::new(),
             frames: 24,
             exposure_seconds: 298.0,
+            later_exposures: None,
             dead_seconds: 2.0,
             pauses: Vec::new(),
+            trembling: 0.0,
             camera: Camera::default(),
         }
     }
@@ -193,7 +199,7 @@ impl MadeUpSequence {
             clock: Some(self.capture_time(frame)),
             sub_seconds: true,
             time_zone: None,
-            exposure_seconds: Some(self.exposure_seconds),
+            exposure_seconds: Some(self.exposure(frame)),
             shutter_count: None,
             file_number: None,
             serial_number: None,
@@ -206,7 +212,21 @@ impl MadeUpSequence {
     pub fn capture_time(&self, frame: u32) -> f64 {
         let before = self.pauses.iter().filter(|(after, _)| *after <= frame);
         let paused: f64 = before.map(|(_, seconds)| seconds).sum();
-        f64::from(frame) * (self.exposure_seconds + self.dead_seconds) + paused
+        let (later, seconds) = self.later_exposures.unwrap_or((frame, 0.0));
+        let (first, later) = (frame.min(later), frame.saturating_sub(later));
+        let exposed = f64::from(first) * self.exposure_seconds + f64::from(later) * seconds;
+        f64::from(frame) * self.dead_seconds + exposed + paused
+    }
+
+    /// For how many seconds a frame is exposed.
+    pub fn exposure(&self, frame: u32) -> f64 {
+        let later = self.later_exposures.filter(|(first, _)| frame >= *first);
+        later.map_or(self.exposure_seconds, |(_, seconds)| seconds)
+    }
+
+    /// The middle of a frame's exposure, in seconds after the first frame starts.
+    pub fn middle(&self, frame: u32) -> f64 {
+        self.capture_time(frame) + self.exposure(frame) / 2.0
     }
 
     /// Where a star is, a number of seconds after the first frame starts. A star that the lens can't show is
@@ -230,7 +250,7 @@ impl MadeUpSequence {
             self.add_star(star, frame, &mut light);
         }
         if let Some(dusk) = &self.dusk {
-            dusk.add_to(&mut light, frame);
+            dusk.add_to(&mut light, self.width, frame);
         }
         for clouds in &self.clouds {
             if clouds.frames.contains(&frame) {
@@ -268,7 +288,8 @@ impl MadeUpSequence {
     }
 
     fn add_star(&self, star: &Star, frame: u32, light: &mut [[f64; 3]]) {
-        let turn = TAU * self.exposure_seconds / SIDEREAL_DAY_SECONDS;
+        let exposure = self.exposure(frame);
+        let turn = TAU * exposure / SIDEREAL_DAY_SECONDS;
         let path = match self.view {
             None => star.distance * turn,
             Some(_) => {
@@ -276,7 +297,7 @@ impl MadeUpSequence {
                     let time = self.capture_time(frame) + seconds;
                     self.star_position(star, time)
                 };
-                let (start, end) = (place(0.0), place(self.exposure_seconds));
+                let (start, end) = (place(0.0), place(exposure));
                 let path = (end.0 - start.0).hypot(end.1 - start.1);
                 if !path.is_finite() {
                     return; // the lens doesn't show it
@@ -286,8 +307,9 @@ impl MadeUpSequence {
         };
         let steps = (path / 0.25).ceil().max(1.0) as u32;
         for step in 0..steps {
-            let open_for = self.exposure_seconds * (f64::from(step) + 0.5) / f64::from(steps);
-            let centre = self.star_position(star, self.capture_time(frame) + open_for);
+            let open_for = exposure * (f64::from(step) + 0.5) / f64::from(steps);
+            let (x, y) = self.star_position(star, self.capture_time(frame) + open_for);
+            let centre = (x + self.trembling * f64::from(frame % 2), y);
             self.add_spot(centre, star.colour, 1.0 / f64::from(steps), light);
         }
     }

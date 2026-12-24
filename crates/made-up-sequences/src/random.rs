@@ -1,6 +1,6 @@
 //! Random numbers that are the same on every computer.
 
-pub(crate) struct Random(u64);
+pub struct Random(u64);
 
 impl Random {
     pub fn new(seed: u32) -> Self {
@@ -15,6 +15,16 @@ impl Random {
         bits = (bits ^ (bits >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         bits ^= bits >> 31;
         ((bits >> 11) as f64 + 0.5) / (1u64 << 53) as f64
+    }
+
+    /// Between two numbers.
+    pub fn between(&mut self, least: f64, most: f64) -> f64 {
+        least + (most - least) * self.uniform()
+    }
+
+    /// A whole number from 0 up to `end`, without it.
+    pub fn below(&mut self, end: u32) -> u32 {
+        (self.uniform() * f64::from(end)) as u32
     }
 
     /// Gaussian, with a sigma of 1 (the Box-Muller transform).

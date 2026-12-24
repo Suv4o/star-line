@@ -6,7 +6,9 @@
 //!    sky's axis in the simplest way there is, so all kinds of lenses and focal lengths are tried in no time.
 //! 3. That first guess says where each star has to be some minutes later. Stars that are found there make it
 //!    more exact, so that it holds for longer, until it holds for the whole night.
-//! 4. Where the camera's clock doesn't tell how much time passed, the stars do: the sky is turned until they fit.
+//! 4. Where a step from one frame to the next isn't as long as usual, the camera paused, or somebody changed its
+//!    clock. So the stars have to confirm it. If they don't, the sky is turned until they fit. If they never do,
+//!    the model says that this step is uncertain.
 //!
 //! Clouds, dusk and lit frames only cost stars: what isn't where the sky would take it doesn't count.
 
@@ -37,14 +39,34 @@ pub struct SkyModel {
     /// `None` if the lens couldn't show it, because it is too far to the side.
     pub pole: Option<[f64; 2]>,
     /// For each frame that is used, how far the sky had turned by the middle of its exposure, in degrees since
-    /// the middle of the first one. If neither the clock nor the stars tell, the usual step is assumed.
+    /// the middle of the first one.
     pub turned_degrees: Vec<f64>,
+    /// Where these turns may be wrong, because a step wasn't as long as usual and the stars don't show how long it
+    /// was. There may have been clouds, or somebody moved the camera.
+    pub unconfirmed_steps: Vec<UnconfirmedStep>,
     pub lens: Lens,
     /// How far a star typically is from where the model puts it from the frame before, in pixels.
     pub typical_error: f64,
     /// Bright stars from all over the picture that are where the model says.
     #[serde(skip)]
     pub(crate) bright_stars: Vec<BrightStar>,
+}
+
+/// A step from one frame to the next whose length is only assumed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct UnconfirmedStep {
+    /// The file names of the frames before and after it.
+    pub between: [String; 2],
+    pub assumed: Assumed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Assumed {
+    /// The camera's clock is right, although the step isn't as long as usual.
+    CameraClock,
+    /// It was as long as usual, because the clock was changed or the photo doesn't say when it was taken.
+    UsualTime,
 }
 
 /// Why there is no sky model.
@@ -65,12 +87,39 @@ const FEWEST_FRAMES: usize = 3;
 /// by the end of a night. With 12, it is less than 0.1.
 const FEWEST_STARS: usize = 10;
 
+/// How long the turns are over which a model is made more exact, in seconds and at least in frames, and how many
+/// numbers may change: the axis and the focal length, then the lens's centre, then its distortion.
+type Round = (f64, f64, usize);
+const ALL_TURNS: &[Round] = &[
+    (200.0, 2.2, 3),
+    (600.0, 4.2, 5),
+    (1800.0, 8.2, 7),
+    (5400.0, 20.2, 7),
+    (f64::INFINITY, f64::INFINITY, 7),
+    (f64::INFINITY, f64::INFINITY, 7),
+];
+const SHORT_TURNS: &[Round] = ALL_TURNS.split_at(2).0;
+
+/// How exact a model is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Exactness {
+    /// It was made from turns of a few minutes.
+    Rough,
+    /// It was made from the longest turns there are.
+    Full,
+}
+
 /// How many stars of a frame are followed at first, and how many when the model is made more exact.
 const FOLLOWED: usize = 300;
 const COMPARED: usize = 700;
 
-/// Finds the model for the stars of all frames, in the order they were taken. `size` is the picture's.
+/// How close to where it is expected a star has to be to fit, in pixels.
+const FITS: f64 = 3.0;
+
+/// Finds the model for the stars of all frames, in the order they were taken. `names` are those of their files,
+/// and `size` is the picture's.
 pub(crate) fn find(
+    names: &[String],
     stars: &[Vec<Star>],
     moments: &Moments,
     size: [f64; 2],
@@ -80,18 +129,41 @@ pub(crate) fn find(
     }
     let mut evidence = Evidence::new(stars, moments, size).ok_or(NoSkyModel::NoCaptureTimes)?;
     let guesses = evidence.first_guesses().ok_or(NoSkyModel::TooFewStars)?;
+    if evidence.has_unusual_steps() {
+        // A wrong step would spoil the model. One for some minutes is enough to see which of them are right.
+        let rough = guesses
+            .iter()
+            .filter_map(|guess| evidence.refine(*guess, SHORT_TURNS));
+        let (rough, _) = rough
+            .min_by(|(_, a), (_, b)| a.total_cmp(b))
+            .ok_or(NoSkyModel::TooFewStars)?;
+        evidence.check_unusual_steps(&rough, Exactness::Rough);
+    }
     let mut best: Option<(Sky, f64)> = None;
     for guess in guesses {
-        let Some((sky, error)) = evidence.refine(guess) else {
+        let Some((sky, error)) = evidence.refine(guess, ALL_TURNS) else {
             continue;
         };
+        if !sky.lens.could_exist() {
+            continue;
+        }
         // One that isn't clearly better than an ordinary lens is an ordinary lens.
         if best.as_ref().is_none_or(|(_, least)| error < 0.97 * least) {
             best = Some((sky, error));
         }
     }
-    let (sky, _) = best.ok_or(NoSkyModel::TooFewStars)?;
-    evidence.set_the_clock_by_the_stars(&sky);
+    let (mut sky, _) = best.ok_or(NoSkyModel::TooFewStars)?;
+    if evidence.has_unusual_steps() {
+        // Now the stars can tell how long the others were, which makes the model more exact, and that the steps.
+        evidence.check_unusual_steps(&sky, Exactness::Full);
+        (sky, _) = evidence
+            .refine(sky, ALL_TURNS)
+            .ok_or(NoSkyModel::TooFewStars)?;
+        evidence.check_unusual_steps(&sky, Exactness::Full);
+    }
+    evidence.place_frames_without_a_time(&sky);
+    evidence.make_whole_seconds_exact(&sky);
+    let first = evidence.turned[0];
     let typical_error = evidence
         .typical_error(&sky)
         .ok_or(NoSkyModel::TooFewStars)?;
@@ -107,7 +179,16 @@ pub(crate) fn find(
         turned_degrees: evidence
             .turned
             .iter()
-            .map(|turned| turned.to_degrees())
+            .map(|turned| (turned - first).to_degrees())
+            .collect(),
+        unconfirmed_steps: evidence
+            .unconfirmed
+            .iter()
+            .map(|&(frame, assumed)| {
+                let after = frame.max(1);
+                let between = [after - 1, after].map(|frame| names[frame].clone());
+                UnconfirmedStep { between, assumed }
+            })
             .collect(),
         lens: sky.lens,
         typical_error,
@@ -175,8 +256,12 @@ struct Evidence {
     /// How far the sky had turned by the middle of each frame, in radians.
     turned: Vec<f64>,
     known: Vec<Known>,
-    /// The frames whose times go together, for each time the clock was changed.
-    by_clock: Vec<Vec<usize>>,
+    /// How far it had turned if the camera's clock is right, and the usual step where the clock doesn't tell.
+    by_clock: Vec<f64>,
+    /// The frames whose turns go together. Between two of these spans, nobody knows how far the sky turned.
+    spans: Vec<Vec<usize>>,
+    /// Each frame before which the step is only assumed.
+    unconfirmed: Vec<(usize, Assumed)>,
     /// How far it turns from one frame to the next, usually.
     usual_turn: f64,
     size: [f64; 2],
@@ -194,23 +279,26 @@ impl Evidence {
     /// `None` if too few frames say when they were taken.
     fn new(stars: &[Vec<Star>], moments: &Moments, size: [f64; 2]) -> Option<Self> {
         let turned: Vec<_> = (moments.seconds.iter().map(|s| s * RADIANS_PER_SECOND)).collect();
-        let mut by_clock: Vec<Vec<usize>> = Vec::new();
+        let mut spans: Vec<Vec<usize>> = Vec::new();
         for (frame, known) in moments.known.iter().enumerate() {
             if let Some(clock) = known.clock() {
-                by_clock.resize(by_clock.len().max(clock + 1), Vec::new());
-                by_clock[clock].push(frame);
+                spans.resize(spans.len().max(clock + 1), Vec::new());
+                spans[clock].push(frame);
             }
         }
-        if by_clock.iter().all(|frames| frames.len() < FEWEST_FRAMES) {
+        if spans.iter().all(|frames| frames.len() < FEWEST_FRAMES) {
             return None;
         }
-        let steps = by_clock.iter().flat_map(|frames| frames.windows(2));
+        let steps = spans.iter().flat_map(|frames| frames.windows(2));
+        let usual_turn = median(steps.map(|pair| turned[pair[1]] - turned[pair[0]]))?;
         Some(Self {
-            frames: without_those_that_stand_still(stars),
-            usual_turn: median(steps.map(|pair| turned[pair[1]] - turned[pair[0]]))?,
+            frames: without_those_that_stand_still(stars, usual_turn),
+            usual_turn,
+            by_clock: turned.clone(),
             turned,
             known: moments.known.clone(),
-            by_clock,
+            spans,
+            unconfirmed: Vec::new(),
             size,
         })
     }
@@ -236,8 +324,12 @@ impl Evidence {
                 }
                 let mut way = vec![start, frames[1].places[second]];
                 for (step, stars) in frames.iter().enumerate().skip(2) {
-                    let expected = go_on(&way, &turned);
-                    let Some((next, _)) = stars.nearest(expected, TOLERANCE) else {
+                    // When the camera trembles, a line can be closer than a curve, which makes more of it.
+                    let expected = [3, 2].map(|places| go_on(&way, &turned, places));
+                    let next = expected
+                        .iter()
+                        .find_map(|&place| stars.nearest(place, TOLERANCE));
+                    let Some((next, _)) = next else {
                         break;
                     };
                     if !alike(light, stars.light[next]) {
@@ -258,10 +350,17 @@ impl Evidence {
     fn first_guesses(&self) -> Option<Vec<Sky>> {
         const MOST_MOTIONS: usize = 1500;
         const FOCAL_LENGTHS: i32 = 50;
-        let frames = self.by_clock.iter().map(Vec::len).max()?.min(5);
-        let turn = self.usual_turn * (frames - 1) as f64;
-        let windows = (self.by_clock.iter()).flat_map(|times| times.windows(frames));
+        /// How far the sky should turn from the first frame to the last, so that stars move by a few pixels. That
+        /// takes four minutes. With short exposures, frames in between are left out.
+        const TURN: f64 = 1.0 / 180.0 * PI;
+        let longest = self.spans.iter().map(Vec::len).max()?;
+        let frames = longest.min(5);
+        let every = (TURN / (self.usual_turn * (frames - 1) as f64)).ceil() as usize;
+        let every = every.clamp(1, (longest - 1) / (frames - 1));
+        let turn = self.usual_turn * (every * (frames - 1)) as f64;
+        let windows = (self.spans.iter()).flat_map(|span| span.windows(every * (frames - 1) + 1));
         let windows: Vec<_> = windows
+            .map(|window| window.iter().copied().step_by(every).collect::<Vec<_>>())
             .filter(|window| {
                 let mut steps = window.windows(2);
                 let turned = self.turned[window[frames - 1]] - self.turned[window[0]];
@@ -288,19 +387,27 @@ impl Evidence {
                 let share = 0.25 * 60_f64.powf(f64::from(step) / f64::from(FOCAL_LENGTHS - 1));
                 let focal_length = share * self.size[0].max(self.size[1]);
                 let lens = Lens::new(projection, focal_length, self.middle(), [0.0; 2], self.size);
-                axis_for(lens, &motions, turn)
+                axis_for(lens.could_exist().then_some(lens)?, &motions, turn)
             });
             let guesses: Vec<_> = guesses.collect();
             let best = guesses.into_iter().min_by(|(_, a), (_, b)| a.total_cmp(b));
             best.map(|(sky, _)| self.polish(sky, &motions, turn))
         });
-        let tried: Vec<_> = tried.into_iter().flatten().collect();
+        let tried: Vec<_> = tried
+            .into_iter()
+            .flatten()
+            .filter(|(sky, _)| sky.lens.could_exist())
+            .collect();
         let least = tried
             .iter()
             .map(|(_, error)| *error)
             .fold(f64::INFINITY, f64::min);
-        let could_fit = |error: f64| error < 1.5 * least + 0.1;
-        let guesses = tried.into_iter().filter(|(_, error)| could_fit(*error));
+        // In a few minutes, an ordinary lens with its distortion can look like a fisheye without any.
+        let could_fit = |sky: &Sky, error: f64| {
+            sky.lens.projection == Projection::Rectilinear || error < 1.5 * least + 0.1
+        };
+        let guesses = tried.into_iter();
+        let guesses = guesses.filter(|(sky, error)| could_fit(sky, *error));
         Some(guesses.map(|(sky, _)| sky).collect())
     }
 
@@ -328,19 +435,9 @@ impl Evidence {
         (sky, error.unwrap_or(f64::INFINITY))
     }
 
-    /// Makes the model more exact over longer and longer turns, up to the whole night. Also returns its typical
-    /// error over all of them. `None` if too few stars are where it puts them.
-    fn refine(&self, guess: Sky) -> Option<(Sky, f64)> {
-        /// How long the turns are, in seconds and at least in frames, and how many numbers may change: the axis
-        /// and the focal length, then the lens's centre, then its distortion.
-        const ROUNDS: [(f64, f64, usize); 6] = [
-            (200.0, 2.2, 3),
-            (600.0, 4.2, 5),
-            (1800.0, 8.2, 7),
-            (5400.0, 20.2, 7),
-            (f64::INFINITY, f64::INFINITY, 7),
-            (f64::INFINITY, f64::INFINITY, 7),
-        ];
+    /// Makes the model more exact over longer and longer turns, as `rounds` says. Also returns its typical error
+    /// over the longest of them. `None` if too few stars are where it puts them.
+    fn refine(&self, guess: Sky, rounds: &[Round]) -> Option<(Sky, f64)> {
         const MOST_PAIRS: usize = 12_000;
         /// How much more exact the positions must become before a number is believed that is as far from the
         /// usual one as lenses normally are, as a share of the picture's longer side: 0.06 pixels of 7360. A
@@ -350,7 +447,7 @@ impl Evidence {
         let mut shape = Shape::new(guess, self.size);
         let mut numbers = [0.0; 7];
         let (mut reach, mut error) = (6.0, f64::INFINITY);
-        for (seconds, frames, free) in ROUNDS {
+        for &(seconds, frames, free) in rounds {
             let longest = (seconds * RADIANS_PER_SECOND).max(frames * self.usual_turn);
             let mut pairs = self.pairs(&shape.sky(&numbers), longest, reach);
             if pairs.len() < 3 * FEWEST_STARS {
@@ -414,10 +511,10 @@ impl Evidence {
                 .collect::<Vec<_>>()
         };
         let both: Vec<_> = chosen.iter().enumerate().flat_map(both).collect();
+        let span_of = self.span_of_each();
         both.into_par_iter()
             .filter(|&(first, second)| {
-                let clock = self.known[first].clock();
-                clock.is_some() && clock == self.known[second].clock()
+                span_of[first].is_some() && span_of[first] == span_of[second]
             })
             .map(|(first, second)| (first, second, self.turned[second] - self.turned[first]))
             .filter(|(_, _, angle)| angle.abs() <= longest)
@@ -452,48 +549,161 @@ impl Evidence {
         })
     }
 
-    /// Finds out how far the sky had turned by each frame whose time the clock doesn't tell, or not exactly.
-    fn set_the_clock_by_the_stars(&mut self, sky: &Sky) {
-        /// How many frames on each side are compared with the ones to place.
-        const SIDE: usize = 2;
-        // First the frames after each change of the clock, all by the same angle.
-        let mut placed: Vec<usize> = Vec::new();
-        for frames in self.by_clock.clone() {
-            if let (Some(&last), Some(&first)) = (placed.last(), frames.first()) {
-                let before = &placed[placed.len().saturating_sub(SIDE)..];
-                let after = &frames[..frames.len().min(SIDE)];
-                let range = [self.turned[last] - self.turned[first], TAU];
-                let missing = self.search(sky, before, after, range);
-                let missing = missing.unwrap_or(0.0);
-                for &frame in &frames {
-                    self.turned[frame] += missing;
-                }
-            }
-            placed.extend(frames);
+    /// The span that each frame is in. `None` for those without a time.
+    fn span_of_each(&self) -> Vec<Option<usize>> {
+        let mut span_of = vec![None; self.frames.len()];
+        for (number, span) in self.spans.iter().enumerate() {
+            span.iter().for_each(|&frame| span_of[frame] = Some(number));
         }
-        // Then those without any time, each between its neighbours.
+        span_of
+    }
+
+    fn has_unusual_steps(&self) -> bool {
+        self.known.iter().any(|known| known.is_after_unusual_step())
+    }
+
+    /// Finds out from the stars how far the sky turned in each step that isn't as long as usual, and which steps
+    /// they don't show. A rough model only confirms what the clock says.
+    fn check_unusual_steps(&mut self, sky: &Sky, exactness: Exactness) {
+        /// Behind so many spans that nobody can join, no more are tried.
+        const LOOK_BACK: usize = 4;
+        let mut parts: Vec<Vec<usize>> = Vec::new();
+        for (frame, known) in self.known.iter().enumerate() {
+            match parts.last_mut() {
+                _ if known.clock().is_none() => {}
+                Some(part) if !known.is_after_unusual_step() => part.push(frame),
+                _ => parts.push(vec![frame]),
+            }
+        }
+        self.unconfirmed.clear();
+        self.spans.clear();
+        for part in parts {
+            let (first, before) = (part[0], self.spans.iter().flatten().max().copied());
+            let Some(before) = before else {
+                self.spans.push(part);
+                continue;
+            };
+            let nearest = (0..self.spans.len()).rev().take(LOOK_BACK);
+            let joined = nearest
+                .filter_map(|span| {
+                    Some((
+                        span,
+                        self.missing(sky, exactness, &self.spans[span], &part)?,
+                    ))
+                })
+                .next();
+            let is_same_clock = self.known[before].clock() == self.known[first].clock();
+            let missing = joined.map_or_else(|| self.missing_by_clock(before, first), |(_, m)| m);
+            part.iter().for_each(|&frame| self.turned[frame] += missing);
+            let mut span = match joined {
+                Some((span, _)) => self.spans.remove(span),
+                None => {
+                    let assumed = if is_same_clock {
+                        Assumed::CameraClock
+                    } else {
+                        Assumed::UsualTime
+                    };
+                    self.unconfirmed.push((first, assumed));
+                    Vec::new()
+                }
+            };
+            span.extend(part);
+            self.spans.push(span);
+        }
+        // What is only assumed may be too long, but the sky never turns back.
+        let mut next = f64::INFINITY;
+        for (turned, known) in self.turned.iter_mut().zip(&self.known).rev() {
+            if *known != Known::No {
+                *turned = turned.min(next);
+                next = *turned;
+            }
+        }
+    }
+
+    /// By how much further the sky had turned by the second of two frames than it says now, if the clock is right.
+    fn missing_by_clock(&self, first: usize, second: usize) -> f64 {
+        let step = |turned: &[f64]| turned[second] - turned[first];
+        step(&self.by_clock) - step(&self.turned)
+    }
+
+    /// By how much further the sky had turned by all frames of `part` than it says now, so that their stars fit
+    /// those of an earlier span. `None` if they don't show it.
+    fn missing(
+        &self,
+        sky: &Sky,
+        exactness: Exactness,
+        span: &[usize],
+        part: &[usize],
+    ) -> Option<f64> {
+        /// How many frames on each side are compared, and how many next to the step are left out in one try after
+        /// the other. There may be clouds.
+        const SIDE: usize = 2;
+        const LEFT_OUT: [usize; 5] = [0, 2, 4, 8, 16];
+        /// How far the clock may be off without having been changed.
+        const ROUNDING: f64 = 1.5 * RADIANS_PER_SECOND;
+        /// How much longer than the clock shows a pause may have been: three hours.
+        const LONGER: f64 = 10_800.0 * RADIANS_PER_SECOND;
+        let (last, first) = (span[span.len() - 1], part[0]);
+        let is_same_clock = self.known[last].clock() == self.known[first].clock();
+        let by_clock = is_same_clock.then(|| self.missing_by_clock(last, first));
+        // The longer the step, the further off is a model that isn't quite right.
+        let share = match exactness {
+            Exactness::Rough => 0.03,
+            Exactness::Full => 0.002,
+        };
+        let tolerance = ROUNDING + share * (self.by_clock[first] - self.by_clock[last]);
+        let most = span.len().max(part.len());
+        LEFT_OUT.iter().filter(|&&out| out < most).find_map(|&out| {
+            let end = span.len().saturating_sub(out).max(SIDE.min(span.len()));
+            let start = out.min(part.len().saturating_sub(SIDE));
+            let before = &span[end.saturating_sub(SIDE)..end];
+            let after = &part[start..part.len().min(start + SIDE)];
+            let is_right = |&missing: &f64| {
+                let settled = self.settle(sky, before, after, missing);
+                settled.is_some_and(|settled| (settled - missing).abs() < tolerance)
+            };
+            let by_clock = by_clock.filter(is_right);
+            if by_clock.is_some() || exactness == Exactness::Rough {
+                return by_clock;
+            }
+            // After a full turn, all stars are back. A clock that shows a pause may be wrong too, but not by days.
+            let least = self.turned[last] - self.turned[first];
+            let shown = is_same_clock.then(|| self.by_clock[first] - self.by_clock[last]);
+            let longest = shown.map_or(TAU, |shown| (shown + LONGER).min(TAU));
+            self.search(sky, before, after, [least, least + longest])
+        })
+    }
+
+    /// Finds out from the stars how far the sky had turned by each frame without a time, each between its
+    /// neighbours.
+    fn place_frames_without_a_time(&mut self, sky: &Sky) {
+        const SIDE: usize = 2;
+        let mut placed: Vec<usize> = self.spans.iter().flatten().copied().collect();
+        placed.sort_unstable();
         for frame in 0..self.frames.len() {
             if self.known[frame] != Known::No {
                 continue;
             }
             let next = placed.partition_point(|&other| other < frame);
             let near = &placed[next.saturating_sub(SIDE)..(next + SIDE).min(placed.len())];
+            let earliest = next.checked_sub(1).map(|before| placed[before]);
+            let latest = placed.get(next).copied();
+            // The usual step from the frame before it, or to the one after it.
+            let neighbour = earliest.or(latest).expect("some frames have a time");
+            self.turned[frame] += self.missing_by_clock(neighbour, frame);
             let now = self.turned[frame];
-            let earliest = next
-                .checked_sub(1)
-                .map(|before| self.turned[placed[before]]);
-            let latest = placed.get(next).map(|&after| self.turned[after]);
             let range = [
-                earliest.map_or(-TAU, |earliest| earliest - now),
-                latest.map_or(TAU, |latest| latest - now),
+                earliest.map_or(-TAU, |earliest| self.turned[earliest] - now),
+                latest.map_or(TAU, |latest| self.turned[latest] - now),
             ];
-            let missing = self.search(sky, near, &[frame], range).unwrap_or(0.0);
-            self.turned[frame] += missing;
+            let missing = self.search(sky, near, &[frame], range);
+            if missing.is_none() {
+                self.unconfirmed.push((frame, Assumed::UsualTime));
+            }
+            self.turned[frame] += missing.unwrap_or(0.0).max(range[0]).min(range[1]);
             placed.insert(next, frame);
         }
-        self.make_whole_seconds_exact(sky);
-        let first = self.turned[0];
-        self.turned.iter_mut().for_each(|turned| *turned -= first);
+        self.unconfirmed.sort_unstable_by_key(|&(frame, _)| frame);
     }
 
     /// Cameras that don't write fractions of a second leave them out, so their times are up to a second early.
@@ -502,6 +712,7 @@ impl Evidence {
         const ROUNDS: usize = 3;
         const AWAY: [usize; 5] = [1, 2, 4, 8, 16];
         let by_clock = self.turned.clone();
+        let span_of = self.span_of_each();
         for _ in 0..ROUNDS {
             let exact = |frame: usize| {
                 if !self.known[frame].is_in_whole_seconds() {
@@ -510,6 +721,7 @@ impl Evidence {
                 let before = AWAY.iter().filter_map(|&away| frame.checked_sub(away));
                 let after = AWAY.iter().map(|&away| frame + away);
                 let others = before.chain(after.filter(|&other| other < self.frames.len()));
+                let others = others.filter(|&other| span_of[other] == span_of[frame]);
                 let said: Vec<_> = others
                     .filter_map(|other| {
                         let turn = self.turned[frame] - self.turned[other];
@@ -536,31 +748,21 @@ impl Evidence {
         frames: &[usize],
         range: [f64; 2],
     ) -> Option<f64> {
-        /// How close to a star is close enough, in pixels.
-        const REACH: f64 = 3.0;
-        let both: Vec<_> = (placed.iter())
-            .flat_map(|&first| frames.iter().map(move |&second| (first, second)))
+        let placed_stars: Vec<_> = placed
+            .iter()
+            .map(|&frame| (frame, self.directions(sky, frame)))
             .collect();
-        // How many stars fit, less those that would do so by chance, and how sure that is.
-        let area = self.size[0] * self.size[1];
         let fit_of = |missing: f64| {
-            let fits = both.iter().map(|&(first, second)| {
-                let turn = self.turned[second] - self.turned[first] + missing;
-                let there = &self.frames[second];
-                let stars = self.frames[first].places.iter().take(FOLLOWED);
-                let (mut fitting, mut all) = (0.0, 0.0);
-                for place in stars.filter_map(|&star| sky.moved(star, turn)) {
-                    let is_inside = (0..2).all(|i| (0.0..self.size[i]).contains(&place[i]));
-                    all += f64::from(is_inside);
-                    fitting += f64::from(is_inside && there.nearest(place, REACH).is_some());
-                }
-                let chance = all * there.places.len() as f64 * PI * REACH.powi(2) / area;
-                fitting - chance - 5.0 * chance.sqrt()
+            let fits = placed_stars.iter().flat_map(|(first, stars)| {
+                frames.iter().map(move |&second| {
+                    let turn = self.turned[second] - self.turned[*first] + missing;
+                    self.fit(sky, stars, turn, second)
+                })
             });
             fits.fold(f64::NEG_INFINITY, f64::max)
         };
         // A star far from the poles moves by about the focal length when the sky turns by 1.
-        let step = REACH / sky.lens.focal_length;
+        let step = FITS / sky.lens.focal_length;
         let steps = ((range[1] - range[0]).clamp(0.0, TAU) / step).ceil() as usize;
         let tried: Vec<_> = (0..=steps)
             .into_par_iter()
@@ -569,16 +771,68 @@ impl Evidence {
                 (fit_of(missing), missing)
             })
             .collect();
-        let best = tried.into_iter().max_by(|(a, _), (b, _)| a.total_cmp(b));
-        let (_, mut missing) = best.filter(|(fit, _)| *fit >= FEWEST_STARS as f64)?;
+        // Of several that fit equally well, the shortest.
+        let tried = tried.into_iter().rev();
+        let best = tried.max_by(|(a, _), (b, _)| a.total_cmp(b));
+        let (_, missing) = best.filter(|(fit, _)| *fit >= FEWEST_STARS as f64)?;
+        self.settle(sky, placed, frames, missing)
+    }
+
+    /// The directions of a frame's brightest stars.
+    fn directions(&self, sky: &Sky, frame: usize) -> Vec<Direction> {
+        let stars = self.frames[frame].places.iter().take(FOLLOWED);
+        stars.filter_map(|&star| sky.lens.direction(star)).collect()
+    }
+
+    /// How many of these stars are in another frame after the sky turned, less those that would be there by
+    /// chance, and how sure that is.
+    fn fit(&self, sky: &Sky, stars: &[Direction], turn: f64, frame: usize) -> f64 {
+        let there = &self.frames[frame];
+        let (mut fitting, mut all) = (0.0, 0.0);
+        let places = stars
+            .iter()
+            .filter_map(|&star| sky.lens.place(turned(star, sky.axis, turn)));
+        for place in places {
+            let is_inside = (0..2).all(|i| (0.0..self.size[i]).contains(&place[i]));
+            all += f64::from(is_inside);
+            fitting += f64::from(is_inside && there.nearest(place, FITS).is_some());
+        }
+        let area = self.size[0] * self.size[1];
+        let chance = all * there.places.len() as f64 * PI * FITS.powi(2) / area;
+        fitting - chance - 5.0 * chance.sqrt()
+    }
+
+    /// Makes such a missing turn exact. `None` if the stars don't fit it.
+    fn settle(
+        &self,
+        sky: &Sky,
+        placed: &[usize],
+        frames: &[usize],
+        mut missing: f64,
+    ) -> Option<f64> {
+        /// Of stars that are there by chance, half are further away than 2.1 pixels.
+        const TYPICAL: f64 = 1.2;
+        let both: Vec<_> = (placed.iter())
+            .flat_map(|&first| frames.iter().map(move |&second| [first, second]))
+            .collect();
+        let turn = |[first, second]: [usize; 2], missing: f64| {
+            self.turned[second] - self.turned[first] + missing
+        };
         for _ in 0..3 {
-            let corrections = both.iter().filter_map(|&(first, second)| {
-                let turn = self.turned[second] - self.turned[first] + missing;
-                self.correction(sky, first, second, turn)
+            let corrections = both.iter().filter_map(|&[first, second]| {
+                self.correction(sky, first, second, turn([first, second], missing))
             });
             missing += median(corrections)?;
         }
-        Some(missing)
+        // The camera may have been moved. Then no turn fits.
+        let fits = both.iter().any(|&[first, second]| {
+            let turn = turn([first, second], missing);
+            let seen_again = self.seen_again(sky, [first, second], turn, FOLLOWED, FITS);
+            let typical = median(seen_again.map(|pair| distance(pair.expected, pair.to)));
+            typical.is_some_and(|typical| typical < TYPICAL)
+                && self.fit(sky, &self.directions(sky, first), turn, second) >= FEWEST_STARS as f64
+        });
+        fits.then_some(missing)
     }
 
     /// How much further than by `turn` the sky really turned between two frames, by where their stars are.
@@ -702,10 +956,11 @@ impl Motion {
     }
 }
 
-/// Where a star will be next, from its last places: straight on after two of them, and on a curve after more.
-fn go_on(way: &[[f64; 2]], turned: &[f64]) -> [f64; 2] {
+/// Where a star will be next, from so many of its last places: straight on from two of them, and on a curve from
+/// three.
+fn go_on(way: &[[f64; 2]], turned: &[f64], places: usize) -> [f64; 2] {
     let next = turned[way.len()];
-    let first = way.len().saturating_sub(3);
+    let first = way.len().saturating_sub(places);
     let (places, turned) = (&way[first..], &turned[first..way.len()]);
     // Lagrange's formula for the curve through all of them.
     let share = |place: usize| {
@@ -723,14 +978,17 @@ fn go_on(way: &[[f64; 2]], turned: &[f64]) -> [f64; 2] {
 
 /// Leaves out what is at the same place in frames some minutes before or after: lamps and hot pixels. A few stars
 /// right next to the pole go too.
-fn without_those_that_stand_still(stars: &[Vec<Star>]) -> Vec<Stars> {
+fn without_those_that_stand_still(stars: &[Vec<Star>], usual_turn: f64) -> Vec<Stars> {
     const REACH: f64 = 1.0;
+    /// In five minutes, the sky turns this far.
+    const TURN: f64 = 1.25 / 180.0 * PI;
     let all: Vec<_> = stars
         .par_iter()
         .map(|stars| Stars::new(stars.iter().copied()))
         .collect();
     let last = stars.len() - 1;
-    let [near, far] = [5, 8].map(|away: usize| away.min(last / 2).max(1));
+    let near = ((TURN / usual_turn).ceil() as usize).max(5);
+    let [near, far] = [near, near.saturating_mul(8) / 5].map(|away| away.min(last / 2).max(1));
     (0..stars.len())
         .into_par_iter()
         .map(|frame| {

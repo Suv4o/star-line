@@ -111,16 +111,17 @@ pub fn stack(
             (done.expect("the processor has no trouble"), trouble)
         }
     };
+    let frames_used = names(&sequence.frames);
     let (sky_model, no_sky_model_because) = measure(&mut seconds.following_the_stars, || {
         let size = [picture.width, picture.height].map(f64::from);
-        match sky_model::find(&stars, &sequence.moments, size) {
+        match sky_model::find(&frames_used, &stars, &sequence.moments, size) {
             Ok(model) => (Some(model), None),
             Err(reason) => (None, Some(reason)),
         }
     });
     let report = Report {
         version: Report::VERSION,
-        frames_used: names(&sequence.frames),
+        frames_used,
         order: sequence.order,
         breaks: sequence.breaks,
         clock_changes: sequence.clock_changes,
