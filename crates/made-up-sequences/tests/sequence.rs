@@ -2,7 +2,7 @@ use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
 
-use made_up_sequences::{FileType, MadeUpSequence, Star};
+use made_up_sequences::{FileType, Lens, MadeUpSequence, Projection, Star, View};
 
 /// Two frames, a quarter of a sidereal day (21,541 s) apart, with one star 40 px right of the pole.
 fn quarter_turn() -> MadeUpSequence {
@@ -82,4 +82,64 @@ fn every_kind_of_file_carries_its_capture_time() {
         );
         assert_eq!(brightest_point(&files[0]), (100, 50), "{file_type:?}");
     }
+}
+
+/// Where a star is at the start and a quarter of a sidereal day later, for a camera with a lens of 100 px that
+/// looks at the point (200, 150). The star is `distance` degrees from the northern pole, to the right.
+fn seen_with(projection: Projection, north_pole: [f64; 3], distance: f64) -> [(f64, f64); 2] {
+    let lens = Lens {
+        projection,
+        focal_length: 100.0,
+        centre: (200.0, 150.0),
+        distortion: [0.0; 2],
+    };
+    let night = MadeUpSequence {
+        view: Some(View { north_pole, lens }),
+        ..Default::default()
+    };
+    let star = Star {
+        distance,
+        angle: 0.0,
+        colour: [1.0; 3],
+    };
+    [0.0, 21_541.022_6].map(|seconds| night.star_position(&star, seconds))
+}
+
+#[track_caller]
+fn assert_close(seen: [(f64, f64); 2], expected: [(f64, f64); 2]) {
+    for (seen, expected) in seen.iter().zip(expected) {
+        let distance = (seen.0 - expected.0).hypot(seen.1 - expected.1);
+        assert!(distance < 0.01, "{seen:?} instead of {expected:?}");
+    }
+}
+
+#[test]
+fn every_kind_of_lens_puts_stars_where_its_formula_says() {
+    let ahead = [0.0, 0.0, 1.0];
+    // 100 px times tan 45°, 2 tan 45°, 90° in radians, and 2 sin 45°. A quarter of a day later the star is above
+    // the pole.
+    for (projection, distance, radius) in [
+        (Projection::Rectilinear, 45.0, 100.0),
+        (Projection::Stereographic, 90.0, 200.0),
+        (Projection::Equidistant, 90.0, 157.08),
+        (Projection::Equisolid, 90.0, 141.42),
+    ] {
+        let seen = seen_with(projection, ahead, distance);
+        assert_close(seen, [(200.0 + radius, 150.0), (200.0, 150.0 - radius)]);
+    }
+}
+
+#[test]
+fn the_southern_sky_turns_clockwise() {
+    // The northern pole is right behind the camera, so 135° from it is 45° from the southern one.
+    let seen = seen_with(Projection::Rectilinear, [0.0, 0.0, -1.0], 135.0);
+
+    assert_close(seen, [(300.0, 150.0), (200.0, 250.0)]);
+}
+
+#[test]
+fn a_star_behind_the_camera_is_nowhere_in_the_picture() {
+    let [(x, y), _] = seen_with(Projection::Rectilinear, [0.0, 0.0, 1.0], 120.0);
+
+    assert!(x.is_infinite() && y.is_infinite(), "{x}, {y}");
 }

@@ -1,0 +1,72 @@
+//! What makes a night harder: dusk and clouds.
+
+use std::ops::Range;
+
+/// Daylight that is left when the sequence starts.
+#[derive(Clone, Debug)]
+pub struct Dusk {
+    /// The linear light it adds to the sky in the first frame. The sky is white where it reaches 1.
+    pub light: [f64; 3],
+    /// It halves over and over, each time after this many frames.
+    pub halves_after: f64,
+}
+
+/// How far clouds drift to the left from one frame to the next, in pixels.
+const DRIFT: f64 = 45.0;
+
+/// Clouds that drift over the picture. They hide the stars behind them and glow a little themselves.
+#[derive(Clone, Debug)]
+pub struct Clouds {
+    /// The frames that they are in.
+    pub frames: Range<u32>,
+    /// How much of the sky they cover, from 0 to 1.
+    pub cover: f64,
+    /// Their linear light where they are thick.
+    pub light: [f64; 3],
+}
+
+impl Dusk {
+    pub(crate) fn add_to(&self, light: &mut [[f64; 3]], frame: u32) {
+        let left = 0.5_f64.powf(f64::from(frame) / self.halves_after);
+        for pixel in light {
+            for (value, dusk) in pixel.iter_mut().zip(self.light) {
+                *value += left * dusk;
+            }
+        }
+    }
+}
+
+impl Clouds {
+    pub(crate) fn draw_over(&self, light: &mut [[f64; 3]], width: u32, frame: u32) {
+        for (place, pixel) in light.iter_mut().enumerate() {
+            let (x, y) = (place % width as usize, place / width as usize);
+            let thick = self.thickness(x as f64, y as f64, frame);
+            for (value, cloud) in pixel.iter_mut().zip(self.light) {
+                *value = (1.0 - thick) * *value + thick * cloud;
+            }
+        }
+    }
+
+    /// How much of the light behind it a cloud holds back, from 0 to 1. Waves of different lengths and directions
+    /// give big shapes with ragged edges. The big shapes drift. Small ones don't live as long as an exposure,
+    /// so every frame has new ones.
+    fn thickness(&self, x: f64, y: f64, frame: u32) -> f64 {
+        const BIG: [(f64, f64, f64); 3] = [
+            (0.011, 0.007, 1.0),
+            (-0.006, 0.016, 0.9),
+            (0.031, -0.023, 0.5),
+        ];
+        const SMALL: [(f64, f64, f64); 3] =
+            [(0.052, 0.061, 0.3), (-0.17, 0.12, 0.15), (0.29, 0.33, 0.1)];
+        let frame = f64::from(frame);
+        let wave = |(across, down, height): (f64, f64, f64), start: f64| {
+            height * (across * x + down * y + start).sin()
+        };
+        let big = BIG.map(|one| wave(one, 40.0 * one.2 + one.0 * DRIFT * frame));
+        // Any numbers do that don't follow each other evenly.
+        let small = SMALL.map(|one| wave(one, 100.0 * one.2 * frame * frame));
+        let sum: f64 = big.into_iter().chain(small).sum();
+        // The sum is between -2.95 and 2.95. The edges are soft.
+        (sum / 0.8 + 8.0 * (self.cover - 0.5) + 0.5).clamp(0.0, 1.0)
+    }
+}

@@ -8,6 +8,7 @@ use std::slice;
 use exif::{Context, Field, Rational, SRational, Tag, Value};
 
 use crate::photo::{Photo, field, text, tiff};
+use crate::random::Random;
 
 /// The camera that takes the photos. Only RAW files show more of it than its maker and model.
 #[derive(Clone, Debug)]
@@ -91,7 +92,7 @@ impl Camera {
         // The most sensitive colour is fully exposed first.
         let strongest = white.into_iter().fold(0.0, f64::max);
         let range = f64::from(self.white_level) - f64::from(black);
-        let mut noise = Noise::new(photo.number);
+        let mut noise = Random::new(photo.number);
         let (width, height) = (
             photo.width + 2 * self.border,
             photo.height + 2 * self.border,
@@ -103,7 +104,7 @@ impl Camera {
             let seen = see(photo.light[at as usize]);
             for &colour in self.mosaic.colours(x, y) {
                 let signal = seen[usize::from(colour)] / strongest * range;
-                let value = f64::from(black) + signal + self.noise * noise.next();
+                let value = f64::from(black) + signal + self.noise * noise.gaussian();
                 let value = value.round().clamp(0.0, f64::from(self.white_level));
                 values.extend((value as u16).to_le_bytes());
             }
@@ -195,29 +196,4 @@ fn fractions(values: [f64; 3]) -> Value {
         denom: 1_000_000,
     };
     Value::Rational(values.map(fraction).to_vec())
-}
-
-/// Random numbers that are the same on every computer: Gaussian, with a sigma of 1.
-struct Noise(u64);
-
-impl Noise {
-    fn new(seed: u32) -> Self {
-        Self(u64::from(seed))
-    }
-
-    /// Between 0 and 1, never 0 (the SplitMix64 generator).
-    fn uniform(&mut self) -> f64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut bits = self.0;
-        bits = (bits ^ (bits >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        bits = (bits ^ (bits >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        bits ^= bits >> 31;
-        ((bits >> 11) as f64 + 0.5) / (1u64 << 53) as f64
-    }
-
-    /// The Box-Muller transform.
-    fn next(&mut self) -> f64 {
-        let (size, turn) = (self.uniform(), self.uniform());
-        (-2.0 * size.ln()).sqrt() * (std::f64::consts::TAU * turn).cos()
-    }
 }
