@@ -1,6 +1,7 @@
 //! Star Line's command-line tool: a thin layer over the engine.
 
 use std::fs;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 
 use anyhow::Context;
@@ -23,7 +24,8 @@ enum Command {
     Stack {
         /// The folder with the photos, or a project file. Nothing in the photo folder is changed
         input: PathBuf,
-        /// The folder for the results: stack.tif and report.json. Earlier results in it are replaced
+        /// The folder for the results: stack.tif and report.json, and paths.tif if you ask for it. Earlier
+        /// results in it are replaced
         #[arg(long, value_name = "FOLDER")]
         out: PathBuf,
         /// What has to do the work. Without this, the graphics card does it if there is one, and
@@ -75,6 +77,14 @@ fn main() -> anyhow::Result<()> {
     }
     picture.write_tiff(&out.join("stack.tif"))?;
     report.write(&out.join("report.json"))?;
+    // Paths from an earlier stack don't belong to this one.
+    let paths = out.join("paths.tif");
+    match fs::remove_file(&paths) {
+        Err(reason) if reason.kind() != ErrorKind::NotFound => {
+            return Err(reason).with_context(|| format!("can't replace {}", paths.display()));
+        }
+        _ => {}
+    }
 
     println!(
         "Stacked {} frames in {:.1} s on {}. The picture and the report are in {}",
@@ -119,14 +129,14 @@ fn main() -> anyhow::Result<()> {
         );
         if draw_paths {
             model.draw_paths(&mut picture);
-            picture.write_tiff(&out.join("paths.tif"))?;
+            picture.write_tiff(&paths)?;
             println!("The paths it predicts are drawn in paths.tif");
         }
     }
     if let Some(reason) = report.no_sky_model_because {
         let reason = match reason {
             NoSkyModel::TooFewFrames => "it takes at least 3 frames",
-            NoSkyModel::NoCaptureTimes => "the photos don't say when they were taken",
+            NoSkyModel::NoCaptureTimes => "too few photos say when they were taken",
             NoSkyModel::TooFewStars => "too few stars can be followed from frame to frame",
         };
         println!(

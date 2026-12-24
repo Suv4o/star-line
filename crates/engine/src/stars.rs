@@ -7,8 +7,7 @@
 use libraw::{Layout, Turn};
 
 use crate::photo::{FinishedFrame, Frame};
-use crate::raw::{RawFrame, colour_at};
-use crate::srgb;
+use crate::raw::RawFrame;
 
 /// A spot of light that may be a star.
 #[derive(Clone, Copy, Debug)]
@@ -29,6 +28,9 @@ const LEAST_STRENGTH: f32 = 6.0;
 /// The least noise that is assumed, as light. Pictures without any would otherwise be full of spots.
 const LEAST_NOISE: f32 = 2e-5;
 
+/// Photos that are less wide or high than this many points show no sky worth looking at.
+const SMALLEST: usize = 4 * BLOCK;
+
 /// Finished photos at least this wide or high are looked at in cells of two by two points, like RAW files.
 const LARGE: usize = 3000;
 
@@ -44,19 +46,25 @@ struct Cells {
     light: Vec<f32>,
 }
 
-/// The most memory this takes for each value or point of a frame, in bytes.
-pub(crate) const MEMORY_PER_POINT: usize = 2;
+/// About how many bytes it takes to find the stars of a photo with so many points.
+pub(crate) fn memory_for(points: usize, is_raw: bool) -> usize {
+    // Two copies of the light, and a mark for what stands out.
+    const PER_CELL: usize = 9;
+    let is_large = is_raw || points >= LARGE * LARGE;
+    let cells = if is_large { points / 4 } else { points };
+    cells.saturating_mul(PER_CELL)
+}
 
 /// Finds the brightest stars of a frame, the brightest first. `turn` is how the picture is turned upright.
 pub(crate) fn find(frame: &Frame, turn: Turn) -> Vec<Star> {
     let (width, height) = frame.size();
+    if width.min(height) < SMALLEST {
+        return Vec::new();
+    }
     let mut cells = match frame {
         Frame::Raw(frame) => Cells::from_raw(frame),
         Frame::Finished(frame) => Cells::from_finished(frame),
     };
-    if cells.width < 2 * BLOCK || cells.height < 2 * BLOCK {
-        return Vec::new();
-    }
     cells.take_away_the_sky();
     cells.smooth();
     let noise = cells.noise();
@@ -94,25 +102,18 @@ impl Cells {
         let crop = frame.crop;
         let (width, height) = (crop.width / POINTS, crop.height / POINTS);
         let per_point = frame.values_per_point;
-        let has_all_colours = matches!(frame.layout, Layout::AllColours);
         // The green one of three.
-        let (colours, green) = if has_all_colours { (3, 1) } else { (1, 0) };
-
-        // For each point of a row, the black level and what makes light of a value, which is 0 where there is no
-        // green. The rows of a mosaic repeat, so there are only a few kinds.
-        let levels = &frame.levels;
-        let kinds: Vec<(Vec<f32>, Vec<f32>)> = (0..levels.rows)
-            .map(|row| {
-                let level = |x: usize| {
-                    let column = (crop.left + x) % levels.columns;
-                    let [black, strength] = levels.black_and_strength
-                        [(row * levels.columns + column) * colours + green];
-                    let is_green = has_all_colours || colour_at(frame.layout, row, column) == 1;
-                    (black, if is_green { strength } else { 0.0 })
-                };
-                (0..width * POINTS).map(level).unzip()
-            })
-            .collect();
+        let green = if let Layout::AllColours = frame.layout {
+            1
+        } else {
+            0
+        };
+        // The rows start again after a while, in most cameras after 8. A damaged file can say that they hardly
+        // ever do, so only a few are kept.
+        const KEPT: usize = 64;
+        let columns = crop.left..crop.left + width * POINTS;
+        let levels_of = |row| (frame.levels).of_green(frame.layout, row, columns.clone());
+        let kept: Vec<_> = (0..frame.levels.rows.min(KEPT)).map(levels_of).collect();
 
         let mut light = vec![0.0; width * height];
         let mut greens = vec![0.0_f32; width];
@@ -127,7 +128,14 @@ impl Cells {
                     only_green.extend(values.chunks_exact(per_point).map(|point| point[green]));
                     values = &only_green;
                 }
-                let (blacks, strengths) = &kinds[row % levels.rows];
+                let others;
+                let (blacks, strengths) = match kept.get(row % frame.levels.rows) {
+                    Some(levels) => levels,
+                    None => {
+                        others = levels_of(row);
+                        &others
+                    }
+                };
                 let (values, _) = values.as_chunks::<POINTS>();
                 let (blacks, _) = blacks.as_chunks::<POINTS>();
                 let (strengths, _) = strengths.as_chunks::<POINTS>();
@@ -158,15 +166,12 @@ impl Cells {
         let is_large = frame.width.max(frame.height) >= LARGE;
         let points = if is_large { 2 } else { 1 };
         let (width, height) = (frame.width / points, frame.height / points);
-        let green = |x: usize, y: usize| {
-            srgb::decode(frame.values[(y * frame.width + x) * frame.values_per_point + 1])
-        };
         let mut light = Vec::with_capacity(width * height);
         for y in 0..height {
             light.extend((0..width).map(|x| {
                 let (left, top) = (x * points, y * points);
                 let sum: f32 = (0..points * points)
-                    .map(|place| green(left + place % points, top + place / points))
+                    .map(|place| frame.green_light(left + place % points, top + place / points))
                     .sum();
                 sum / (points * points) as f32
             }));

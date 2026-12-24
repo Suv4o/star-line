@@ -3,6 +3,7 @@
 //! The steps from [`RawFrame`] to light are here twice: for the processor, and in `graphics_card.wgsl` for
 //! the graphics card.
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use libraw::{Crop, Details, Layout, Raw, Turn, Values};
@@ -155,6 +156,27 @@ impl Levels {
             columns,
             black_and_strength,
         }
+    }
+
+    /// The black level and what to multiply by, for the green light of each column in one row. That is 0 where no
+    /// green is recorded.
+    pub fn of_green(
+        &self,
+        layout: Layout,
+        row: usize,
+        columns: Range<usize>,
+    ) -> (Vec<f32>, Vec<f32>) {
+        let (row, first) = (row % self.rows, row % self.rows * self.columns);
+        let green = |column: usize| {
+            let column = column % self.columns;
+            if let Layout::AllColours = layout {
+                return self.black_and_strength[(first + column) * 3 + 1].into();
+            }
+            let [black, strength] = self.black_and_strength[first + column];
+            let is_green = colour_at(layout, row, column) == 1;
+            (black, if is_green { strength } else { 0.0 })
+        };
+        columns.map(green).unzip()
     }
 
     /// The light of the values in one row, of which each point has `per_point`. If there are more values

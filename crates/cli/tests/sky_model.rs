@@ -618,7 +618,7 @@ fn photos_that_dont_say_when_they_were_taken_get_no_model() {
         "a night without times",
         photos.path(),
         "no_capture_times",
-        "No sky model, because the photos don't say when they were taken",
+        "No sky model, because too few photos say when they were taken",
     );
 }
 
@@ -684,6 +684,13 @@ fn the_paths_are_drawn_over_the_trails() {
         assert!(is_on_a_path[place], "there is no star's path at {x}, {y}");
         points += 1;
     }
+    // A line covers the point below its middle completely, and those beside it only a little.
+    let is_green = |[red, green, blue]: [f32; 3]| green > 1.5 * red && green > 1.5 * blue;
+    let green = drawn.pixels().filter(|point| is_green(point.0)).count();
+    assert!(
+        green > points as usize / 2,
+        "{green} of {points} points are green"
+    );
     // Half of each path is left open, so that the trail can be seen.
     println!("{points} points for {stars_in_the_picture} stars, {share} of the picture");
     assert!(points > 40 * stars_in_the_picture, "{points} points");
@@ -735,4 +742,66 @@ fn years_between_two_photos_are_no_trouble() {
     assert!(out.path().join("paths.tif").exists());
     let seconds = started.elapsed().as_secs();
     assert!(seconds < 60, "it took {seconds} s");
+}
+
+#[test]
+fn paths_from_an_earlier_stack_dont_stay_next_to_a_new_one() {
+    let night = night(View {
+        north_pole: [0.2, -0.35, 0.9],
+        lens: wide_angle(),
+    });
+    let out = tempfile::tempdir().unwrap();
+    let photos = tempfile::tempdir().unwrap();
+    night.write(photos.path(), FileType::Tiff8).unwrap();
+    let two_frames = tempfile::tempdir().unwrap();
+    let short = MadeUpSequence { frames: 2, ..night };
+    short.write(two_frames.path(), FileType::Tiff8).unwrap();
+
+    let paths = out.path().join("paths.tif");
+    for (options, photos) in [
+        (&[][..], &photos),                   // nobody wants them
+        (&["--draw-paths"][..], &two_frames), // there is no model
+    ] {
+        assert!(
+            stack(&["--draw-paths"], photos.path(), out.path())
+                .status
+                .success()
+        );
+        fs::write(&paths, "from an earlier stack").unwrap();
+        assert!(stack(options, photos.path(), out.path()).status.success());
+        assert!(!paths.exists(), "{options:?}");
+    }
+}
+
+#[test]
+fn photos_of_any_size_can_be_stacked() {
+    for (width, height) in [
+        (1, 1),
+        (1, 40),
+        (40, 1),
+        (2, 40),
+        (31, 32),
+        (32, 32),
+        (33, 65),
+    ] {
+        for file_type in [FileType::Raw, FileType::Tiff8] {
+            let night = MadeUpSequence {
+                width,
+                height,
+                frames: 3,
+                // LibRaw refuses smaller files, but the picture in them can have any size.
+                camera: Camera {
+                    border: 32,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let photos = tempfile::tempdir().unwrap();
+            let out = tempfile::tempdir().unwrap();
+            night.write(photos.path(), file_type).unwrap();
+            let output = stack(&["--draw-paths"], photos.path(), out.path());
+            let failed = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{width} × {height}: {failed}");
+        }
+    }
 }

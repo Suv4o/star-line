@@ -168,13 +168,14 @@ impl Reader {
 
     /// About how many bytes it takes to read one photo and to measure its stars.
     pub fn memory_for_one(&self) -> usize {
-        let (values, bytes) = match self {
+        let (values, bytes, is_raw) = match self {
             // Two bytes for each value, in LibRaw's memory and in ours.
-            Reader::Raw(sequence) => (sequence.most_values, 4),
+            Reader::Raw(sequence) => (sequence.most_values, 4, true),
             // Up to eight bytes for each point, and twice while they are decoded.
-            Reader::Finished { most_points } => (*most_points, 16),
+            Reader::Finished { most_points } => (*most_points, 16, false),
         };
-        values.saturating_mul(bytes + stars::MEMORY_PER_POINT)
+        let for_stars = stars::memory_for(values, is_raw);
+        values.saturating_mul(bytes).saturating_add(for_stars)
     }
 
     pub fn read(&self, file: &Path) -> Result<Frame, Error> {
@@ -221,6 +222,11 @@ impl Frame {
 }
 
 impl FinishedFrame {
+    /// The green light at one point, developed on its own.
+    pub fn green_light(&self, x: usize, y: usize) -> f32 {
+        srgb::decode(self.values[(y * self.width + x) * self.values_per_point + 1])
+    }
+
     fn read(file: &Path) -> Result<Self, Error> {
         let photo = decode(file).map_err(|reason| Error::Photo {
             file: file.to_owned(),
