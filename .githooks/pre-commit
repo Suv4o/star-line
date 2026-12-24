@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# Star Line pre-commit guard: blocks RAW files and anything over 5 MB.
+# Star Line pre-commit guard: blocks RAW files, anything over 5 MB, and pictures that still hold what the
+# camera wrote into them, which can be the place, a name or a serial number.
 # Enable once per clone:  git config core.hooksPath .githooks
 set -euo pipefail
 
 max_bytes=$((5 * 1024 * 1024))
 raw_re='\.(nef|nrw|dng|cr2|cr3|crw|arw|srf|sr2|raf|orf|rw2|rwl|pef|srw|x3f|3fr|fff|iiq|mos|kdc|dcr|erf|mef|mrw|gpr)$'
+picture_re='\.(jpe?g|png|webp|avif|heic)$'
+hidden_re='Exif|eXIf|EXIF|ns\.adobe\.com/xap|XML:com\.adobe\.xmp|Photoshop 3\.0' # EXIF, XMP and IPTC
 fail=0
 
 while IFS= read -r -d '' f; do
@@ -13,6 +16,12 @@ while IFS= read -r -d '' f; do
     echo "pre-commit: RAW file staged: $f (RAW files never go in git)" >&2
     fail=1
     continue
+  fi
+  # `grep -q` would stop early, and `pipefail` would take that for "nothing found".
+  if [[ $lower =~ $picture_re ]] && git cat-file blob ":$f" | LC_ALL=C grep -acE "$hidden_re" >/dev/null; then
+    echo "pre-commit: $f still holds details from a camera or a program" >&2
+    echo "pre-commit: for a JPEG, remove them with: jpegtran -copy none -outfile clean.jpg picture.jpg" >&2
+    fail=1
   fi
   size=$(git cat-file -s ":$f" 2>/dev/null || echo 0)
   if (( size > max_bytes )); then

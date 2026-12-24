@@ -32,7 +32,7 @@ Outside the loop, `/research` writes a note that cites a primary source for ever
      ```
 
    - Codex, GitHub Copilot, Gemini CLI and other agents: follow the [skills README](https://github.com/mattpocock/skills#installation-30-second-setup).
-2. After cloning, turn on the repo's git hooks, which block RAW files, anything over 5 MB and commit messages without one of our types:
+2. After cloning, turn on the repo's git hooks, which block RAW files, anything over 5 MB, pictures with EXIF and commit messages without one of our types:
 
    ```bash
    git config core.hooksPath .githooks
@@ -137,7 +137,7 @@ Any PR that changes image processing includes before/after output from the test 
 - Which sequence and frames were used, and with what settings.
 - What you saw, in a sentence or two: what changed, what stayed the same, and anything that now looks wrong.
 - Processing time before and after, if it changed.
-- Small JPEGs only, with EXIF and GPS stripped (for example `exiftool -all= crop.jpg`).
+- Small JPEGs only, with EXIF and GPS stripped (`jpegtran -copy none -outfile clean.jpg crop.jpg`, or `exiftool -all= crop.jpg`). The pre-commit hook blocks others.
 - Photographers decide which of their photos to publish. A coding agent prepares the pictures, asks which ones may be published, and attaches those when it opens the PR (`gh pr create --attach`). Pictures of made-up sequences are free to use.
 
 ## Code style
