@@ -3,12 +3,15 @@
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread;
 use std::time::Instant;
 
 use made_up_sequences::{
     Camera, Clouds, Details, Dusk, FileType, Foreground, Lamp, Lens, MadeUpSequence, Projection,
-    Star, Turned, View,
+    Random, Star, Turned, View,
 };
+use serde_json::json;
 
 /// Clear skies over a picture of 1200 × 800 px, for 80 minutes.
 fn night(view: View) -> MadeUpSequence {
@@ -113,15 +116,13 @@ impl Model {
     fn moved(&self, point: (f64, f64), degrees: f64) -> (f64, f64) {
         let (x, y) = (point.0 - self.centre[0], point.1 - self.centre[1]);
         let radius = x.hypot(y);
-        // Find the angle by halving, because the distortion has no formula for the way back.
-        let (mut low, mut high) = (
-            0.0,
-            if self.projection == "rectilinear" {
-                1.5
-            } else {
-                2.5
-            },
-        );
+        // Find the angle by halving, because the distortion has no formula for the way back. Far outside the
+        // picture, it would bring stars back in.
+        let mut high = 0.0;
+        while self.radius(high) < radius {
+            high += 0.01;
+        }
+        let mut low = 0.0;
         for _ in 0..60 {
             let middle = (low + high) / 2.0;
             if self.radius(middle) < radius {
@@ -204,7 +205,8 @@ fn assert_model_is_right(report: &serde_json::Value, night: &MadeUpSequence) {
 
     assert_eq!(model.turned_degrees.len(), night.frames as usize);
     for (frame, turned) in model.turned_degrees.iter().enumerate() {
-        let known = 360.0 * night.capture_time(frame as u32) / 86_164.090_5;
+        let known = night.middle(frame as u32) - night.middle(0);
+        let known = 360.0 * known / 86_164.090_5;
         assert!(
             (turned - known).abs() < 0.01,
             "frame {frame}: {turned}° instead of {known}°"
@@ -216,12 +218,11 @@ fn assert_model_is_right(report: &serde_json::Value, night: &MadeUpSequence) {
 #[track_caller]
 fn assert_stars_are_where_it_puts_them(report: &serde_json::Value, night: &MadeUpSequence) {
     let model = Model::of(report, night);
-    let middle = |frame: u32| night.capture_time(frame) + night.exposure_seconds / 2.0;
     let last = night.frames - 1;
     let (mut stars, mut worst) = (0, 0.0_f64);
     for star in &night.stars {
         for (from, to) in [(0, 1), (0, last / 3), (last / 2, last), (0, last)] {
-            let places = [from, to].map(|frame| night.star_position(star, middle(frame)));
+            let places = [from, to].map(|frame| night.star_position(star, night.middle(frame)));
             let inside = |(x, y): (f64, f64)| {
                 (0.0..f64::from(night.width)).contains(&x)
                     && (0.0..f64::from(night.height)).contains(&y)
@@ -269,7 +270,77 @@ fn the_pole_the_rotation_and_a_wide_angle_lens_are_found_from_the_stars() {
 
 #[test]
 fn the_southern_sky_is_followed_too() {
-    assert_found([-0.3, 0.35, -0.9], wide_angle());
+    let report = assert_found([-0.3, 0.35, -0.9], wide_angle());
+
+    // The southern pole is in the picture. By hand: 570 px times 0.3 / 0.9 and -0.35 / 0.9 from the lens's
+    // centre, drawn in by 1.2 % by the distortion.
+    let pole: [f64; 2] = serde_json::from_value(report["sky_model"]["pole"].clone()).unwrap();
+    let off = (pole[0] - 792.7).hypot(pole[1] - 176.0);
+    assert!(off < 1.0, "the pole is at {pole:?}");
+}
+
+#[test]
+fn a_few_minutes_with_a_normal_lens_are_enough() {
+    // Like 50 mm on a full-frame camera. In so short a time, its distortion looks a little like a fisheye.
+    let lens = Lens {
+        projection: Projection::Rectilinear,
+        focal_length: 1667.0,
+        centre: (603.0, 398.0),
+        distortion: [-0.07, -0.02],
+    };
+    let mut night = night(View {
+        north_pole: [-0.56, -0.57, 0.60],
+        lens,
+    });
+    night.stars = Star::all_over_the_sky(20_000, 0.02, 1);
+    (night.frames, night.exposure_seconds) = (4, 60.0);
+    let report = report(&night, FileType::Tiff16);
+    let lens = &report["sky_model"]["lens"];
+    assert_eq!(lens["projection"], "rectilinear", "{report}");
+    assert_stars_are_where_it_puts_them(&report, &night);
+}
+
+#[test]
+fn stars_that_hardly_move_from_frame_to_frame_are_followed() {
+    // In one step of 6 seconds, a star moves by at most a quarter of a pixel.
+    let mut night = night(View {
+        north_pole: [0.2, -0.35, 0.9],
+        lens: wide_angle(),
+    });
+    (night.frames, night.exposure_seconds, night.dead_seconds) = (100, 5.0, 1.0);
+    let report = report(&night, FileType::Tiff16);
+    assert_stars_are_where_it_puts_them(&report, &night);
+}
+
+#[test]
+fn longer_exposures_in_between_dont_throw_the_model_off() {
+    let mut night = night(View {
+        north_pole: [0.2, -0.35, 0.9],
+        lens: wide_angle(),
+    });
+    // The middles of two exposures are further apart where they get longer.
+    night.exposure_seconds = 20.0;
+    night.later_exposures = Some((20, 180.0));
+    let report = report(&night, FileType::Tiff16);
+    assert_model_is_right(&report, &night);
+    assert_stars_are_where_it_puts_them(&report, &night);
+}
+
+#[test]
+fn the_typical_error_is_how_far_off_stars_really_are() {
+    for trembling in [0.4, 1.2] {
+        let mut night = night(View {
+            north_pole: [0.2, -0.35, 0.9],
+            lens: wide_angle(),
+        });
+        night.trembling = trembling;
+        let report = report(&night, FileType::Tiff16);
+        let typical = report["sky_model"]["typical_error"].as_f64().unwrap();
+        assert!(
+            (typical - trembling).abs() < 0.05,
+            "{typical:.2} px instead of {trembling} px"
+        );
+    }
 }
 
 #[test]
@@ -374,7 +445,7 @@ fn night_over_land() -> MadeUpSequence {
     }
 }
 
-/// The first five frames are almost white, and the last light is gone after about twenty.
+/// The lower half of the first five frames is almost white, and the last light is gone after about twenty.
 fn dusk() -> Option<Dusk> {
     Some(Dusk {
         light: [2.0, 2.2, 3.0],
@@ -479,6 +550,17 @@ const TOO_FEW_STARS: &str = "No sky model, because too few stars can be followed
 fn a_sequence_with_too_few_stars_still_stacks_and_says_so() {
     let clear = night_over_land();
     let few = clear.stars.iter().take(20).cloned().collect(); // 3 of them are in the picture
+    // They would do for a model, but one that is several pixels off by the end of the night.
+    let is_in_the_picture = |star: &&Star| {
+        [0, 39].iter().all(|&frame| {
+            let (x, y) = clear.star_position(star, clear.middle(frame));
+            (20.0..1180.0).contains(&x) && (20.0..500.0).contains(&y)
+        })
+    };
+    let bright = |star: &&Star| star.colour[1] > 0.1;
+    let seven = clear.stars.iter().filter(bright).filter(is_in_the_picture);
+    let seven: Vec<_> = seven.take(7).cloned().collect();
+    assert_eq!(seven.len(), 7);
     let overcast = vec![Clouds {
         frames: 0..40,
         cover: 1.0,
@@ -489,6 +571,13 @@ fn a_sequence_with_too_few_stars_still_stacks_and_says_so() {
             "a few stars",
             MadeUpSequence {
                 stars: few,
+                ..clear.clone()
+            },
+        ),
+        (
+            "seven stars",
+            MadeUpSequence {
+                stars: seven,
                 ..clear.clone()
             },
         ),
@@ -588,6 +677,190 @@ fn the_stars_tell_how_long_a_pause_was_when_the_clock_doesnt() {
     assert_eq!(report["clock_changes"].as_array().unwrap().len(), 1);
     assert_model_is_right(&report, &night);
     assert_stars_are_where_it_puts_them(&report, &night);
+}
+
+#[test]
+fn the_stars_are_believed_when_somebody_set_the_clock_in_between() {
+    // The camera went on without a pause, so the new time looks like one, or like a hurry.
+    for seconds in [-60.0, 5.0, 30.0, 60.0, 600.0, 3600.0] {
+        let night = night(View {
+            north_pole: [0.2, -0.35, 0.9],
+            lens: wide_angle(),
+        });
+        let report = report_with(&night, FileType::Tiff16, |frame, details| {
+            if frame >= 20 {
+                *details.clock.as_mut().unwrap() += seconds;
+            }
+        });
+        eprintln!("The clock is changed by {seconds} s"); // shown if it fails
+        assert_model_is_right(&report, &night);
+        assert_stars_are_where_it_puts_them(&report, &night);
+        assert_eq!(report["sky_model"]["unconfirmed_steps"], json!([]));
+    }
+}
+
+#[test]
+fn a_real_pause_is_confirmed_by_the_stars() {
+    let mut night = night(View {
+        north_pole: [0.2, -0.35, 0.9],
+        lens: wide_angle(),
+    });
+    night.pauses = vec![(7, 45.0), (15, 1000.0), (31, 7200.0)];
+    let report = report(&night, FileType::Tiff16);
+    assert_model_is_right(&report, &night);
+    assert_stars_are_where_it_puts_them(&report, &night);
+    assert_eq!(report["sky_model"]["unconfirmed_steps"], json!([]));
+}
+
+#[test]
+fn clouds_dont_hide_how_long_a_pause_was() {
+    // The clouds come before the pause and leave after it.
+    let mut night = night(View {
+        north_pole: [0.2, -0.35, 0.9],
+        lens: wide_angle(),
+    });
+    night.pauses = vec![(20, 1000.0)];
+    night.clouds = vec![Clouds {
+        frames: 18..22,
+        cover: 1.0,
+        light: [0.10, 0.08, 0.06],
+    }];
+    let report = report_with(&night, FileType::Tiff16, |frame, details| {
+        if frame >= 20 {
+            *details.clock.as_mut().unwrap() -= 3600.0;
+        }
+    });
+    assert_model_is_right(&report, &night);
+    assert_stars_are_where_it_puts_them(&report, &night);
+}
+
+#[test]
+fn the_report_says_where_neither_the_clock_nor_the_stars_tell_the_time() {
+    let mut night = night(View {
+        north_pole: [0.2, -0.35, 0.9],
+        lens: wide_angle(),
+    });
+    // The clouds stay.
+    night.clouds = vec![Clouds {
+        frames: 18..40,
+        cover: 1.0,
+        light: [0.10, 0.08, 0.06],
+    }];
+    night.pauses = vec![(20, 1000.0)];
+    for (seconds, assumed, message) in [
+        (-3600.0, "usual_time", "so the usual time is assumed"),
+        (0.0, "camera_clock", "so the camera's clock is believed"),
+    ] {
+        let photos = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let change = |frame, details: &mut Details| {
+            if frame >= 20 {
+                *details.clock.as_mut().unwrap() += seconds;
+            }
+        };
+        night
+            .write_with(photos.path(), FileType::Tiff16, change)
+            .unwrap();
+        let output = stack(&[], photos.path(), out.path());
+        let said = String::from_utf8_lossy(&output.stdout);
+        let text = fs::read_to_string(out.path().join("report.json")).unwrap();
+        let report: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            report["sky_model"]["unconfirmed_steps"],
+            json!([{"between": ["frame-0020.tif", "frame-0021.tif"], "assumed": assumed}])
+        );
+        let expected = format!(
+            "The stars don't show how long it was from frame-0020.tif to frame-0021.tif, {message}"
+        );
+        assert!(said.contains(&expected), "{said}");
+    }
+}
+
+#[test]
+fn a_wrong_time_is_never_called_certain() {
+    const NIGHTS: u32 = 30;
+    let next = AtomicU32::new(0);
+    let work = || {
+        let mut certain = 0;
+        loop {
+            let number = next.fetch_add(1, Ordering::Relaxed);
+            if number >= NIGHTS {
+                return certain;
+            }
+            certain += u32::from(is_certain_and_right(number));
+        }
+    };
+    let certain: u32 = thread::scope(|scope| {
+        let workers: Vec<_> = (0..4).map(|_| scope.spawn(work)).collect();
+        let certain = workers.into_iter().map(|worker| worker.join().unwrap());
+        certain.sum()
+    });
+    assert!(
+        certain > NIGHTS / 2,
+        "only {certain} of {NIGHTS} are certain"
+    );
+}
+
+/// Draws a night with pauses, clouds and a clock that somebody changes, all by chance. Returns whether the report
+/// is certain of all times, and fails if one of them is wrong then.
+fn is_certain_and_right(number: u32) -> bool {
+    let mut random = Random::new(number);
+    let frames = 12 + random.below(20);
+    let anywhere = |random: &mut Random| 1 + random.below(frames - 1);
+    let mut night = night(View {
+        north_pole: [(); 3].map(|()| random.between(-1.0, 1.0)),
+        lens: wide_angle(),
+    });
+    night.frames = frames;
+    night.exposure_seconds = random.between(20.0, 180.0);
+    night.pauses = (0..random.below(3))
+        .map(|_| (anywhere(&mut random), random.between(1.0, 2000.0)))
+        .collect();
+    night.clouds = (0..random.below(3))
+        .map(|_| {
+            let first = anywhere(&mut random);
+            Clouds {
+                frames: first..first + 1 + random.below(8),
+                cover: random.between(0.4, 1.0),
+                light: [0.10, 0.08, 0.06],
+            }
+        })
+        .collect();
+    let changes: Vec<_> = (0..random.below(3))
+        .map(|_| (anywhere(&mut random), random.between(-4000.0, 4000.0)))
+        .collect();
+    let report = report_with(&night, FileType::Tiff16, |frame, details| {
+        // The order they were taken in is known, whatever the clock says.
+        details.shutter_count = Some(5000 + frame);
+        for (from, seconds) in &changes {
+            if frame >= *from {
+                *details.clock.as_mut().unwrap() += seconds;
+            }
+        }
+    });
+    let model = &report["sky_model"];
+    if model.is_null() || model["unconfirmed_steps"] != json!([]) {
+        return false;
+    }
+    let off = worst_time(&report, &night);
+    // In 3 seconds, a star moves by up to 0.13 px.
+    assert!(
+        off < 3.0,
+        "{off:.0} s off in night {number}: the clock is changed by {changes:?}, pauses {:?}, clouds {:?}: {model}",
+        night.pauses,
+        night.clouds
+    );
+    true
+}
+
+/// By how many seconds the model is wrong about when a frame was taken, for the worst of them.
+fn worst_time(report: &serde_json::Value, night: &MadeUpSequence) -> f64 {
+    let turned = report["sky_model"]["turned_degrees"].as_array().unwrap();
+    let off = turned.iter().enumerate().map(|(frame, turned)| {
+        let seconds = turned.as_f64().unwrap() / 360.0 * 86_164.090_5;
+        (seconds - night.capture_time(frame as u32) + night.capture_time(0)).abs()
+    });
+    off.fold(0.0, f64::max)
 }
 
 #[test]

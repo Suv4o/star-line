@@ -6,7 +6,9 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand, ValueEnum};
-use star_line_engine::{Doubt, Hardware, NoSkyModel, Order, Project, Reason, Report, Source};
+use star_line_engine::{
+    Assumed, Doubt, Hardware, NoSkyModel, Order, Project, Reason, Report, Source,
+};
 
 const ISSUES: &str = "https://github.com/Suv4o/star-line/issues";
 
@@ -127,6 +129,21 @@ fn main() -> anyhow::Result<()> {
             "Sky model: stars are typically within {:.2} pixels of where it puts them",
             model.typical_error
         );
+        if let Some(step) = model.unconfirmed_steps.first() {
+            let [before, after] = &step.between;
+            let assumed = match step.assumed {
+                Assumed::CameraClock => "the camera's clock is believed",
+                Assumed::UsualTime => "the usual time is assumed",
+            };
+            println!(
+                "The stars don't show how long it was from {before} to {after}, so {assumed}. Maybe there were \
+                 clouds, or the camera was moved{}",
+                match model.unconfirmed_steps.len() - 1 {
+                    0 => String::new(),
+                    more => format!(". The report lists {more} more"),
+                }
+            );
+        }
         if draw_paths {
             model.draw_paths(&mut picture);
             picture.write_tiff(&paths)?;

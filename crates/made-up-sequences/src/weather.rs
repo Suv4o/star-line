@@ -5,7 +5,8 @@ use std::ops::Range;
 /// Daylight that is left when the sequence starts.
 #[derive(Clone, Debug)]
 pub struct Dusk {
-    /// The linear light it adds to the sky in the first frame. The sky is white where it reaches 1.
+    /// The linear light it adds to the bottom of the first frame, where the horizon is. At the top it is a
+    /// quarter of that. The sky is white where it reaches 1.
     pub light: [f64; 3],
     /// It halves over and over, each time after this many frames.
     pub halves_after: f64,
@@ -26,10 +27,16 @@ pub struct Clouds {
 }
 
 impl Dusk {
-    pub(crate) fn add_to(&self, light: &mut [[f64; 3]], frame: u32) {
+    pub(crate) fn add_to(&self, light: &mut [[f64; 3]], width: u32, frame: u32) {
         let left = 0.5_f64.powf(f64::from(frame) / self.halves_after);
-        for pixel in light {
-            for (value, dusk) in pixel.iter_mut().zip(self.light) {
+        let rows = light.chunks_exact_mut(width as usize);
+        let height = rows.len() as f64;
+        for (y, row) in rows.enumerate() {
+            let left = left * 0.25_f64.powf(1.0 - (y as f64 + 1.0) / height);
+            for (value, dusk) in row
+                .iter_mut()
+                .flat_map(|pixel| pixel.iter_mut().zip(self.light))
+            {
                 *value += left * dusk;
             }
         }

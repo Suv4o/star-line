@@ -40,8 +40,14 @@ pub(crate) struct Moments {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Known {
     /// From the camera's clock. Two times go together if they have the same clock number, which goes up when
-    /// somebody changes the clock. Without fractions, a time is up to a second too early.
-    ByClock { clock: usize, has_fractions: bool },
+    /// somebody changes the clock. If the time since the frame before isn't as long as usual, the camera paused,
+    /// or somebody changed the clock without leaving another trace. Without fractions, a time is up to a second
+    /// too early.
+    ByClock {
+        clock: usize,
+        is_as_usual: bool,
+        has_fractions: bool,
+    },
     /// The photo doesn't say, so the usual time after the frame before it is assumed.
     No,
 }
@@ -118,13 +124,15 @@ impl Moments {
     fn starting_with(first: &Details) -> Self {
         Self {
             seconds: vec![0.0],
-            known: vec![Known::of(first, 0)],
+            known: vec![Known::of(first, 0, true)],
         }
     }
 
     /// Adds the last of `frames`, which has all of them up to there. `usual` is the usual time from the start of
     /// the one before it to its start.
     fn add(&mut self, frames: &[&Details], is_changed: bool, usual: f64) {
+        /// Times in whole seconds make a step look up to a second longer or shorter than it was.
+        const ROUNDING: f64 = 1.5;
         let half = |frame: &Details| frame.exposure_seconds.unwrap_or(0.0) / 2.0;
         let this = frames[frames.len() - 1];
         // The last one before it that says when it was taken.
@@ -137,20 +145,29 @@ impl Moments {
             (passed >= 0.0).then(|| self.seconds[place] + passed)
         });
         let before = self.seconds.len() - 1;
-        let usual = usual.max(1.0) + half(this) - half(frames[before]);
-        (self.seconds).push(after_other.unwrap_or(self.seconds[before] + usual));
+        let usual = self.seconds[before] + usual.max(1.0) + half(this) - half(frames[before]);
+        let is_as_usual = after_other.is_some_and(|seconds| (seconds - usual).abs() < ROUNDING);
+        (self.seconds).push(after_other.unwrap_or(usual));
         let is_new_clock = other.is_some() && this.time.is_some() && after_other.is_none();
-        self.known
-            .push(Known::of(this, clock + usize::from(is_new_clock)));
+        let clock = clock + usize::from(is_new_clock);
+        self.known.push(Known::of(this, clock, is_as_usual));
     }
 }
 
 impl Known {
-    fn of(frame: &Details, clock: usize) -> Self {
+    fn of(frame: &Details, clock: usize, is_as_usual: bool) -> Self {
         frame.time.map_or(Self::No, |time| Self::ByClock {
             clock,
+            is_as_usual,
             has_fractions: time.nanoseconds.is_some(),
         })
+    }
+
+    pub fn is_after_unusual_step(self) -> bool {
+        match self {
+            Self::ByClock { is_as_usual, .. } => !is_as_usual,
+            Self::No => false,
+        }
     }
 
     pub fn is_in_whole_seconds(self) -> bool {

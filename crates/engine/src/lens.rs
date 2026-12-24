@@ -111,6 +111,16 @@ impl Lens {
         }
     }
 
+    /// Whether anybody could have such a lens. Next to a full-frame sensor, fisheyes go up to about 16 mm, and
+    /// the longest lenses to about 1200 mm. A picture that is cropped makes them longer.
+    pub(crate) fn could_exist(&self) -> bool {
+        let longest = match self.projection {
+            Projection::Rectilinear => 60.0,
+            Projection::Stereographic | Projection::Equidistant | Projection::Equisolid => 1.5,
+        };
+        self.focal_length < longest * self.half_diagonal
+    }
+
     /// Where something in this direction is shown. That can be outside the picture. `None` if the lens can't
     /// show it.
     pub(crate) fn place(&self, [right, down, ahead]: Direction) -> Option<[f64; 2]> {
