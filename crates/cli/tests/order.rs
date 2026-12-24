@@ -2,9 +2,11 @@
 //! Made-up nights are written with a known fault, and the report has to give the right order and say what
 //! was found.
 
-use std::fs;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::{fs, thread};
 
 use made_up_sequences::{Camera, Details, FileType, MadeUpSequence, Star};
 use serde_json::{Value, json};
@@ -557,6 +559,18 @@ fn a_few_times_that_contradict_the_shutter_count_leave_a_doubt() {
 /// The numbers of files when the camera starts again after 9999.
 fn rolled_over(frame: u32) -> u16 {
     ((9994 + frame) % 9999 + 1) as u16
+}
+
+/// As after another memory card. The camera hasn't started again after 9999 then.
+#[test]
+fn a_jump_in_the_file_numbers_does_not_turn_the_order_around() {
+    let order = assert_in_order(&night(), FileType::Raw, |frame, details| {
+        let file = if frame < 7 { 2301 } else { 6000 } + frame as u16;
+        details.file_number = Some((101, file));
+        details.name = shuffled(frame);
+        details.clock = None;
+    });
+    assert_eq!(order["from"], "file_numbers");
 }
 
 #[test]
@@ -1663,4 +1677,207 @@ fn the_command_points_out_every_kind_of_doubt() {
         details.shutter_count = Some(100 + frame * 7 % 12);
     });
     assert!(said.contains("contradict"), "{said}");
+}
+
+/// Several faults at once, in nights that are drawn at random but are the same in every run. The order may be
+/// wrong then, but the report must not call it certain.
+#[test]
+fn a_wrong_order_is_never_called_certain() {
+    const NIGHTS: u64 = 300;
+    let next = AtomicU64::new(0);
+    let work = || {
+        let mut certain = 0;
+        loop {
+            let number = next.fetch_add(1, Ordering::Relaxed);
+            if number >= NIGHTS {
+                return certain;
+            }
+            certain += u64::from(FaultyNight::draw(number).is_certain());
+        }
+    };
+    let certain: u64 = thread::scope(|scope| {
+        let workers = thread::available_parallelism().map_or(1, usize::from);
+        let workers: Vec<_> = (0..workers).map(|_| scope.spawn(work)).collect();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .sum()
+    });
+    // Otherwise this would pass without looking at any order.
+    assert!(certain > NIGHTS / 4, "only {certain} are certain");
+}
+
+/// A night from one camera, and all that is wrong with it.
+#[derive(Debug)]
+struct FaultyNight {
+    file_type: FileType,
+    /// What is in the files, for each frame. Those without one were deleted.
+    frames: Vec<Option<Details>>,
+    /// The frames that are there twice.
+    copied: Vec<usize>,
+}
+
+impl FaultyNight {
+    fn draw(number: u64) -> Self {
+        let mut dice = Dice(number);
+        let count = 6 + dice.below(25) as usize;
+        let first_file = [2301, 9990][dice.below(2) as usize];
+        let has_counters = dice.below(3) > 0;
+        let names = dice.below(6);
+        let odd_one = dice.below(count as u64) as usize;
+        let mut places: Vec<_> = (0..count).collect();
+        for place in (1..count).rev() {
+            places.swap(place, dice.below(place as u64 + 1) as usize);
+        }
+
+        let mut frames: Vec<_> = (0..count)
+            .map(|frame| {
+                let file = (first_file + frame - 1) % 9999 + 1;
+                let by_camera = format!("_DSC{file:04}");
+                let mut details = night().details(frame as u32);
+                details.name = match names {
+                    0 | 1 => by_camera,
+                    2 => format!("photo {:02}", places[frame]),
+                    3 => format!("{:08x}", Dice(number * 1000 + frame as u64).roll() as u32),
+                    4 => format!(
+                        "{} {frame:02}",
+                        ["evening", "midnight", "dawn"][frame * 3 / count]
+                    ),
+                    _ if frame == odd_one => "best".to_owned(),
+                    _ => by_camera,
+                };
+                details.serial_number = Some(SERIAL_NUMBER);
+                if has_counters {
+                    details.shutter_count = Some(48_211 + frame as u32);
+                    let folder = 101 + u16::from(file < first_file);
+                    details.file_number = Some((folder, file as u16));
+                }
+                details
+            })
+            .collect();
+
+        for _ in 0..dice.below(3) {
+            let pause = dice.below(20_000) as f64;
+            change_from(&mut frames, &mut dice, pause);
+        }
+        for _ in 0..dice.below(4) {
+            let most = [60, 3600, 86_400, 30 * 86_400, 12 * 365 * 86_400][dice.below(5) as usize];
+            let change = dice.below(most) as f64 + 1.0;
+            let sign = if dice.below(4) == 0 { 1.0 } else { -1.0 };
+            change_from(&mut frames, &mut dice, sign * change);
+        }
+        let faults: [fn(&mut Details); 5] = [
+            |details| details.clock = None,
+            |details| details.shutter_count = None,
+            |details| details.file_number = None,
+            |details| (details.shutter_count, details.file_number) = (None, None),
+            |details| details.sub_seconds = false,
+        ];
+        for _ in 0..dice.below(3) {
+            let fault = faults[dice.below(5) as usize];
+            // One, a few, or most of them, at the end or anywhere.
+            let share = [1, count / 4, count - 2][dice.below(3) as usize];
+            let is_at_the_end = dice.below(2) == 0;
+            for lost in 0..share {
+                let anywhere = dice.below(count as u64) as usize;
+                fault(
+                    &mut frames[if is_at_the_end {
+                        count - 1 - lost
+                    } else {
+                        anywhere
+                    }],
+                );
+            }
+        }
+
+        let mut frames: Vec<_> = frames.into_iter().map(Some).collect();
+        for _ in 0..dice.below(3) {
+            frames[dice.below(count as u64) as usize] = None;
+        }
+        let copied = (0..dice.below(3)).map(|_| dice.below(count as u64) as usize);
+        let copied = copied.filter(|&frame| frames[frame].is_some()).collect();
+        Self {
+            file_type: [FileType::Raw, FileType::Jpeg][dice.below(2) as usize],
+            copied,
+            frames,
+        }
+    }
+
+    /// Whether the report calls the order certain. Checks that it is right then, and that no photo vanishes.
+    fn is_certain(&self) -> bool {
+        let photos = tempfile::tempdir().unwrap();
+        let night = MadeUpSequence {
+            frames: self.frames.len() as u32,
+            // High enough for the star to stay in the picture, or empty frames would count as duplicates.
+            height: 64,
+            pole: (-500.0, 56.0),
+            ..night()
+        };
+        let files = night
+            .write_with(photos.path(), self.file_type, |frame, details| {
+                if let Some(faulty) = &self.frames[frame as usize] {
+                    *details = faulty.clone();
+                }
+            })
+            .unwrap();
+        let mut taken = HashMap::new();
+        for (frame, file) in files.iter().enumerate() {
+            if self.frames[frame].is_none() {
+                fs::remove_file(file).unwrap();
+                continue;
+            }
+            let name = file.file_name().unwrap().to_str().unwrap();
+            taken.insert(name.to_owned(), frame);
+            if self.copied.contains(&frame) {
+                let copied = format!("Copy of {name}");
+                copy(file, &copied);
+                taken.insert(copied, frame);
+            }
+        }
+
+        let (report, _) = stack(photos.path());
+
+        let used = report["frames_used"].as_array().unwrap();
+        let left_out = report["frames_left_out"].as_array().unwrap();
+        assert_eq!(used.len() + left_out.len(), taken.len(), "{self:#?}");
+        let used: Vec<_> = used
+            .iter()
+            .map(|name| taken[name.as_str().unwrap()])
+            .collect();
+        let is_certain = report["order"]["sure"] == true;
+        if is_certain {
+            let present = (0..self.frames.len()).filter(|&frame| self.frames[frame].is_some());
+            assert_eq!(
+                used,
+                present.collect::<Vec<_>>(),
+                "{self:#?}\n{}",
+                report["order"]
+            );
+        }
+        is_certain
+    }
+}
+
+/// Moves the clock by so many seconds, from any frame but the first to the end.
+fn change_from(frames: &mut [Details], dice: &mut Dice, seconds: f64) {
+    let start = 1 + dice.below(frames.len() as u64 - 1) as usize;
+    for details in &mut frames[start..] {
+        details.clock = details.clock.map(|clock| clock + seconds);
+    }
+}
+
+/// Random numbers that are the same in every run (SplitMix64).
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mixed = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        mixed ^ (mixed >> 31)
+    }
+
+    fn below(&mut self, end: u64) -> u64 {
+        self.roll() % end
+    }
 }

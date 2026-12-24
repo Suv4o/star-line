@@ -246,10 +246,10 @@ fn with_time(frames: &[Details], places: &[usize]) -> Vec<(usize, Time)> {
 /// the other. When a clock is set, the numbers just go on.
 fn has_two_counts(frames: &[Details], places: &[usize]) -> bool {
     const TEST_SHOTS: f64 = 100.0; // more than anybody takes to check a clock
-    const MOST_IN_A_SECOND: f64 = 1.0; // for longer than a few seconds
     let too_far = |numbers: Option<(u32, u32)>, seconds: f64| {
         let further = numbers.map(|(before, after)| f64::from(after.abs_diff(before)));
-        further > Some(TEST_SHOTS + MOST_IN_A_SECOND * seconds)
+        // Nobody takes more than one photo a second for long.
+        further > Some(TEST_SHOTS + seconds)
     };
     let jumps = |[before, after]: [usize; 2]| {
         let (before, after) = (&frames[before], &frames[after]);
