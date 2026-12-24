@@ -47,7 +47,7 @@ A result is real only once you have looked at its rendered output. For every fea
 
 1. Render the output and view it: for image processing, the result from the test images, including 100% crops of the trails, the foreground and any problem areas; for the interface, the screens it changes.
 2. Compare it with the input frames and with the output from before the change.
-3. Put before/after images in the PR and say what you saw. Running code and passing tests back this up; they never replace it.
+3. Put before/after images in the PR and say what you saw. Photograph the window with a made-up night (`cargo run -p made-up-sequences --example write -- target/made-up-night`), because a real one needs its photographer's permission. Running code and passing tests back this up; they never replace it.
 
 ## Test data and privacy
 
