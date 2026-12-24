@@ -103,8 +103,9 @@ fn names_do_not_matter_if_the_photos_say_when_they_were_taken() {
         });
 
         assert_eq!(order["from"], "capture_time", "{file_type:?}");
-        assert_eq!(order["sure"], true, "{file_type:?}");
-        assert_eq!(order["doubts"], json!([]), "{file_type:?}");
+        // The clock could have been changed during the night, and nothing would show it.
+        assert_eq!(order["sure"], false, "{file_type:?}");
+        assert_eq!(order["doubts"], json!(["unconfirmed"]), "{file_type:?}");
     }
 }
 
@@ -167,7 +168,7 @@ fn frames_in_the_same_second_are_told_apart() {
         details.name = shuffled(frame);
     });
     assert_eq!(by_fractions["from"], "capture_time");
-    assert_eq!(by_fractions["sure"], true);
+    assert_eq!(by_fractions["doubts"], json!(["unconfirmed"]));
 
     let by_counters = assert_in_order(&quick_night(), FileType::Jpeg, |frame, details| {
         counted(frame, details);
@@ -300,24 +301,56 @@ fn a_clock_that_keeps_going_back_leaves_a_doubt() {
     }
 }
 
+#[test]
+fn a_few_test_shots_after_setting_the_clock_leave_no_doubt() {
+    let order = assert_in_order(&night(), FileType::Raw, |frame, details| {
+        let test_shots = if frame >= 7 { 20 } else { 0 };
+        counted(frame + test_shots, details);
+        if frame >= 7 {
+            details.clock = details.clock.map(|clock| clock - 3600.0);
+        }
+    });
+    assert_eq!(order["from"], "shutter_count");
+    assert_eq!(order["sure"], true);
+}
+
 /// Two bodies of one model don't look like two if a program has removed their serial numbers.
 #[test]
-fn two_shutter_counts_side_by_side_leave_a_doubt() {
-    let photos = tempfile::tempdir().unwrap();
-    for (name, start) in [("left", 1000), ("right", 4000)] {
-        night()
-            .write_with(photos.path(), FileType::Raw, |frame, details| {
-                details.shutter_count = Some(start + frame);
-                details.file_number = Some((101, (start + frame) as u16));
-                details.name = format!("{name} {frame}");
-                let later = f64::from(start) / 1000.0;
-                details.clock = details.clock.map(|clock| clock + later);
-            })
-            .unwrap();
+fn two_shutter_counts_in_one_night_leave_a_doubt() {
+    // The count and the file number of the other one, and how much later it started.
+    for (count, file, later) in [
+        (4000, 4000, 7.0),   // side by side
+        (1060, 4700, 7.0),   // the same, and their counts are close by chance
+        (4000, 1012, 386.4), // one after the other
+    ] {
+        let photos = tempfile::tempdir().unwrap();
+        for (name, count, file, later) in [("left", 1000, 1000, 0.0), ("right", count, file, later)]
+        {
+            night()
+                .write_with(photos.path(), FileType::Raw, |frame, details| {
+                    details.shutter_count = Some(count + frame);
+                    details.file_number = Some((101, file + frame as u16));
+                    details.name = format!("{name} {frame}");
+                    details.clock = details.clock.map(|clock| clock + later);
+                })
+                .unwrap();
+        }
+        let (report, _) = stack(photos.path());
+        assert_eq!(
+            report["order"]["doubts"],
+            json!(["contradiction"]),
+            "{count}"
+        );
     }
-    let (report, _) = stack(photos.path());
-    assert_eq!(report["order"]["sure"], false);
-    assert_eq!(report["order"]["doubts"], json!(["contradiction"]));
+
+    // One camera goes on with other file numbers after its memory card was changed.
+    let order = assert_in_order(&night(), FileType::Raw, |frame, details| {
+        counted(frame, details);
+        if frame >= 7 {
+            details.file_number = Some((102, 6000 + frame as u16));
+        }
+    });
+    assert_eq!(order["sure"], true);
 }
 
 /// Some programs lose the camera's note. One such photo must not switch off the check for all the others.
@@ -393,6 +426,17 @@ fn photos_without_counters_are_only_certain_if_their_names_agree() {
         }
     });
     assert_eq!(order["doubts"], json!(["same_time"]));
+
+    // Counters tell the others apart.
+    let order = assert_in_order(&night, FileType::Raw, |frame, details| {
+        counted(frame, details);
+        match frame {
+            5 => lost(details),
+            9 => details.clock = details.clock.map(|clock| clock - 32.2),
+            _ => {}
+        }
+    });
+    assert_eq!(order["sure"], true);
 }
 
 #[test]
@@ -711,7 +755,7 @@ fn names_do_not_overrule_times_that_are_only_days_apart() {
 }
 
 #[test]
-fn different_words_have_no_order() {
+fn different_words_confirm_nothing() {
     let night = MadeUpSequence {
         frames: 24,
         ..night()
@@ -720,7 +764,59 @@ fn different_words_have_no_order() {
         let part = ["evening", "midnight", "dawn"][frame as usize / 8];
         details.name = format!("{part} {}", frame % 8 + 1);
     });
-    assert_eq!(order["sure"], true, "{order}");
+    assert_eq!(order["doubts"], json!(["unconfirmed"]));
+
+    // They may be in the right order by chance.
+    let photos = tempfile::tempdir().unwrap();
+    night
+        .write_with(photos.path(), FileType::Raw, |frame, details| {
+            let part = ["dawn", "evening", "midnight"][frame as usize / 8];
+            details.name = format!("{part} {}", frame % 8 + 1);
+            if frame < 20 {
+                counted(frame, details);
+            } else {
+                details.clock = details.clock.map(|clock| clock - 3600.0);
+            }
+        })
+        .unwrap();
+    let (report, _) = stack(photos.path());
+    assert_eq!(report["order"]["doubts"], json!(["incomplete"]));
+}
+
+/// A photographer may rename a few photos. The others still confirm the times.
+#[test]
+fn a_photo_with_another_name_does_not_switch_off_the_check() {
+    let night = MadeUpSequence {
+        frames: 24,
+        ..night()
+    };
+    for back in [0.0, 3600.0] {
+        let photos = tempfile::tempdir().unwrap();
+        night
+            .write_with(photos.path(), FileType::Jpeg, |frame, details| {
+                details.name = match frame {
+                    3 => "best".to_owned(),
+                    _ => format!("_DSC{:04}", 2301 + frame),
+                };
+                if frame >= 15 {
+                    details.clock = details.clock.map(|clock| clock - back);
+                }
+            })
+            .unwrap();
+        let (report, _) = stack(photos.path());
+        assert_eq!(report["order"]["sure"], back == 0.0);
+    }
+
+    // Nothing but the clock says that this one was first, or last.
+    for other in [0, 23] {
+        let order = assert_in_order(&night, FileType::Jpeg, |frame, details| {
+            details.name = match frame {
+                _ if frame == other => "best".to_owned(),
+                _ => format!("_DSC{:04}", 2301 + frame),
+            };
+        });
+        assert_eq!(order["doubts"], json!(["unconfirmed"]));
+    }
 }
 
 /// Other names are only trusted if there are enough of them that it can't be by chance.
@@ -772,7 +868,7 @@ fn frames_that_overlap_leave_a_doubt() {
     for (exposure, doubts) in [
         (40.0, json!(["overlap"])),
         (34.5, json!(["overlap"])),
-        (33.0, json!([])),
+        (33.0, json!(["unconfirmed"])),
     ] {
         let order = assert_in_order(&night(), FileType::Jpeg, |frame, details| {
             details.name = shuffled(frame);
@@ -795,7 +891,7 @@ fn the_end_of_summer_time_does_not_change_the_order() {
         }
     });
     assert_eq!(order["from"], "capture_time");
-    assert_eq!(order["sure"], true);
+    assert_eq!(order["doubts"], json!(["unconfirmed"]));
 
     // West of Greenwich too.
     let order = assert_in_order(&night(), FileType::Jpeg, |frame, details| {
@@ -806,7 +902,7 @@ fn the_end_of_summer_time_does_not_change_the_order() {
             details.clock = details.clock.map(|clock| clock - 3600.0);
         }
     });
-    assert_eq!(order["sure"], true);
+    assert_eq!(order["doubts"], json!(["unconfirmed"]));
 }
 
 /// Summer time is never two hours. One of these photos has been changed, and nobody knows what is right.
@@ -853,7 +949,7 @@ fn a_photo_without_a_time_zone_has_no_time_if_summer_time_ended() {
         details.name = shuffled(frame);
         details.time_zone = (frame != 8).then_some("+02:00");
     });
-    assert_eq!(order["sure"], true);
+    assert_eq!(order["doubts"], json!(["unconfirmed"]));
 }
 
 /// Copies a photo to another name in the same folder.

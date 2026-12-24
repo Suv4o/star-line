@@ -1,11 +1,12 @@
 //! Puts the frames of one camera in the order they were taken.
 
 use std::cmp::Reverse;
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use serde::Serialize;
 
-use crate::details::Details;
+use crate::details::{Details, Time};
 use crate::names::{numbers_in_names, pattern};
 use crate::steps::{DAY, YEAR};
 
@@ -38,7 +39,7 @@ pub enum Source {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Doubt {
-    /// The order comes from numbers or names alone, and nothing else says the same.
+    /// Nothing else says the same as what the order comes from.
     Unconfirmed,
     /// The capture times, the camera's counters and the names of the files contradict each other, and it isn't
     /// clear which of them are right.
@@ -65,7 +66,8 @@ type Ordered = (Source, Vec<usize>);
 /// the first of these does that most frames have: the shutter count, the file number, the capture time. Names
 /// can be changed by anyone, so they only overrule times that can't be right.
 ///
-/// The order is only certain if that is true for each frame. What only a few of them say can still contradict it.
+/// The order is only certain if something else says the same: a clock may have been changed during the night.
+/// What only a few frames say can't confirm it, but it can contradict it.
 pub(crate) fn find(files: &[PathBuf], frames: &[Details]) -> (Vec<usize>, Order) {
     let mut by_time: Vec<_> = (0..frames.len()).collect();
     by_time.retain(|&place| frames[place].time.is_some());
@@ -77,13 +79,14 @@ pub(crate) fn find(files: &[PathBuf], frames: &[Details]) -> (Vec<usize>, Order)
     let (places, mut order) = if counters.is_empty() {
         by_time_and_names(frames, by_time, names)
     } else {
-        by_counters(frames, &counters, &by_time, &names.places)
+        by_counters(frames, &counters, &by_time, &names)
     };
-    let is_contradicted = !rare.iter().all(|(_, other)| is_same_order(&places, other));
-    if is_contradicted && !order.doubts.contains(&Doubt::Contradiction) {
+    if !rare.iter().all(|(_, other)| is_same_order(&places, other)) {
+        let others = [Doubt::Unconfirmed, Doubt::Contradiction];
+        order.doubts.retain(|doubt| !others.contains(doubt));
         order.doubts.push(Doubt::Contradiction);
+        order.sure = false;
     }
-    order.sure = order.doubts.is_empty();
     (places, order)
 }
 
@@ -93,7 +96,7 @@ fn by_counters(
     frames: &[Details],
     counters: &[Ordered],
     by_time: &[usize],
-    by_name: &[usize],
+    names: &Names,
 ) -> (Vec<usize>, Order) {
     let all_have_a_time = by_time.len() == frames.len();
     let agrees = |(_, known): &&Ordered| all_have_a_time && clock_goes_back(frames, known) == 0;
@@ -101,12 +104,12 @@ fn by_counters(
     let mut doubts = Vec::new();
     let mut places = known.clone();
     if known.len() < frames.len() {
-        let names_agree = is_same_order(known, by_name);
+        let names_agree = names.are_alike() && is_same_order(known, &names.places);
         if names_agree {
-            places = by_name.to_vec();
+            places.clone_from(&names.places);
         } else {
             add_by_time(frames, &mut places, by_time);
-            add_at_the_end(&mut places, by_name);
+            add_at_the_end(&mut places, &names.places);
         }
         if !names_agree || clock_goes_back(frames, &places) > 0 {
             doubts.push(Doubt::Incomplete);
@@ -157,10 +160,11 @@ fn by_time_and_names(frames: &[Details], by_time: Vec<usize>, names: Names) -> (
     let most_changes = match names.source {
         // Nobody mixes up a camera's own names without changing them.
         Source::FileNumbers => MOST_CLOCK_CHANGES,
-        _ if names.are_alike => most_clock_changes(frames.len()),
+        _ if names.are_alike() => most_clock_changes(frames.len()),
         // "Evening 1" and "dawn 1" don't say which was first.
         _ => 0,
     };
+    let names_agree = names.agree_with_times(frames, &by_time);
     // Then the clock was set back, or the names started again.
     let names_contradict = (1..=most_changes).contains(&goes_back);
     let overlap = overlap(frames, &by_time);
@@ -175,7 +179,7 @@ fn by_time_and_names(frames: &[Details], by_time: Vec<usize>, names: Names) -> (
         doubts.push(Doubt::Contradiction);
     } else if overlap {
         doubts.push(Doubt::Overlap);
-    } else if longest > DAY && goes_back > 0 {
+    } else if longest > DAY && !names_agree {
         doubts.push(Doubt::TooFarApart);
     }
     if by_time.windows(2).any(|pair| is_same_time(frames, pair)) {
@@ -190,8 +194,10 @@ fn by_time_and_names(frames: &[Details], by_time: Vec<usize>, names: Names) -> (
             add_at_the_end(&mut places, &names.places);
         }
     }
-    let names_agree = (goes_back == 0).then_some(names.source);
-    let confirmed_by = names_agree.into_iter().collect();
+    if !names_agree && doubts.is_empty() {
+        doubts.push(Doubt::Unconfirmed);
+    }
+    let confirmed_by = names_agree.then_some(names.source).into_iter().collect();
     (
         places,
         Order::new(Source::CaptureTime, confirmed_by, doubts),
@@ -224,29 +230,43 @@ fn is_most(places: &[usize], frames: &[Details]) -> bool {
 
 /// How often the clock goes back in this order. Frames without a time are passed over.
 fn clock_goes_back(frames: &[Details], places: &[usize]) -> usize {
-    clock_set_back(frames, places).len()
-}
-
-/// The frames before and after each place where the clock goes back.
-fn clock_set_back(frames: &[Details], places: &[usize]) -> Vec<[usize; 2]> {
-    let with_time = |&place: &usize| Some((place, frames[place].time?));
-    let with_time: Vec<_> = places.iter().filter_map(with_time).collect();
+    let with_time = with_time(frames, places);
     let pairs = with_time.windows(2);
     pairs
         .filter(|pair| pair[1].1.compare(pair[0].1).is_lt())
-        .map(|pair| [pair[0].0, pair[1].0])
-        .collect()
+        .count()
 }
 
-/// Whether the shutter count jumps where the clock goes back. When a clock is set, the count just goes on, so
-/// these are two cameras that ran side by side.
+fn with_time(frames: &[Details], places: &[usize]) -> Vec<(usize, Time)> {
+    let with_time = |&place: &usize| Some((place, frames[place].time?));
+    places.iter().filter_map(with_time).collect()
+}
+
+/// Whether the numbers jump further than one camera can count, so that there were two side by side or one after
+/// the other. When a clock is set, the numbers just go on.
 fn has_two_counts(frames: &[Details], places: &[usize]) -> bool {
-    const TEST_SHOTS: u32 = 100; // more than anybody takes to check a clock
-    clock_set_back(frames, places).into_iter().any(|pair| {
-        let [before, after] = pair.map(|place| frames[place].shutter_count);
-        let counts = before.zip(after);
-        counts.is_some_and(|(before, after)| after.abs_diff(before) > TEST_SHOTS)
-    })
+    const TEST_SHOTS: f64 = 100.0; // more than anybody takes to check a clock
+    const MOST_IN_A_SECOND: f64 = 30.0;
+    let too_far = |numbers: Option<(u32, u32)>, seconds: f64| {
+        let further = numbers.map(|(before, after)| f64::from(after.abs_diff(before)));
+        further > Some(TEST_SHOTS + MOST_IN_A_SECOND * seconds)
+    };
+    let jumps = |[before, after]: [usize; 2]| {
+        let (before, after) = (&frames[before], &frames[after]);
+        let seconds = before.time.zip(after.time);
+        let seconds = seconds.map_or(0.0, |(before, after)| after.seconds_after(before));
+        let files = before.file_number.zip(after.file_number);
+        // After another memory card, files can go on at any number.
+        let files = files.filter(|_| seconds < 0.0);
+        let files = files.map(|((_, before), (_, after))| (before.into(), after.into()));
+        too_far(
+            before.shutter_count.zip(after.shutter_count),
+            seconds.max(0.0),
+        ) || too_far(files, 0.0)
+    };
+    with_time(frames, places)
+        .windows(2)
+        .any(|pair| jumps([pair[0].0, pair[1].0]))
 }
 
 fn is_same_time(frames: &[Details], pair: &[usize]) -> bool {
@@ -346,8 +366,8 @@ struct Names {
     /// Whether it comes from the camera's own numbers in them.
     source: Source,
     places: Vec<usize>,
-    /// Whether they only differ in their numbers.
-    are_alike: bool,
+    /// The same for each group of names that only differ in their numbers.
+    groups: Vec<Vec<usize>>,
 }
 
 impl Names {
@@ -359,14 +379,32 @@ impl Names {
             }
             _ => (Source::FileNames, (0..files.len()).collect()),
         };
-        let are_alike = files
-            .windows(2)
-            .all(|pair| pattern(&pair[0]) == pattern(&pair[1]));
+        let mut groups = HashMap::<_, Vec<_>>::new();
+        for &place in &places {
+            groups
+                .entry(pattern(&files[place]))
+                .or_default()
+                .push(place);
+        }
         Self {
             source,
             places,
-            are_alike,
+            groups: groups.into_values().collect(),
         }
+    }
+
+    fn are_alike(&self) -> bool {
+        self.groups.len() == 1
+    }
+
+    /// Whether they confirm the order by time. A few names of another kind don't matter if they don't contradict
+    /// it and are between the others. Only the clock says that a photo is before or after all the others.
+    fn agree_with_times(&self, frames: &[Details], by_time: &[usize]) -> bool {
+        let mut ends = by_time.first().into_iter().chain(by_time.last());
+        let confirms =
+            |group: &Vec<usize>| is_most(group, frames) && ends.all(|end| group.contains(end));
+        let goes_back = |group: &Vec<usize>| clock_goes_back(frames, group) > 0;
+        !self.groups.iter().any(goes_back) && self.groups.iter().any(confirms)
     }
 }
 
