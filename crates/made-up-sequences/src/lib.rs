@@ -136,7 +136,7 @@ impl MadeUpSequence {
     }
 
     /// What a camera without any counters writes about a frame.
-    fn details(&self, frame: u32) -> Details {
+    pub fn details(&self, frame: u32) -> Details {
         Details {
             name: format!("frame-{:04}", frame + 1),
             maker: Some(self.camera.maker),
