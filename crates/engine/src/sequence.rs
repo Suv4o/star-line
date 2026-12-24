@@ -8,7 +8,7 @@ use rayon::prelude::*;
 
 use crate::details::{CameraBody, Details, Time};
 use crate::names::file_name;
-use crate::steps::{self, Break, ClockChange};
+use crate::steps::{self, Break, ClockChange, Moments};
 use crate::{LeftOutFrame, Order, Reason, duplicates, order};
 
 pub(crate) struct Sequence {
@@ -17,6 +17,7 @@ pub(crate) struct Sequence {
     pub order: Order,
     pub breaks: Vec<Break>,
     pub clock_changes: Vec<ClockChange>,
+    pub moments: Moments,
     /// The photos that aren't used, sorted by name.
     pub left_out: Vec<LeftOutFrame>,
 }
@@ -59,11 +60,12 @@ impl Sequence {
         let files: Vec<_> = places.iter().map(|&place| files[place].clone()).collect();
         let names: Vec<_> = files.iter().map(|file| file_name(file)).collect();
         let frames: Vec<_> = places.iter().map(|&place| &frames[place]).collect();
-        let (breaks, clock_changes) = steps::find(&names, &frames);
+        let (breaks, clock_changes, moments) = steps::find(&names, &frames);
         Self {
             order,
             breaks,
             clock_changes,
+            moments,
             left_out,
             frames: files,
         }

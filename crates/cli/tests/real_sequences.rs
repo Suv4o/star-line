@@ -260,3 +260,63 @@ fn real_sequences_are_put_in_order_whatever_the_files_are_called() {
         });
     }
 }
+
+/// Finds the sky model twice for each sequence, from two stretches of the night that have no frame in common. Both
+/// have to fit their own stars, and to be about the same: nobody changed the lens in between.
+#[test]
+fn real_stars_are_where_the_sky_model_puts_them() {
+    const FRAMES: usize = 17;
+    for types in [&RAW[..], &FINISHED] {
+        for_each_sequence(types, |folder, frames| {
+            let name = folder.display();
+            if frames.len() < 3 * FRAMES {
+                println!("too short for the sky model: {name}");
+                return;
+            }
+            // Later than the dusk that many nights start with, and as far apart as they can be.
+            let mut longer_side = 0;
+            let models = [frames.len() / 3, frames.len() - FRAMES].map(|first| {
+                let some = tempfile::tempdir().unwrap();
+                for frame in &frames[first..first + FRAMES] {
+                    link(frame, &some.path().join(frame.file_name().unwrap()));
+                }
+                let (picture, report) = stack(some.path());
+                longer_side = picture.width().max(picture.height());
+                let model = report["sky_model"].clone();
+                assert!(model.is_object(), "{name}: there is no sky model");
+                model
+            });
+
+            let number = |value: &serde_json::Value| value.as_f64().unwrap();
+            let [error, focal_length] =
+                [["", "typical_error"], ["lens", "focal_length"]].map(|at| {
+                    models.each_ref().map(|model| match at {
+                        ["", name] => number(&model[name]),
+                        [part, name] => number(&model[part][name]),
+                    })
+                });
+            let poles = models
+                .each_ref()
+                .map(|model| [0, 1, 2].map(|i| number(&model["north_pole"][i])));
+            let cosine: f64 = (0..3).map(|i| poles[0][i] * poles[1][i]).sum();
+            let apart = cosine.min(1.0).acos().to_degrees();
+            println!(
+                "followed {name}: {error:.2?} px off, {} of {focal_length:.0?} px, poles {apart:.2}° apart",
+                models[0]["lens"]["projection"]
+            );
+            // A very long lens also shows how the camera trembles from frame to frame, which nothing can predict.
+            let is_very_long = focal_length[0] > 2.0 * f64::from(longer_side);
+            let most = if is_very_long { 0.65 } else { 0.5 };
+            assert!(error.iter().all(|&error| error < most), "{name}: {error:?}");
+            assert_eq!(
+                models[0]["lens"]["projection"], models[1]["lens"]["projection"],
+                "{name}"
+            );
+            assert!(
+                (focal_length[0] / focal_length[1] - 1.0).abs() < 0.06,
+                "{name}: {focal_length:?}"
+            );
+            assert!(apart < 1.0, "{name}: {apart}°");
+        });
+    }
+}

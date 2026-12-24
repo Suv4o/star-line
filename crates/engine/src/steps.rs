@@ -29,6 +29,23 @@ pub struct ClockChange {
     pub seconds: f64,
 }
 
+/// When the frames were taken, by the middle of their exposures.
+pub(crate) struct Moments {
+    /// The seconds from the first frame's middle to each one's.
+    pub seconds: Vec<f64>,
+    /// How each of them is known.
+    pub known: Vec<Known>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Known {
+    /// From the camera's clock. Two times go together if they have the same clock number, which goes up when
+    /// somebody changes the clock. Without fractions, a time is up to a second too early.
+    ByClock { clock: usize, has_fractions: bool },
+    /// The photo doesn't say, so the usual time after the frame before it is assumed.
+    No,
+}
+
 /// The step from one frame to the next.
 struct Step<'a> {
     between: [&'a String; 2],
@@ -42,16 +59,21 @@ struct Step<'a> {
 pub(crate) const DAY: f64 = 86_400.0;
 pub(crate) const YEAR: f64 = 365.0 * DAY;
 
-/// Finds the breaks and where the clock was changed. The frames are in the order they were taken.
-pub(crate) fn find(names: &[String], frames: &[&Details]) -> (Vec<Break>, Vec<ClockChange>) {
+/// Finds the breaks, where the clock was changed, and when each frame was taken. The frames are in the order
+/// they were taken, and there is at least one.
+pub(crate) fn find(
+    names: &[String],
+    frames: &[&Details],
+) -> (Vec<Break>, Vec<ClockChange>, Moments) {
     let steps = steps(names, frames);
     let usual_dead_time = usual_dead_time(&steps);
     let (mut breaks, mut clock_changes) = (Vec::new(), Vec::new());
+    let mut moments = Moments::starting_with(frames[0]);
     let mut set_back = None::<f64>; // by how many seconds
-    for step in &steps {
+    for (place, step) in steps.iter().enumerate() {
         let between = || step.between.map(String::clone);
-        let frames = f64::from(step.missing_frames.unwrap_or(0)) + 1.0;
-        let usual = frames * (step.exposure_seconds + usual_dead_time);
+        let steps = f64::from(step.missing_frames.unwrap_or(0)) + 1.0;
+        let usual = steps * (step.exposure_seconds + usual_dead_time);
         let mut seconds = step.seconds;
         if let Some(change) = seconds.map(|shown| shown - usual) {
             let was_set_back = seconds < Some(0.0);
@@ -68,6 +90,8 @@ pub(crate) fn find(names: &[String], frames: &[&Details]) -> (Vec<Break>, Vec<Cl
                 seconds = None; // nobody knows how long it really was
             }
         }
+        let is_changed = step.seconds.is_some() && seconds.is_none();
+        moments.add(&frames[..=place + 1], is_changed, usual);
         let pause = seconds.map(|seconds| {
             // Cameras round the times they write, and need a little longer now and then.
             let pause = seconds - usual;
@@ -87,7 +111,54 @@ pub(crate) fn find(names: &[String], frames: &[&Details]) -> (Vec<Break>, Vec<Cl
             });
         }
     }
-    (breaks, clock_changes)
+    (breaks, clock_changes, moments)
+}
+
+impl Moments {
+    fn starting_with(first: &Details) -> Self {
+        Self {
+            seconds: vec![0.0],
+            known: vec![Known::of(first, 0)],
+        }
+    }
+
+    /// Adds the last of `frames`, which has all of them up to there. `usual` is the usual time from the start of
+    /// the one before it to its start.
+    fn add(&mut self, frames: &[&Details], is_changed: bool, usual: f64) {
+        let half = |frame: &Details| frame.exposure_seconds.unwrap_or(0.0) / 2.0;
+        let this = frames[frames.len() - 1];
+        // The last one before it that says when it was taken.
+        let other = (self.known.iter().enumerate().rev())
+            .find_map(|(place, known)| known.clock().map(|clock| (place, clock)));
+        let clock = other.map_or(0, |(_, clock)| clock);
+        let after_other = other.filter(|_| !is_changed).and_then(|(place, _)| {
+            let passed = this.time?.seconds_after(frames[place].time?);
+            let passed = passed + half(this) - half(frames[place]);
+            (passed >= 0.0).then(|| self.seconds[place] + passed)
+        });
+        let before = self.seconds.len() - 1;
+        let usual = usual.max(1.0) + half(this) - half(frames[before]);
+        (self.seconds).push(after_other.unwrap_or(self.seconds[before] + usual));
+        let is_new_clock = other.is_some() && this.time.is_some() && after_other.is_none();
+        self.known
+            .push(Known::of(this, clock + usize::from(is_new_clock)));
+    }
+}
+
+impl Known {
+    fn of(frame: &Details, clock: usize) -> Self {
+        frame.time.map_or(Self::No, |time| Self::ByClock {
+            clock,
+            has_fractions: time.nanoseconds.is_some(),
+        })
+    }
+
+    pub fn clock(self) -> Option<usize> {
+        match self {
+            Self::ByClock { clock, .. } => Some(clock),
+            Self::No => None,
+        }
+    }
 }
 
 fn steps<'a>(names: &'a [String], frames: &[&Details]) -> Vec<Step<'a>> {

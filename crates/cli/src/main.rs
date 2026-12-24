@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand, ValueEnum};
-use star_line_engine::{Doubt, Hardware, Order, Project, Reason, Report, Source};
+use star_line_engine::{Doubt, Hardware, NoSkyModel, Order, Project, Reason, Report, Source};
 
 const ISSUES: &str = "https://github.com/Suv4o/star-line/issues";
 
@@ -31,6 +31,10 @@ enum Command {
         /// several times faster
         #[arg(long, value_name = "HARDWARE")]
         on: Option<On>,
+        /// Also write paths.tif: the picture with green dashed lines where the sky model says that bright
+        /// stars went. If it is right, they lie on the trails
+        #[arg(long)]
+        draw_paths: bool,
     },
 }
 
@@ -50,7 +54,12 @@ impl From<On> for Hardware {
 }
 
 fn main() -> anyhow::Result<()> {
-    let Command::Stack { input, out, on } = Arguments::parse().command;
+    let Command::Stack {
+        input,
+        out,
+        on,
+        draw_paths,
+    } = Arguments::parse().command;
 
     let project = if input.is_file() {
         Project::open(&input)?
@@ -59,7 +68,7 @@ fn main() -> anyhow::Result<()> {
     };
     project.check_results_folder(&out)?;
 
-    let (picture, report) = star_line_engine::stack(&project, on.map(Hardware::from), |_| {})?;
+    let (mut picture, report) = star_line_engine::stack(&project, on.map(Hardware::from), |_| {})?;
 
     if !out.is_dir() {
         fs::create_dir(&out).with_context(|| format!("can't create {}", out.display()))?;
@@ -102,6 +111,27 @@ fn main() -> anyhow::Result<()> {
     }
     if let Some(breaks) = breaks(&report) {
         println!("Breaks in the sequence: {breaks}. The report lists them");
+    }
+    if let Some(model) = &report.sky_model {
+        println!(
+            "Sky model: stars are typically within {:.2} pixels of where it puts them",
+            model.typical_error
+        );
+        if draw_paths {
+            model.draw_paths(&mut picture);
+            picture.write_tiff(&out.join("paths.tif"))?;
+            println!("The paths it predicts are drawn in paths.tif");
+        }
+    }
+    if let Some(reason) = report.no_sky_model_because {
+        let reason = match reason {
+            NoSkyModel::TooFewFrames => "it takes at least 3 frames",
+            NoSkyModel::NoCaptureTimes => "the photos don't say when they were taken",
+            NoSkyModel::TooFewStars => "too few stars can be followed from frame to frame",
+        };
+        println!(
+            "No sky model, because {reason}. The stack is complete, only what needs the model is left out"
+        );
     }
     for (reason, photos) in left_out(&report) {
         let photos = count(photos, "photo", "photos");

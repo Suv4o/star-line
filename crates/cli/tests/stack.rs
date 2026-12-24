@@ -442,13 +442,15 @@ fn the_report_says_how_long_each_step_took() {
         seconds.unwrap_or_else(|| panic!("no {step} in {report}"))
     };
     assert!(seconds("reading_photos") > 0.0, "{report}");
-    // Reading goes on while other steps run, so what counts for the whole is how long they waited for it.
+    assert!(seconds("measuring_stars") > 0.0, "{report}");
+    // Both go on while other steps run, so what counts for the whole is how long they waited for it.
     let steps = [
         "getting_ready",
         "waiting_for_photos",
         "developing",
         "keeping_the_brightest",
         "finishing",
+        "following_the_stars",
     ];
     let sum: f64 = steps.into_iter().map(seconds).sum();
     let whole = report["stacking_seconds"].as_f64().unwrap();

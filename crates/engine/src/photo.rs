@@ -10,7 +10,7 @@ use rayon::prelude::*;
 
 use crate::names::by_name;
 use crate::raw::{self, RawFrame};
-use crate::{Camera, Error, Picture, srgb};
+use crate::{Camera, Error, Picture, srgb, stars};
 
 const FINISHED_FILE_TYPES: [&str; 4] = ["tif", "tiff", "jpg", "jpeg"];
 
@@ -166,14 +166,15 @@ impl Reader {
         }
     }
 
-    /// About how many bytes it takes to read one photo.
+    /// About how many bytes it takes to read one photo and to measure its stars.
     pub fn memory_for_one(&self) -> usize {
-        match self {
+        let (values, bytes) = match self {
             // Two bytes for each value, in LibRaw's memory and in ours.
-            Reader::Raw(sequence) => sequence.most_values * 4,
+            Reader::Raw(sequence) => (sequence.most_values, 4),
             // Up to eight bytes for each point, and twice while they are decoded.
-            Reader::Finished { most_points } => most_points.saturating_mul(16),
-        }
+            Reader::Finished { most_points } => (*most_points, 16),
+        };
+        values.saturating_mul(bytes + stars::MEMORY_PER_POINT)
     }
 
     pub fn read(&self, file: &Path) -> Result<Frame, Error> {
