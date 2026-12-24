@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use made_up_sequences::{
     Camera, Clouds, Details, Dusk, FileType, Foreground, Lamp, Lens, MadeUpSequence, Projection,
-    Star, View,
+    Star, Turned, View,
 };
 
 /// Clear skies over a picture of 1200 × 800 px, for 80 minutes.
@@ -152,11 +152,15 @@ impl Model {
     }
 }
 
-/// Where a point of the sensor is in the upright picture. For a portrait, that is a quarter anticlockwise.
+/// Where a point of the sensor is in the upright picture.
 fn upright(night: &MadeUpSequence, (x, y): (f64, f64)) -> (f64, f64) {
-    match night.camera.portrait[0] {
-        true => (y, f64::from(night.width) - 1.0 - x),
-        false => (x, y),
+    let from_right = f64::from(night.width) - 1.0 - x;
+    let from_bottom = f64::from(night.height) - 1.0 - y;
+    match night.camera.turned[0] {
+        Turned::No => (x, y),
+        Turned::Left => (y, from_right),
+        Turned::Right => (from_bottom, x),
+        Turned::UpsideDown => (from_right, from_bottom),
     }
 }
 
@@ -173,9 +177,11 @@ fn assert_model_is_right(report: &serde_json::Value, night: &MadeUpSequence) {
         .sum::<f64>()
         .sqrt();
     let [x, y, z] = view.north_pole;
-    let north_pole = match night.camera.portrait[0] {
-        true => [y, -x, z],
-        false => [x, y, z],
+    let north_pole = match night.camera.turned[0] {
+        Turned::No => [x, y, z],
+        Turned::Left => [y, -x, z],
+        Turned::Right => [-y, x, z],
+        Turned::UpsideDown => [-x, -y, z],
     };
     let cosine: f64 = (0..3)
         .map(|i| model.north_pole[i] * north_pole[i] / length)
@@ -314,14 +320,14 @@ fn stars_are_placed_right_when_the_lens_hides_where_its_centre_is() {
 
 #[test]
 fn portraits_and_raw_files_are_followed_as_the_picture_is_shown() {
-    for portrait in [true, false] {
+    for turned in [Turned::No, Turned::Left, Turned::Right, Turned::UpsideDown] {
         let mut night = night(View {
             north_pole: [0.3, -0.35, 0.9],
             lens: wide_angle(),
         });
         night.camera = Camera {
             noise: 20.0,
-            portrait: vec![portrait],
+            turned: vec![turned],
             ..Default::default()
         };
         let report = report(&night, FileType::Raw);

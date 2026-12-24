@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Instant, SystemTime};
 
-use image::{DynamicImage, ImageBuffer, Rgb, Rgba};
-use made_up_sequences::{Camera, FileType, Foreground, MadeUpSequence, Mosaic, Star};
+use image::{DynamicImage, ImageBuffer, Rgb, Rgba, imageops};
+use made_up_sequences::{Camera, FileType, Foreground, MadeUpSequence, Mosaic, Star, Turned};
 use serde_json::json;
 
 type Picture = ImageBuffer<Rgb<u16>, Vec<u16>>;
@@ -235,26 +235,35 @@ fn one_white_balance_is_used_for_the_whole_sequence() {
 }
 
 #[test]
-fn portrait_photos_are_turned_upright() {
-    let photos = tempfile::tempdir().unwrap();
-    let out = tempfile::tempdir().unwrap();
-    let night = MadeUpSequence {
-        camera: Camera {
-            // A camera that looks up at the sky can lose track of which way it is turned.
-            portrait: vec![true, false, true],
+fn photos_from_a_turned_camera_are_turned_upright() {
+    // Turning the result back must give the picture as the sensor saw it.
+    for (turned, size, turn_back) in [
+        (
+            Turned::Left,
+            (240, 320),
+            imageops::rotate90 as fn(&Picture) -> Picture,
+        ),
+        (Turned::Right, (240, 320), imageops::rotate270),
+        (Turned::UpsideDown, (320, 240), imageops::rotate180),
+    ] {
+        let photos = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let night = MadeUpSequence {
+            camera: Camera {
+                // A camera that looks up at the sky can lose track of which way it is turned.
+                turned: vec![turned, Turned::No, turned],
+                ..Default::default()
+            },
             ..Default::default()
-        },
-        ..Default::default()
-    };
-    night.write(photos.path(), FileType::Raw).unwrap();
+        };
+        night.write(photos.path(), FileType::Raw).unwrap();
 
-    assert_worked(&stack(photos.path(), out.path()));
+        assert_worked(&stack(photos.path(), out.path()));
 
-    // The camera was turned anticlockwise, and its picture has to be turned the same way to be upright.
-    // Turning the result clockwise must then give the picture as the sensor saw it.
-    let upright = picture(out.path());
-    assert_eq!(upright.dimensions(), (240, 320));
-    assert_every_trail_from_raw(&night, &image::imageops::rotate90(&upright));
+        let upright = picture(out.path());
+        assert_eq!(upright.dimensions(), size, "{turned:?}");
+        assert_every_trail_from_raw(&night, &turn_back(&upright));
+    }
 }
 
 #[test]
@@ -1116,7 +1125,7 @@ fn the_graphics_card_and_the_processor_give_the_same_picture() {
     }
     let camera = Camera {
         noise: 25.0,
-        portrait: vec![true],
+        turned: vec![Turned::Left],
         ..Default::default()
     };
     let foreground = Foreground {
