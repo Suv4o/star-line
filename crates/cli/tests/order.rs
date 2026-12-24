@@ -319,9 +319,10 @@ fn a_few_test_shots_after_setting_the_clock_leave_no_doubt() {
 fn two_shutter_counts_in_one_night_leave_a_doubt() {
     // The count and the file number of the other one, and how much later it started.
     for (count, file, later) in [
-        (4000, 4000, 7.0),   // side by side
-        (1060, 4700, 7.0),   // the same, and their counts are close by chance
-        (4000, 1012, 386.4), // one after the other
+        (4000, 4000, 7.0),    // side by side
+        (1060, 4700, 7.0),    // the same, and their counts are close by chance
+        (4000, 1012, 386.4),  // one after the other
+        (9000, 1012, 4000.0), // the same, an hour later
     ] {
         let photos = tempfile::tempdir().unwrap();
         for (name, count, file, later) in [("left", 1000, 1000, 0.0), ("right", count, file, later)]
@@ -343,7 +344,16 @@ fn two_shutter_counts_in_one_night_leave_a_doubt() {
         );
     }
 
-    // One camera goes on with other file numbers after its memory card was changed.
+    // One camera took many photos in between, over an hour and a half.
+    let order = assert_in_order(&night(), FileType::Raw, |frame, details| {
+        let others = if frame >= 7 { 200 } else { 0 };
+        counted(frame + others, details);
+        let later = f64::from(others) * 32.2;
+        details.clock = details.clock.map(|clock| clock + later);
+    });
+    assert_eq!(order["sure"], true);
+
+    // It goes on with other file numbers after its memory card was changed.
     let order = assert_in_order(&night(), FileType::Raw, |frame, details| {
         counted(frame, details);
         if frame >= 7 {
@@ -461,6 +471,27 @@ fn file_numbers_help_where_the_shutter_count_is_missing() {
         });
         assert_eq!(order["sure"], true, "{order}");
     }
+}
+
+/// The photos were renamed in the order of their wrong times.
+#[test]
+fn even_a_few_counters_can_contradict_times_and_names() {
+    let photos = tempfile::tempdir().unwrap();
+    night()
+        .write_with(photos.path(), FileType::Raw, |frame, details| {
+            if frame % 3 == 0 {
+                counted(frame, details);
+            }
+            details.name = format!("photo {:02}", (frame + 5) % 12);
+            if frame >= 7 {
+                details.clock = details.clock.map(|clock| clock - 3600.0);
+            }
+        })
+        .unwrap();
+    let (report, _) = stack(photos.path());
+    assert_eq!(report["order"]["confirmed_by"], json!(["file_names"]));
+    assert_eq!(report["order"]["doubts"], json!(["contradiction"]));
+    assert_eq!(report["order"]["sure"], false);
 }
 
 #[test]
@@ -766,13 +797,13 @@ fn different_words_confirm_nothing() {
     });
     assert_eq!(order["doubts"], json!(["unconfirmed"]));
 
-    // They may be in the right order by chance.
+    // They don't say where a photo without counters belongs either.
     let photos = tempfile::tempdir().unwrap();
     night
         .write_with(photos.path(), FileType::Raw, |frame, details| {
-            let part = ["dawn", "evening", "midnight"][frame as usize / 8];
+            let part = ["evening", "midnight", "dawn"][frame as usize / 8];
             details.name = format!("{part} {}", frame % 8 + 1);
-            if frame < 20 {
+            if frame < 16 {
                 counted(frame, details);
             } else {
                 details.clock = details.clock.map(|clock| clock - 3600.0);
