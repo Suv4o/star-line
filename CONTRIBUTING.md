@@ -86,6 +86,8 @@ cargo run --release -- stack path/to/photos --out target/results
 
 The graphics card does the work if there is one, and otherwise the processor. To choose, add `--on graphics-card` or `--on processor`. Both give the same picture, and a test compares them. It is skipped on a computer without a graphics card, unless `STAR_LINE_NEEDS_GRAPHICS_CARD` is set, as it is in CI. There a stand-in made of software counts too: Mesa's lavapipe on Linux (`mesa-vulkan-drivers`) and WARP, which is part of Windows.
 
+From the stars in the frames, the engine also works out the [sky model](GLOSSARY.md#trails). To check it by eye, add `--draw-paths`. `paths.tif` is then the same picture with green dashed lines where the model says that stars went. They should lie on the trails.
+
 No photos at hand? Draw a made-up night first and stack that:
 
 ```bash
@@ -110,7 +112,7 @@ Star Line is developed against real star-trail sequences: hundreds of RAW frames
   export STAR_LINE_TEST_DATA="$HOME/star-trail-sequences"
   ```
 
-  The tests stack every sequence of TIFF or JPEG frames, and a few frames from each sequence of NEF or DNG files. The RAW frames are stacked on the graphics card and on the processor, and the pictures compared. To check the order, they also stack every fourth frame of each sequence under a random name. For that, keep the names that the camera gave the files, and let them sort in the order the frames were taken.
+  The tests stack every sequence of TIFF or JPEG frames, and a few frames from each sequence of NEF or DNG files. The RAW frames are stacked on the graphics card and on the processor, and the pictures compared. To check the sky model, they work it out twice for each sequence, from two stretches of 17 frames. To check the order, they also stack every fourth frame of each sequence under a random name. For that, keep the names that the camera gave the files, and let them sort in the order the frames were taken.
 - Your own sequences are ideal, especially from camera brands we can't test yet (so far: Nikon NEF and DNG).
 - A public starter set, published as a download with checksums, is *pending*.
 - RAW files never go in git. They're large, and they carry camera serial numbers and sometimes GPS locations.

@@ -11,7 +11,8 @@ use crate::processor::Processor;
 use crate::read_ahead::read_ahead;
 use crate::report::StepSeconds;
 use crate::sequence::Sequence;
-use crate::{Error, Picture, Project, Report, photo};
+use crate::stars::Star;
+use crate::{Error, Picture, Project, Report, photo, sky_model};
 
 /// What does the work. The picture is the same either way, give or take the last digits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,8 +91,8 @@ pub fn stack(
         }
         Err(trouble) => Some(Err(trouble)),
     };
-    let (picture, trouble) = match on_card {
-        Some(Ok(picture)) => (picture, None),
+    let ((picture, stars), trouble) = match on_card {
+        Some(Ok(done)) => (done, None),
         on_card => {
             let trouble = on_card.and_then(Result::err).map(|Trouble(reason)| reason);
             if on == Some(Hardware::GraphicsCard) {
@@ -100,16 +101,23 @@ pub fn stack(
             }
             graphics_card = None;
             let processor = Box::<Processor>::default();
-            let picture = run(
+            let done = run(
                 processor,
                 &sequence.frames,
                 &reader,
                 &mut seconds,
                 &mut progress,
             )?;
-            (picture.expect("the processor has no trouble"), trouble)
+            (done.expect("the processor has no trouble"), trouble)
         }
     };
+    let (sky_model, no_sky_model_because) = measure(&mut seconds.following_the_stars, || {
+        let size = [picture.width, picture.height].map(f64::from);
+        match sky_model::find(&stars, &sequence.moments, size) {
+            Ok(model) => (Some(model), None),
+            Err(reason) => (None, Some(reason)),
+        }
+    });
     let report = Report {
         version: Report::VERSION,
         frames_used: names(&sequence.frames),
@@ -120,6 +128,8 @@ pub fn stack(
         files_ignored: names(&folder.others),
         cameras: reader.cameras().to_vec(),
         white_balance: reader.white_balance(),
+        sky_model,
+        no_sky_model_because,
         graphics_card,
         graphics_card_trouble: trouble,
         stacking_seconds: started.elapsed().as_secs_f64(),
@@ -128,6 +138,9 @@ pub fn stack(
     Ok((picture, report))
 }
 
+/// A stack, and the stars that were found in each of its frames.
+type PictureAndStars = (Picture, Vec<Vec<Star>>);
+
 /// Stacks all photos on one kind of hardware.
 fn run(
     mut stacker: Box<dyn Stacker>,
@@ -135,7 +148,7 @@ fn run(
     reader: &Reader,
     seconds: &mut StepSeconds,
     progress: &mut impl FnMut(Progress),
-) -> Result<Result<Picture, Trouble>, Error> {
+) -> Result<Result<PictureAndStars, Trouble>, Error> {
     let frames = files.len();
     progress(Progress {
         frames_done: 0,
@@ -143,11 +156,14 @@ fn run(
     });
     read_ahead(reader, files, |readings| {
         let mut expected = None;
+        let mut stars = Vec::with_capacity(frames);
         for (index, file) in files.iter().enumerate() {
             let reading = measure(&mut seconds.waiting_for_photos, || readings.next())
                 .expect("every photo is read");
             seconds.reading_photos += reading.seconds;
-            let frame = reading.frame?;
+            seconds.measuring_stars += reading.measuring_seconds;
+            let (frame, found) = reading.frame?;
+            stars.push(found);
             let size = turned_size(frame.size(), reader.turn());
             let expected = *expected.get_or_insert(size);
             if size != expected {
@@ -172,7 +188,7 @@ fn run(
             });
         }
         Ok(measure(&mut seconds.finishing, || {
-            Ok(stacker.finish()?.turned(reader.turn()))
+            Ok((stacker.finish()?.turned(reader.turn()), stars))
         }))
     })
 }

@@ -1,0 +1,738 @@
+//! Checks the sky model in the report against made-up nights whose pole, rotation and lens are known.
+
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+use std::time::Instant;
+
+use made_up_sequences::{
+    Camera, Clouds, Details, Dusk, FileType, Foreground, Lamp, Lens, MadeUpSequence, Projection,
+    Star, View,
+};
+
+/// Clear skies over a picture of 1200 × 800 px, for 80 minutes.
+fn night(view: View) -> MadeUpSequence {
+    MadeUpSequence {
+        width: 1200,
+        height: 800,
+        view: Some(view),
+        stars: Star::all_over_the_sky(4000, 0.02, 1),
+        frames: 40,
+        exposure_seconds: 118.0,
+        dead_seconds: 2.0,
+        ..Default::default()
+    }
+}
+
+/// A wide-angle lens like 17 mm on a full-frame camera, not quite in the middle and not quite straight.
+fn wide_angle() -> Lens {
+    Lens {
+        projection: Projection::Rectilinear,
+        focal_length: 570.0,
+        centre: (605.0, 395.0),
+        distortion: [-0.08, 0.04],
+    }
+}
+
+fn stack(options: &[&str], photos: &Path, out: &Path) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_star-line"));
+    command.arg("stack").args(options).arg(photos);
+    command.arg("--out").arg(out).output().unwrap()
+}
+
+/// Stacks a night and returns its report.
+#[track_caller]
+fn report(night: &MadeUpSequence, file_type: FileType) -> serde_json::Value {
+    report_with(night, file_type, |_, _| {})
+}
+
+/// The same, but `change` can change what the camera writes about each frame.
+#[track_caller]
+fn report_with(
+    night: &MadeUpSequence,
+    file_type: FileType,
+    change: impl Fn(u32, &mut Details),
+) -> serde_json::Value {
+    let photos = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    night.write_with(photos.path(), file_type, change).unwrap();
+    let output = stack(&[], photos.path(), out.path());
+    let failed = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "the command failed: {failed}");
+    let text = fs::read_to_string(out.path().join("report.json")).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+/// The sky model as the report describes it, put to work here a second time.
+struct Model {
+    projection: String,
+    focal_length: f64,
+    centre: [f64; 2],
+    distortion: [f64; 2],
+    north_pole: [f64; 3],
+    turned_degrees: Vec<f64>,
+    half_diagonal: f64,
+}
+
+impl Model {
+    #[track_caller]
+    fn of(report: &serde_json::Value, night: &MadeUpSequence) -> Self {
+        let model = &report["sky_model"];
+        assert!(model.is_object(), "there is no sky model: {report}");
+        fn read<T: serde::de::DeserializeOwned>(value: &serde_json::Value) -> T {
+            serde_json::from_value(value.clone()).unwrap()
+        }
+        let lens = &model["lens"];
+        Self {
+            projection: read(&lens["projection"]),
+            focal_length: read(&lens["focal_length"]),
+            centre: read(&lens["centre"]),
+            distortion: read(&lens["distortion"]),
+            north_pole: read(&model["north_pole"]),
+            turned_degrees: read(&model["turned_degrees"]),
+            half_diagonal: f64::from(night.width).hypot(f64::from(night.height)) / 2.0,
+        }
+    }
+
+    /// How far from the centre something is that is `angle` away from where the lens looks.
+    fn radius(&self, angle: f64) -> f64 {
+        let radius = match self.projection.as_str() {
+            "rectilinear" => angle.tan(),
+            "stereographic" => 2.0 * (angle / 2.0).tan(),
+            "equidistant" => angle,
+            "equisolid" => 2.0 * (angle / 2.0).sin(),
+            other => panic!("what is {other}?"),
+        };
+        let radius = self.focal_length * radius;
+        let share = radius / self.half_diagonal;
+        let [a, b] = self.distortion;
+        radius * (1.0 + a * share.powi(2) + b * share.powi(4))
+    }
+
+    /// Where a star that is at `point` in one frame has moved to when the sky has turned by some degrees.
+    fn moved(&self, point: (f64, f64), degrees: f64) -> (f64, f64) {
+        let (x, y) = (point.0 - self.centre[0], point.1 - self.centre[1]);
+        let radius = x.hypot(y);
+        // Find the angle by halving, because the distortion has no formula for the way back.
+        let (mut low, mut high) = (
+            0.0,
+            if self.projection == "rectilinear" {
+                1.5
+            } else {
+                2.5
+            },
+        );
+        for _ in 0..60 {
+            let middle = (low + high) / 2.0;
+            if self.radius(middle) < radius {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        let star = [low.sin() * x / radius, low.sin() * y / radius, low.cos()];
+
+        // Seen towards the northern pole, the sky turns anticlockwise. With y pointing down that is a turn
+        // the other way round from the usual formula.
+        let (pole, turn) = (self.north_pole, -degrees.to_radians());
+        let along = pole[0] * star[0] + pole[1] * star[1] + pole[2] * star[2];
+        let aside = [
+            pole[1] * star[2] - pole[2] * star[1],
+            pole[2] * star[0] - pole[0] * star[2],
+            pole[0] * star[1] - pole[1] * star[0],
+        ];
+        let [right, down, ahead] = [0, 1, 2].map(|i| {
+            star[i] * turn.cos() + aside[i] * turn.sin() + pole[i] * along * (1.0 - turn.cos())
+        });
+        let radius = self.radius(right.hypot(down).atan2(ahead)) / right.hypot(down);
+        (
+            self.centre[0] + radius * right,
+            self.centre[1] + radius * down,
+        )
+    }
+}
+
+/// Where a point of the sensor is in the upright picture. For a portrait, that is a quarter anticlockwise.
+fn upright(night: &MadeUpSequence, (x, y): (f64, f64)) -> (f64, f64) {
+    match night.camera.portrait[0] {
+        true => (y, f64::from(night.width) - 1.0 - x),
+        false => (x, y),
+    }
+}
+
+/// Checks the pole, the rotation and the lens against the known ones.
+#[track_caller]
+fn assert_model_is_right(report: &serde_json::Value, night: &MadeUpSequence) {
+    let model = Model::of(report, night);
+    let view = night.view.as_ref().unwrap();
+
+    let length = view
+        .north_pole
+        .iter()
+        .map(|part| part * part)
+        .sum::<f64>()
+        .sqrt();
+    let [x, y, z] = view.north_pole;
+    let north_pole = match night.camera.portrait[0] {
+        true => [y, -x, z],
+        false => [x, y, z],
+    };
+    let cosine: f64 = (0..3)
+        .map(|i| model.north_pole[i] * north_pole[i] / length)
+        .sum();
+    let off = cosine.min(1.0).acos().to_degrees();
+    assert!(
+        off < 0.1,
+        "the pole is {off:.3}° off: {}",
+        report["sky_model"]
+    );
+
+    let same_lens = model.projection == format!("{:?}", view.lens.projection).to_lowercase();
+    assert!(same_lens, "{} instead of {:?}", model.projection, view.lens);
+    let focal_length = model.focal_length / view.lens.focal_length;
+    assert!(
+        (focal_length - 1.0).abs() < 0.004,
+        "{} px",
+        model.focal_length
+    );
+
+    assert_eq!(model.turned_degrees.len(), night.frames as usize);
+    for (frame, turned) in model.turned_degrees.iter().enumerate() {
+        let known = 360.0 * night.capture_time(frame as u32) / 86_164.090_5;
+        assert!(
+            (turned - known).abs() < 0.01,
+            "frame {frame}: {turned}° instead of {known}°"
+        );
+    }
+}
+
+/// Checks what the model is for: every star has to be where it puts it, from any frame to any other.
+#[track_caller]
+fn assert_stars_are_where_it_puts_them(report: &serde_json::Value, night: &MadeUpSequence) {
+    let model = Model::of(report, night);
+    let middle = |frame: u32| night.capture_time(frame) + night.exposure_seconds / 2.0;
+    let last = night.frames - 1;
+    let (mut stars, mut worst) = (0, 0.0_f64);
+    for star in &night.stars {
+        for (from, to) in [(0, 1), (0, last / 3), (last / 2, last), (0, last)] {
+            let places = [from, to].map(|frame| night.star_position(star, middle(frame)));
+            let inside = |(x, y): (f64, f64)| {
+                (0.0..f64::from(night.width)).contains(&x)
+                    && (0.0..f64::from(night.height)).contains(&y)
+            };
+            if !places.iter().all(|&place| inside(place)) {
+                continue;
+            }
+            let turned = model.turned_degrees[to as usize] - model.turned_degrees[from as usize];
+            let [from, to] = places.map(|place| upright(night, place));
+            let (x, y) = model.moved(from, turned);
+            stars += 1;
+            worst = worst.max((x - to.0).hypot(y - to.1));
+        }
+    }
+    println!(
+        "{stars} stars checked, at most {worst:.2} px off; {}",
+        report["sky_model"]["lens"]
+    );
+    assert!(stars > 100, "only {stars} stars to check");
+    assert!(
+        worst < 0.25,
+        "a star is {worst:.2} px from where the model puts it"
+    );
+}
+
+#[track_caller]
+fn assert_found(north_pole: [f64; 3], lens: Lens) -> serde_json::Value {
+    let night = night(View { north_pole, lens });
+    let report = report(&night, FileType::Tiff16);
+    assert_model_is_right(&report, &night);
+    assert_stars_are_where_it_puts_them(&report, &night);
+    report
+}
+
+#[test]
+fn the_pole_the_rotation_and_a_wide_angle_lens_are_found_from_the_stars() {
+    let report = assert_found([0.2, -0.35, 0.9], wide_angle());
+
+    // Worked out by hand: 570 px times 0.2 / 0.9 and -0.35 / 0.9 from the lens's centre, drawn in a little by
+    // the distortion.
+    let pole: [f64; 2] = serde_json::from_value(report["sky_model"]["pole"].clone()).unwrap();
+    let off = (pole[0] - 730.4).hypot(pole[1] - 175.6);
+    assert!(off < 1.0, "the pole is at {pole:?}");
+}
+
+#[test]
+fn the_southern_sky_is_followed_too() {
+    assert_found([-0.3, 0.35, -0.9], wide_angle());
+}
+
+#[test]
+fn both_poles_can_be_far_outside_the_picture() {
+    let report = assert_found([1.0, -0.1, 0.02], wide_angle());
+
+    assert!(
+        report["sky_model"]["pole"].is_null(),
+        "{}",
+        report["sky_model"]
+    );
+}
+
+/// A fisheye that shows the sky up to 84° to 129° from where it looks, depending on its kind.
+fn fisheye(projection: Projection, centre: (f64, f64)) -> Lens {
+    Lens {
+        projection,
+        focal_length: 400.0,
+        centre,
+        distortion: [0.02, -0.03],
+    }
+}
+
+#[test]
+fn every_kind_of_fisheye_is_told_from_an_ordinary_lens() {
+    for (projection, centre) in [
+        (Projection::Equisolid, (595.0, 402.0)),
+        (Projection::Equidistant, (595.0, 402.0)),
+        // In the middle of the picture, for the reason below.
+        (Projection::Stereographic, (599.5, 399.5)),
+    ] {
+        assert_found([0.5, -0.4, 0.7], fisheye(projection, centre));
+    }
+}
+
+/// Behind a stereographic lens, stars take exactly the same paths if the lens's centre is a little nearer to the
+/// pole and the camera looks a little further away from it. No photo can tell which of the two it was, but both
+/// put every star in the same place.
+#[test]
+fn stars_are_placed_right_when_the_lens_hides_where_its_centre_is() {
+    let night = night(View {
+        north_pole: [0.5, -0.4, 0.7],
+        lens: fisheye(Projection::Stereographic, (595.0, 402.0)),
+    });
+    let report = report(&night, FileType::Tiff16);
+    assert_stars_are_where_it_puts_them(&report, &night);
+}
+
+#[test]
+fn portraits_and_raw_files_are_followed_as_the_picture_is_shown() {
+    for portrait in [true, false] {
+        let mut night = night(View {
+            north_pole: [0.3, -0.35, 0.9],
+            lens: wide_angle(),
+        });
+        night.camera = Camera {
+            noise: 20.0,
+            portrait: vec![portrait],
+            ..Default::default()
+        };
+        let report = report(&night, FileType::Raw);
+        assert_model_is_right(&report, &night);
+        assert_stars_are_where_it_puts_them(&report, &night);
+    }
+}
+
+#[test]
+fn a_long_lens_is_found_although_stars_move_far_in_every_frame() {
+    // Like 95 mm on a full-frame camera. In one frame, a star moves by up to 27 px.
+    let lens = Lens {
+        projection: Projection::Rectilinear,
+        focal_length: 3075.0,
+        centre: (601.0, 398.0),
+        distortion: [-0.005, 0.0],
+    };
+    let mut night = night(View {
+        north_pole: [-0.6, -0.7, 0.35],
+        lens,
+    });
+    // It shows only a small part of the sky.
+    night.stars = Star::all_over_the_sky(40_000, 0.02, 1);
+    let report = report(&night, FileType::Tiff16);
+    assert_model_is_right(&report, &night);
+    assert_stars_are_where_it_puts_them(&report, &night);
+}
+
+/// A RAW night over land, with a camera that has some noise.
+fn night_over_land() -> MadeUpSequence {
+    MadeUpSequence {
+        foreground: Some(Foreground {
+            top: 620,
+            light: [0.004, 0.004, 0.006],
+        }),
+        camera: Camera {
+            noise: 20.0,
+            ..Default::default()
+        },
+        ..night(View {
+            north_pole: [0.2, -0.35, 0.9],
+            lens: wide_angle(),
+        })
+    }
+}
+
+/// The first five frames are almost white, and the last light is gone after about twenty.
+fn dusk() -> Option<Dusk> {
+    Some(Dusk {
+        light: [2.0, 2.2, 3.0],
+        halves_after: 2.0,
+    })
+}
+
+/// Half the sky is covered for eight frames, and then all of it for three.
+fn clouds() -> Vec<Clouds> {
+    let clouds = |frames, cover| Clouds {
+        frames,
+        cover,
+        light: [0.10, 0.08, 0.06],
+    };
+    vec![clouds(20..28, 0.5), clouds(28..31, 1.0)]
+}
+
+/// Bright and faint ones along the shore, and some in the sky.
+fn lamps() -> Vec<Lamp> {
+    let lamp = |number: u32| {
+        let number = f64::from(number);
+        Lamp {
+            place: (13.7 * number, 610.0 - (number * number) % 97.0 * 4.0),
+            light: [0.05 * (1.0 + number % 7.0); 3],
+        }
+    };
+    (1..80).map(lamp).collect()
+}
+
+#[track_caller]
+fn assert_found_in_spite_of_it(night: &MadeUpSequence) {
+    let report = report(night, FileType::Raw);
+    assert_model_is_right(&report, night);
+    assert_stars_are_where_it_puts_them(&report, night);
+}
+
+#[test]
+fn dusk_doesnt_throw_the_model_off() {
+    assert_found_in_spite_of_it(&MadeUpSequence {
+        dusk: dusk(),
+        ..night_over_land()
+    });
+}
+
+#[test]
+fn clouds_dont_throw_the_model_off() {
+    assert_found_in_spite_of_it(&MadeUpSequence {
+        clouds: clouds(),
+        ..night_over_land()
+    });
+}
+
+#[test]
+fn lit_frames_dont_throw_the_model_off() {
+    assert_found_in_spite_of_it(&MadeUpSequence {
+        lit_frames: vec![0, 11, 12, 33, 39],
+        ..night_over_land()
+    });
+}
+
+#[test]
+fn lamps_dont_throw_the_model_off() {
+    assert_found_in_spite_of_it(&MadeUpSequence {
+        lamps: lamps(),
+        ..night_over_land()
+    });
+}
+
+#[test]
+fn dusk_clouds_lit_frames_and_lamps_together_dont_throw_the_model_off() {
+    assert_found_in_spite_of_it(&MadeUpSequence {
+        dusk: dusk(),
+        clouds: clouds(),
+        lit_frames: vec![0, 11, 12, 33, 39],
+        lamps: lamps(),
+        ..night_over_land()
+    });
+}
+
+/// Stacks a folder and checks that it works without a sky model, and that the command and the report say why.
+#[track_caller]
+fn assert_stacks_without_a_model(what: &str, photos: &Path, reason: &str, message: &str) {
+    let out = tempfile::tempdir().unwrap();
+    let output = stack(&[], photos, out.path());
+    let failed = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{what} failed: {failed}");
+    assert!(out.path().join("stack.tif").exists());
+
+    let report = fs::read_to_string(out.path().join("report.json")).unwrap();
+    let report: serde_json::Value = serde_json::from_str(&report).unwrap();
+    let model = &report["sky_model"];
+    assert!(model.is_null(), "{what} gave a model: {model}");
+    assert_eq!(report["no_sky_model_because"], reason, "{what}");
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(said.contains(message), "{what}: {said}");
+}
+
+const TOO_FEW_STARS: &str = "No sky model, because too few stars can be followed from frame to frame. The \
+    stack is complete, only what needs the model is left out";
+
+#[test]
+fn a_sequence_with_too_few_stars_still_stacks_and_says_so() {
+    let clear = night_over_land();
+    let few = clear.stars.iter().take(20).cloned().collect(); // 3 of them are in the picture
+    let overcast = vec![Clouds {
+        frames: 0..40,
+        cover: 1.0,
+        light: [0.10, 0.08, 0.06],
+    }];
+    let nights = [
+        (
+            "a few stars",
+            MadeUpSequence {
+                stars: few,
+                ..clear.clone()
+            },
+        ),
+        (
+            "an overcast night",
+            MadeUpSequence {
+                clouds: overcast,
+                ..clear.clone()
+            },
+        ),
+        (
+            "clouds without stars",
+            MadeUpSequence {
+                stars: Vec::new(),
+                clouds: vec![Clouds {
+                    frames: 0..40,
+                    cover: 0.5,
+                    light: [0.10, 0.08, 0.06],
+                }],
+                ..clear.clone()
+            },
+        ),
+        (
+            "lamps",
+            MadeUpSequence {
+                stars: Vec::new(),
+                lamps: lamps(),
+                ..clear
+            },
+        ),
+    ];
+    for (what, night) in nights {
+        let photos = tempfile::tempdir().unwrap();
+        night.write(photos.path(), FileType::Raw).unwrap();
+        assert_stacks_without_a_model(what, photos.path(), "too_few_stars", TOO_FEW_STARS);
+    }
+}
+
+#[test]
+fn spots_that_dont_turn_with_the_sky_are_no_stars() {
+    // Every frame has spots in other places, like glitter on water.
+    let photos = tempfile::tempdir().unwrap();
+    for number in 0..30 {
+        let glitter = MadeUpSequence {
+            stars: Star::all_over_the_sky(4000, 0.02, 100 + number),
+            frames: 1,
+            ..night(View {
+                north_pole: [0.2, -0.35, 0.9],
+                lens: wide_angle(),
+            })
+        };
+        let change = |_, details: &mut Details| {
+            details.name = format!("frame-{number:04}");
+            details.clock = Some(120.0 * f64::from(number));
+        };
+        glitter
+            .write_with(photos.path(), FileType::Tiff8, change)
+            .unwrap();
+    }
+    assert_stacks_without_a_model("glitter", photos.path(), "too_few_stars", TOO_FEW_STARS);
+}
+
+#[test]
+fn two_frames_are_too_few_for_a_model() {
+    let photos = tempfile::tempdir().unwrap();
+    let night = MadeUpSequence {
+        frames: 2,
+        ..night_over_land()
+    };
+    night.write(photos.path(), FileType::Raw).unwrap();
+    assert_stacks_without_a_model(
+        "two frames",
+        photos.path(),
+        "too_few_frames",
+        "No sky model, because it takes at least 3 frames",
+    );
+}
+
+#[test]
+fn the_stars_tell_how_long_a_pause_was_when_the_clock_doesnt() {
+    // Somebody changes the battery for 17 minutes. The camera has lost its time, and is set to an hour before.
+    let mut night = night(View {
+        north_pole: [0.2, -0.35, 0.9],
+        lens: wide_angle(),
+    });
+    night.pauses = vec![(15, 1000.0)];
+    let report = report_with(&night, FileType::Tiff16, |frame, details| {
+        details.shutter_count = Some(5000 + frame);
+        if frame >= 15 {
+            *details.clock.as_mut().unwrap() -= 3600.0;
+        }
+        // One more photo doesn't say when it was taken.
+        if frame == 30 {
+            details.clock = None;
+        }
+    });
+    assert_eq!(report["clock_changes"].as_array().unwrap().len(), 1);
+    assert_model_is_right(&report, &night);
+    assert_stars_are_where_it_puts_them(&report, &night);
+}
+
+#[test]
+fn times_in_whole_seconds_are_made_exact_by_the_stars() {
+    let mut night = night(View {
+        north_pole: [-0.6, -0.7, 0.35],
+        lens: Lens {
+            projection: Projection::Rectilinear,
+            focal_length: 3075.0,
+            centre: (601.0, 398.0),
+            distortion: [-0.005, 0.0],
+        },
+    });
+    night.stars = Star::all_over_the_sky(40_000, 0.02, 1);
+    night.dead_seconds = 2.37;
+    let report = report_with(&night, FileType::Tiff16, |_, details| {
+        details.sub_seconds = false;
+    });
+    assert_model_is_right(&report, &night);
+    // In one second, a star moves by 0.22 px.
+    let typical_error = report["sky_model"]["typical_error"].as_f64().unwrap();
+    assert!(typical_error < 0.03, "{typical_error} px");
+}
+
+#[test]
+fn photos_that_dont_say_when_they_were_taken_get_no_model() {
+    let photos = tempfile::tempdir().unwrap();
+    let night = night_over_land();
+    let change = |_, details: &mut Details| details.clock = None;
+    night
+        .write_with(photos.path(), FileType::Raw, change)
+        .unwrap();
+    assert_stacks_without_a_model(
+        "a night without times",
+        photos.path(),
+        "no_capture_times",
+        "No sky model, because the photos don't say when they were taken",
+    );
+}
+
+fn picture(file: &Path) -> image::Rgb32FImage {
+    image::open(file).unwrap().into_rgb32f()
+}
+
+#[test]
+fn the_paths_are_drawn_over_the_trails() {
+    let mut night = night(View {
+        north_pole: [0.2, -0.35, 0.9],
+        lens: wide_angle(),
+    });
+    // Few enough to leave most of the picture empty, and none so close that two of them look like one.
+    let mut apart: Vec<(Star, (f64, f64))> = Vec::new();
+    for star in night.stars.drain(..600).collect::<Vec<_>>() {
+        let (x, y) = night.star_position(&star, 2400.0);
+        if (apart.iter()).all(|(_, other)| (x - other.0).hypot(y - other.1) > 12.0) {
+            apart.push((star, (x, y)));
+        }
+    }
+    night.stars = apart.into_iter().map(|(star, _)| star).collect();
+    let photos = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    night.write(photos.path(), FileType::Tiff16).unwrap();
+    let output = stack(&["--draw-paths"], photos.path(), out.path());
+    assert!(output.status.success());
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(said.contains("paths.tif"), "{said}");
+
+    // Everything within 1.5 px of where a star went, from the middle of the first frame to that of the last.
+    let mut is_on_a_path = vec![false; 1200 * 800];
+    let first = night.exposure_seconds / 2.0;
+    let last = first + night.capture_time(night.frames - 1);
+    let mut stars_in_the_picture = 0;
+    for star in &night.stars {
+        let places = (0..=2000).map(|step| first + (last - first) * f64::from(step) / 2000.0);
+        let places = places.map(|seconds| night.star_position(star, seconds));
+        let mut is_in_the_picture = false;
+        for (x, y) in places {
+            for (column, row) in (-2..=2).flat_map(|a| (-2..=2).map(move |b| (a, b))) {
+                let (column, row) = (x.round() + f64::from(column), y.round() + f64::from(row));
+                let inside = (0.0..1200.0).contains(&column) && (0.0..800.0).contains(&row);
+                if inside && (column - x).hypot(row - y) <= 1.5 {
+                    is_on_a_path[row as usize * 1200 + column as usize] = true;
+                    is_in_the_picture = true;
+                }
+            }
+        }
+        stars_in_the_picture += u32::from(is_in_the_picture);
+    }
+    let share = is_on_a_path.iter().filter(|on| **on).count() as f64 / (1200.0 * 800.0);
+    assert!(share < 0.15, "{share} of the picture proves nothing");
+
+    let plain = picture(&out.path().join("stack.tif"));
+    let drawn = picture(&out.path().join("paths.tif"));
+    let mut points = 0;
+    for ((x, y, before), after) in plain.enumerate_pixels().zip(drawn.pixels()) {
+        if before == after {
+            continue;
+        }
+        let place = y as usize * 1200 + x as usize;
+        assert!(is_on_a_path[place], "there is no star's path at {x}, {y}");
+        points += 1;
+    }
+    // Half of each path is left open, so that the trail can be seen.
+    println!("{points} points for {stars_in_the_picture} stars, {share} of the picture");
+    assert!(points > 40 * stars_in_the_picture, "{points} points");
+}
+
+#[test]
+fn the_number_of_threads_doesnt_change_the_model() {
+    let photos = tempfile::tempdir().unwrap();
+    let mut night = night_over_land();
+    night.clouds = clouds();
+    night.write(photos.path(), FileType::Raw).unwrap();
+    let model_with = |threads: &str| {
+        let out = tempfile::tempdir().unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_star-line"));
+        command.env("RAYON_NUM_THREADS", threads).arg("stack");
+        command.arg(photos.path()).arg("--out").arg(out.path());
+        assert!(command.output().unwrap().status.success());
+        let report = fs::read_to_string(out.path().join("report.json")).unwrap();
+        let report: serde_json::Value = serde_json::from_str(&report).unwrap();
+        report["sky_model"].clone()
+    };
+    let one = model_with("1");
+    assert!(one.is_object());
+    assert_eq!(one, model_with("7"));
+}
+
+#[test]
+fn years_between_two_photos_are_no_trouble() {
+    const YEARS: f64 = 30.0 * 365.0 * 86_400.0;
+    let photos = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let night = night(View {
+        north_pole: [0.2, -0.35, 0.9],
+        lens: wide_angle(),
+    });
+    // The camera was used in between, so nothing says that its clock was changed.
+    let change = |frame, details: &mut Details| {
+        let later = u32::from(frame >= 20);
+        details.shutter_count = Some(5000 + frame + later * 20_000);
+        *details.clock.as_mut().unwrap() += f64::from(later) * YEARS;
+    };
+    night
+        .write_with(photos.path(), FileType::Tiff8, change)
+        .unwrap();
+    let started = Instant::now();
+    let output = stack(&["--draw-paths"], photos.path(), out.path());
+    let failed = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{failed}");
+    assert!(out.path().join("paths.tif").exists());
+    let seconds = started.elapsed().as_secs();
+    assert!(seconds < 60, "it took {seconds} s");
+}

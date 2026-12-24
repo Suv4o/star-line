@@ -71,7 +71,7 @@ What the photographer sees of the app. It shows the picture and what the engine 
 _Avoid_: GUI, frontend
 
 **Report**:
-What the engine found and did for one stack: the frames used, how their order was found and how sure it is, the breaks and clock changes between them, the frames it left out, the cameras, the white balance, the files it ignored, what did the work and the time each step took. It is written next to the picture.
+What the engine found and did for one stack: the frames used, how their order was found and how sure it is, the breaks and clock changes between them, the sky model or why there is none, the frames it left out, the cameras, the white balance, the files it ignored, what did the work and the time each step took. It is written next to the picture.
 _Avoid_: Log, summary
 
 ### Trails
@@ -83,6 +83,21 @@ _Avoid_: Streak, star line
 **Streak**:
 The line a satellite, aircraft or meteor leaves in a frame.
 _Avoid_: Trail
+
+**Piece of trail**:
+The part of a trail that one frame holds: as far as the star moved while the shutter was open.
+_Avoid_: Streak
+
+**Pole**:
+A point that the sky seems to turn around, one in the north and one in the south. It can be outside the picture.
+
+**Sky model**:
+How the sky turned during a sequence and what the lens did with it, worked out from the stars alone: the poles, how far the sky had turned by each frame, and the lens. With it, a star seen in one frame can be placed in any other. It never says which way is up, because that would tell how far north the photos were taken.
+_Avoid_: Alignment, registration, calibration
+
+**Path**:
+The line along which the sky model says a star went. The command can draw paths over the trails, to check the model by eye.
+_Avoid_: Trail (that is what the photos show)
 
 **Dead time**:
 The time between the end of one frame's exposure and the start of the next.

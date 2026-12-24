@@ -1,5 +1,6 @@
 //! Reads the photos of a sequence ahead of time. Reading is the slowest part of a stack and one photo
-//! can't be read by several threads, so several photos are read at once.
+//! can't be read by several threads, so several photos are read at once. Their stars are measured at the same
+//! time, because that is work for the processor too.
 
 use std::collections::VecDeque;
 use std::iter;
@@ -10,6 +11,7 @@ use std::time::Instant;
 
 use crate::Error;
 use crate::photo::{Frame, Reader};
+use crate::stars::{self, Star};
 
 /// The most memory that frames may take while they are read or wait for their turn. It leaves enough for
 /// everything else on a computer with 16 GB.
@@ -17,9 +19,11 @@ const MOST_MEMORY: usize = 3 << 30;
 
 /// A photo that has been read, or the reason why it can't be.
 pub(crate) struct Reading {
-    pub frame: Result<Frame, Error>,
+    pub frame: Result<(Frame, Vec<Star>), Error>,
     /// How long reading it took.
     pub seconds: f64,
+    /// How long measuring its stars took.
+    pub measuring_seconds: f64,
 }
 
 /// Reads photos on several threads and hands them to `stack` in the order of `files`. However many there
@@ -43,8 +47,18 @@ pub(crate) fn read_ahead<T>(
             let started = Instant::now();
             let frame = reader.read(file);
             let seconds = started.elapsed().as_secs_f64();
+            let frame = frame.map(|frame| {
+                let stars = stars::find(&frame, reader.turn());
+                (frame, stars)
+            });
+            let measuring_seconds = started.elapsed().as_secs_f64() - seconds;
             // Nobody listens any more if the stack has stopped because of an earlier photo.
-            answer.send(Reading { frame, seconds }).ok();
+            let reading = Reading {
+                frame,
+                seconds,
+                measuring_seconds,
+            };
+            answer.send(reading).ok();
         }
     };
     thread::scope(|scope| {
