@@ -301,6 +301,29 @@ fn a_few_minutes_with_a_normal_lens_are_enough() {
 }
 
 #[test]
+fn a_normal_lens_isnt_called_a_fisheye_that_nobody_makes() {
+    // Three photos with a handful of stars hardly tell the kind of lens. But no fisheye shows so little of the sky.
+    let lens = Lens {
+        projection: Projection::Rectilinear,
+        focal_length: 1194.0,
+        centre: (603.0, 398.0),
+        distortion: [-0.024, -0.032],
+    };
+    for number in 3..=5 {
+        let mut night = night(View {
+            north_pole: [0.45, -0.16, 0.88],
+            lens,
+        });
+        night.stars = Star::all_over_the_sky(400, 0.2, number);
+        (night.frames, night.exposure_seconds, night.dead_seconds) = (3, 60.0, 5.0);
+        night.camera.noise = 20.0;
+        let report = report(&night, FileType::Raw);
+        let lens = &report["sky_model"]["lens"];
+        assert_eq!(lens["projection"], "rectilinear", "{number}: {report}");
+    }
+}
+
+#[test]
 fn stars_that_hardly_move_from_frame_to_frame_are_followed() {
     // In one step of 6 seconds, a star moves by at most a quarter of a pixel.
     let mut night = night(View {
@@ -818,8 +841,8 @@ fn every_wrong_step_is_listed_whatever_comes_together() {
         /// From which frame on the clock is changed, and by how much.
         change: (u32, f64),
         without_time: Option<u32>,
-        /// The steps that nobody can tell.
-        unconfirmed: &'static [usize],
+        /// The steps that nobody can tell, and what is assumed.
+        unconfirmed: &'static [(usize, &'static str)],
     }
     let easy = || Case {
         what: "",
@@ -844,7 +867,7 @@ fn every_wrong_step_is_listed_whatever_comes_together() {
             what: "a cloudy frame has no time",
             clouds: Some(clouds(9..12)),
             without_time: Some(10),
-            unconfirmed: &[10, 11],
+            unconfirmed: &[(10, "usual_time"), (11, "usual_time")],
             ..easy()
         },
         Case {
@@ -852,7 +875,16 @@ fn every_wrong_step_is_listed_whatever_comes_together() {
             clouds: Some(clouds(16..25)),
             pause: (23, 1500.0),
             change: (17, 900.0),
-            unconfirmed: &[17, 23],
+            unconfirmed: &[(17, "camera_clock"), (23, "what_is_left")],
+            ..easy()
+        },
+        Case {
+            what: "the clock is set forward and then there is a short pause, both behind clouds",
+            clouds: Some(clouds(16..25)),
+            pause: (23, 100.0),
+            change: (17, 3000.0),
+            // The clock shows more time than there was before the stars came back.
+            unconfirmed: &[(17, "what_is_left"), (23, "what_is_left")],
             ..easy()
         },
         Case {
@@ -861,7 +893,7 @@ fn every_wrong_step_is_listed_whatever_comes_together() {
             pause: (30, 1000.0),
             change: (30, -3600.0),
             without_time: Some(30),
-            unconfirmed: &[30],
+            unconfirmed: &[(30, "usual_time")],
         },
         Case {
             what: "the clock is set back by as long as the pause",
@@ -884,6 +916,18 @@ fn every_wrong_step_is_listed_whatever_comes_together() {
             what: "the clock is a little off after a long pause",
             pause: (20, 7200.0),
             change: (20, 14.0),
+            ..easy()
+        },
+        Case {
+            what: "the clock is a little off soon after a long pause",
+            pause: (11, 2880.0),
+            change: (16, 20.0),
+            ..easy()
+        },
+        Case {
+            what: "the clock is a minute off after ten hours",
+            pause: (20, 36_000.0),
+            change: (20, 60.0),
             ..easy()
         },
         Case {
@@ -910,7 +954,17 @@ fn every_wrong_step_is_listed_whatever_comes_together() {
             }
         });
         assert_wrong_steps_are_listed(&report, &night, case.what);
-        assert_eq!(unconfirmed(&report), case.unconfirmed, "{}", case.what);
+        let steps = report["sky_model"]["unconfirmed_steps"].as_array().unwrap();
+        let assumed = steps.iter().map(|step| step["assumed"].as_str().unwrap());
+        let listed: Vec<_> = unconfirmed(&report).into_iter().zip(assumed).collect();
+        assert_eq!(listed, case.unconfirmed, "{}", case.what);
+        if case.without_time != Some(30) {
+            // Stars are there before and after it all, so they tell how long it was together.
+            let turned = &report["sky_model"]["turned_degrees"][39];
+            let known = night.middle(39) - night.middle(0);
+            let off = turned.as_f64().unwrap() / 360.0 * 86_164.090_5 - known;
+            assert!(off.abs() < 4.0, "{}: {off:.0} s off in the end", case.what);
+        }
     }
 }
 
@@ -936,6 +990,47 @@ fn lamps_that_are_lit_for_a_short_time_dont_confirm_a_pause() {
     let report = report(&night, FileType::Tiff16);
     assert_wrong_steps_are_listed(&report, &night, "lamps");
     assert_model_is_right(&report, &night);
+}
+
+#[test]
+fn lamps_arent_taken_for_stars_where_every_step_is_unusual() {
+    let mut night = night(View {
+        north_pole: [0.2, -0.35, 0.9],
+        lens: wide_angle(),
+    });
+    let mut random = Random::new(4);
+    let mut lamp = || Lamp {
+        place: (random.between(20.0, 1180.0), random.between(20.0, 780.0)),
+        light: [0.4; 3],
+    };
+    night.lamps = (0..30).map(|_| lamp()).collect();
+    night.lamps_lit = 18..22;
+    night.clouds = vec![Clouds {
+        frames: 18..22,
+        cover: 1.0,
+        light: [0.10, 0.08, 0.06],
+    }];
+    night.pauses = vec![(19, 300.0), (20, 500.0), (21, 400.0)];
+    let report = report(&night, FileType::Tiff16);
+    assert_wrong_steps_are_listed(&report, &night, "lamps");
+}
+
+#[test]
+fn a_frame_without_a_time_is_placed_although_stars_hardly_move_until_the_next() {
+    let mut night = night(View {
+        north_pole: [0.2, -0.35, 0.9],
+        lens: wide_angle(),
+    });
+    (night.exposure_seconds, night.dead_seconds) = (10.0, 1.0);
+    night.pauses = vec![(20, 60.0)];
+    let report = report_with(&night, FileType::Tiff16, |frame, details| {
+        details.shutter_count = Some(5000 + frame);
+        if frame == 20 {
+            details.clock = None;
+        }
+    });
+    assert_wrong_steps_are_listed(&report, &night, "short exposures");
+    assert!(unconfirmed(&report).is_empty());
 }
 
 #[test]

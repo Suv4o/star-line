@@ -35,9 +35,6 @@ pub(crate) struct Moments {
     pub seconds: Vec<f64>,
     /// How each of them is known.
     pub known: Vec<Known>,
-    /// The least time there can be from the middle of the frame before to each one's, in seconds: a photo can't
-    /// start before the last one ended.
-    pub least: Vec<f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,7 +125,6 @@ impl Moments {
         Self {
             seconds: vec![0.0],
             known: vec![Known::of(first, 0, true)],
-            least: vec![0.0],
         }
     }
 
@@ -152,8 +148,6 @@ impl Moments {
         let usual = self.seconds[before] + usual.max(1.0) + half(this) - half(frames[before]);
         let is_as_usual = after_other.is_some_and(|seconds| (seconds - usual).abs() < ROUNDING);
         (self.seconds).push(after_other.unwrap_or(usual));
-        self.least
-            .push((half(this) + half(frames[before]) - ROUNDING).max(0.0));
         let is_new_clock = other.is_some() && this.time.is_some() && after_other.is_none();
         let clock = clock + usize::from(is_new_clock);
         self.known.push(Known::of(this, clock, is_as_usual));
