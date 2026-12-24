@@ -92,7 +92,7 @@ _Avoid_: Streak
 A point that the sky seems to turn around, one in the north and one in the south. It can be outside the picture.
 
 **Sky model**:
-How the sky turned during a sequence and what the lens did with it, worked out from the stars alone: the poles, how far the sky had turned by each frame, and the lens. With it, a star seen in one frame can be placed in any other. It never says which way is up, because that would tell how far north the photos were taken.
+How the sky turned during a sequence and what the lens did with it, worked out from the stars alone: the poles, how far the sky had turned by each frame, and the lens. With it, a star seen in one frame can be placed in any other. It doesn't say which way is up or whether the camera was level, because that would tell how far north the photos were taken.
 _Avoid_: Alignment, registration, calibration
 
 **Path**:

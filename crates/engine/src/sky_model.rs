@@ -27,7 +27,8 @@ const RADIANS_PER_SECOND: f64 = TAU / 86_164.090_5;
 /// Where the stars are at any moment of a sequence. Directions are given as the camera sees them: how far to
 /// the right, how far down and how far ahead. Places are in pixels from the centre of the top left one.
 ///
-/// Which way is up isn't in here: with the poles, that would tell how far north the photos were taken.
+/// It doesn't say which way is up, or whether the camera was level: with the poles, that would tell how far
+/// north the photos were taken.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SkyModel {
     /// The direction of the sky's northern pole. Seen towards it, the sky turns anticlockwise.
@@ -77,11 +78,11 @@ pub(crate) fn find(
     if stars.len() < FEWEST_FRAMES {
         return Err(NoSkyModel::TooFewFrames);
     }
-    let mut night = Night::new(stars, moments, size).ok_or(NoSkyModel::NoCaptureTimes)?;
-    let guesses = night.first_guesses().ok_or(NoSkyModel::TooFewStars)?;
+    let mut evidence = Evidence::new(stars, moments, size).ok_or(NoSkyModel::NoCaptureTimes)?;
+    let guesses = evidence.first_guesses().ok_or(NoSkyModel::TooFewStars)?;
     let mut best: Option<(Sky, f64)> = None;
     for guess in guesses {
-        let Some((sky, error)) = night.refine(guess) else {
+        let Some((sky, error)) = evidence.refine(guess) else {
             continue;
         };
         // One that isn't clearly better than an ordinary lens is an ordinary lens.
@@ -90,8 +91,10 @@ pub(crate) fn find(
         }
     }
     let (sky, _) = best.ok_or(NoSkyModel::TooFewStars)?;
-    night.set_the_clock_by_the_stars(&sky);
-    let typical_error = night.typical_error(&sky).ok_or(NoSkyModel::TooFewStars)?;
+    evidence.set_the_clock_by_the_stars(&sky);
+    let typical_error = evidence
+        .typical_error(&sky)
+        .ok_or(NoSkyModel::TooFewStars)?;
     let north_pole = sky.axis.map(|part| -part);
     let ahead = if sky.axis[2] > 0.0 {
         sky.axis
@@ -101,7 +104,7 @@ pub(crate) fn find(
     let mut model = SkyModel {
         north_pole,
         pole: sky.lens.place(ahead),
-        turned_degrees: night
+        turned_degrees: evidence
             .turned
             .iter()
             .map(|turned| turned.to_degrees())
@@ -110,7 +113,7 @@ pub(crate) fn find(
         typical_error,
         bright_stars: Vec::new(),
     };
-    model.bright_stars = night.bright_stars(&model, &sky);
+    model.bright_stars = evidence.bright_stars(&model, &sky);
     Ok(model)
 }
 
@@ -166,8 +169,8 @@ impl Stars {
     }
 }
 
-/// What is known about a sequence before there is a model.
-struct Night {
+/// What the model is made from: the stars in the frames, and the times between them.
+struct Evidence {
     frames: Vec<Stars>,
     /// How far the sky had turned by the middle of each frame, in radians.
     turned: Vec<f64>,
@@ -179,15 +182,15 @@ struct Night {
     size: [f64; 2],
 }
 
-/// A star's way through a few frames in a row.
-struct Track {
+/// How a star moved through a few frames in a row.
+struct Motion {
     /// Where it was in the middle of its way.
     place: [f64; 2],
     /// How far it moves per radian that the sky turns.
     speed: [f64; 2],
 }
 
-impl Night {
+impl Evidence {
     /// `None` if too few frames say when they were taken.
     fn new(stars: &[Vec<Star>], moments: &Moments, size: [f64; 2]) -> Option<Self> {
         let turned: Vec<_> = (moments.seconds.iter().map(|s| s * RADIANS_PER_SECOND)).collect();
@@ -217,14 +220,14 @@ impl Night {
     }
 
     /// Follows stars through some frames, one after the other, as many of them as go on evenly.
-    fn tracks(&self, frames: &[usize]) -> Vec<Track> {
+    fn motions(&self, frames: &[usize]) -> Vec<Motion> {
         // How far from where it is expected a star may be, in pixels.
         const TOLERANCE: f64 = 4.0;
         let reach = 0.08 * self.size[0].max(self.size[1]);
         let turned: Vec<_> = frames.iter().map(|&frame| self.turned[frame]).collect();
         let frames: Vec<_> = frames.iter().map(|&frame| &self.frames[frame]).collect();
         let alike = |a: f32, b: f32| b > 0.4 * a && b < 2.5 * a;
-        let mut tracks = Vec::new();
+        let mut motions = Vec::new();
         for (number, &start) in frames[0].places.iter().take(FOLLOWED).enumerate() {
             let light = frames[0].light[number];
             for (second, _) in frames[1].near(start, reach) {
@@ -244,38 +247,40 @@ impl Night {
                     way.push(stars.places[next]);
                 }
                 if way.len() == frames.len() {
-                    tracks.push(Track::along(&way, &turned));
+                    motions.push(Motion::along(&way, &turned));
                 }
             }
         }
-        tracks
+        motions
     }
 
     /// Finds the axis and the focal length for each kind of lens that could fit, from how fast stars move.
     fn first_guesses(&self) -> Option<Vec<Sky>> {
-        const MOST_TRACKS: usize = 1500;
+        const MOST_MOTIONS: usize = 1500;
         const FOCAL_LENGTHS: i32 = 50;
         let frames = self.by_clock.iter().map(Vec::len).max()?.min(5);
         let turn = self.usual_turn * (frames - 1) as f64;
         let windows = (self.by_clock.iter()).flat_map(|times| times.windows(frames));
         let windows: Vec<_> = windows
             .filter(|window| {
+                let mut steps = window.windows(2);
                 let turned = self.turned[window[frames - 1]] - self.turned[window[0]];
-                turned > 0.0 && turned < 1.4 * turn
+                // Without fractions of a second, two short exposures can have the same time.
+                steps.all(|step| self.turned[step[1]] > self.turned[step[0]]) && turned < 1.4 * turn
             })
             .collect();
-        let mut tracks: Vec<_> = windows
+        let mut motions: Vec<_> = windows
             .par_iter()
-            .flat_map_iter(|window| self.tracks(window))
+            .flat_map_iter(|window| self.motions(window))
             // What hardly moves is no star, or too close to the pole to say much.
-            .filter(|track| track.speed[0].hypot(track.speed[1]) * turn > 2.0)
+            .filter(|motion| motion.speed[0].hypot(motion.speed[1]) * turn > 2.0)
             .collect();
-        if tracks.len() < FEWEST_STARS {
+        if motions.len() < FEWEST_STARS {
             return None;
         }
         // Take them evenly from the whole night.
-        let every = tracks.len().div_ceil(MOST_TRACKS);
-        tracks = tracks.into_iter().step_by(every).collect();
+        let every = motions.len().div_ceil(MOST_MOTIONS);
+        motions = motions.into_iter().step_by(every).collect();
 
         let tried = Projection::ALL.map(|projection| {
             // From a fisheye that shows the whole sky to a very long lens.
@@ -283,11 +288,11 @@ impl Night {
                 let share = 0.25 * 60_f64.powf(f64::from(step) / f64::from(FOCAL_LENGTHS - 1));
                 let focal_length = share * self.size[0].max(self.size[1]);
                 let lens = Lens::new(projection, focal_length, self.middle(), [0.0; 2], self.size);
-                axis_for(lens, &tracks, turn)
+                axis_for(lens, &motions, turn)
             });
             let guesses: Vec<_> = guesses.collect();
             let best = guesses.into_iter().min_by(|(_, a), (_, b)| a.total_cmp(b));
-            best.map(|(sky, _)| self.polish(sky, &tracks, turn))
+            best.map(|(sky, _)| self.polish(sky, &motions, turn))
         });
         let tried: Vec<_> = tried.into_iter().flatten().collect();
         let least = tried
@@ -299,20 +304,20 @@ impl Night {
         Some(guesses.map(|(sky, _)| sky).collect())
     }
 
-    /// Makes a first guess more exact with the same tracks. Also returns its typical error over a track.
-    fn polish(&self, sky: Sky, tracks: &[Track], turn: f64) -> (Sky, f64) {
+    /// Makes a first guess more exact with the same motions. Also returns its typical error over a motion.
+    fn polish(&self, sky: Sky, motions: &[Motion], turn: f64) -> (Sky, f64) {
         let shape = Shape::new(sky, self.size);
         let misses = |sky: &Sky| -> Vec<[f64; 2]> {
-            let miss = |track: &Track| {
-                let ends = [-turn / 2.0, turn / 2.0].map(|angle| sky.moved(track.place, angle));
+            let miss = |motion: &Motion| {
+                let ends = [-turn / 2.0, turn / 2.0].map(|angle| sky.moved(motion.place, angle));
                 match ends {
                     [Some(start), Some(end)] => {
-                        [0, 1].map(|i| end[i] - start[i] - track.speed[i] * turn)
+                        [0, 1].map(|i| end[i] - start[i] - motion.speed[i] * turn)
                     }
                     _ => [50.0; 2],
                 }
             };
-            tracks.par_iter().map(miss).collect()
+            motions.par_iter().map(miss).collect()
         };
         let mut numbers = [0.0; 3];
         minimise(&mut numbers, &[1e-4; 3], 1.0, &[0.0; 3], |numbers| {
@@ -400,6 +405,7 @@ impl Night {
             .map(|place| place * last / (FRAMES - 1))
             .flat_map(|frame| [frame, (frame + 1).min(last)])
             .collect();
+        chosen.sort_unstable();
         chosen.dedup();
         let both = |(place, &first): (usize, &usize)| {
             let later = chosen[place + 1..].iter();
@@ -416,17 +422,34 @@ impl Night {
             .map(|(first, second)| (first, second, self.turned[second] - self.turned[first]))
             .filter(|(_, _, angle)| angle.abs() <= longest)
             .flat_map_iter(|(first, second, angle)| {
-                let stars = self.frames[first].places.iter().take(COMPARED);
-                stars.filter_map(move |&from| {
-                    let expected = sky.moved(from, angle)?;
-                    // What hardly moves could be anything.
-                    let (star, _) = (distance(from, expected) > 2.0)
-                        .then(|| self.frames[second].nearest(expected, reach))??;
-                    let to = self.frames[second].places[star];
-                    Some(Pair { from, to, angle })
-                })
+                self.seen_again(sky, [first, second], angle, COMPARED, reach)
             })
+            // What hardly moves could be anything.
+            .filter(|pair| distance(pair.from, pair.expected) > 2.0)
             .collect()
+    }
+
+    /// Takes the brightest stars of the first of two frames, and finds those that are in the second one within
+    /// `reach` of where the model puts them. The sky turned by `angle` in between.
+    fn seen_again(
+        &self,
+        sky: &Sky,
+        [first, second]: [usize; 2],
+        angle: f64,
+        most: usize,
+        reach: f64,
+    ) -> impl Iterator<Item = Pair> {
+        let (stars, there) = (&self.frames[first].places, &self.frames[second]);
+        stars.iter().take(most).filter_map(move |&from| {
+            let expected = sky.moved(from, angle)?;
+            let (star, _) = there.nearest(expected, reach)?;
+            Some(Pair {
+                from,
+                expected,
+                to: there.places[star],
+                angle,
+            })
+        })
     }
 
     /// Finds out how far the sky had turned by each frame whose time the clock doesn't tell, or not exactly.
@@ -481,16 +504,7 @@ impl Night {
         let by_clock = self.turned.clone();
         for _ in 0..ROUNDS {
             let exact = |frame: usize| {
-                let is_whole = |known| {
-                    matches!(
-                        known,
-                        Known::ByClock {
-                            has_fractions: false,
-                            ..
-                        }
-                    )
-                };
-                if !is_whole(self.known[frame]) {
+                if !self.known[frame].is_in_whole_seconds() {
                     return self.turned[frame];
                 }
                 let before = AWAY.iter().filter_map(|&away| frame.checked_sub(away));
@@ -513,13 +527,19 @@ impl Night {
         }
     }
 
-    /// Finds by how much further the sky had turned by all of the frames `after` than it says now, so that the
-    /// stars of the frames `before` end up where stars are. `range` is where to look. `None` if nothing fits.
-    fn search(&self, sky: &Sky, before: &[usize], after: &[usize], range: [f64; 2]) -> Option<f64> {
+    /// Finds by how much further the sky had turned by all of some `frames` than it says now, so that the stars of
+    /// frames that are `placed` already end up where stars are. `range` is where to look. `None` if nothing fits.
+    fn search(
+        &self,
+        sky: &Sky,
+        placed: &[usize],
+        frames: &[usize],
+        range: [f64; 2],
+    ) -> Option<f64> {
         /// How close to a star is close enough, in pixels.
         const REACH: f64 = 3.0;
-        let both: Vec<_> = (before.iter())
-            .flat_map(|&first| after.iter().map(move |&second| (first, second)))
+        let both: Vec<_> = (placed.iter())
+            .flat_map(|&first| frames.iter().map(move |&second| (first, second)))
             .collect();
         // How many stars fit, less those that would do so by chance, and how sure that is.
         let area = self.size[0] * self.size[1];
@@ -566,15 +586,13 @@ impl Night {
     fn correction(&self, sky: &Sky, first: usize, second: usize, turn: f64) -> Option<f64> {
         const REACH: f64 = 6.0;
         const SMALL: f64 = 1e-5;
-        let stars = self.frames[first].places.iter().take(FOLLOWED);
-        let mut said: Vec<_> = stars
-            .filter_map(|&star| {
-                let (place, next) = (sky.moved(star, turn)?, sky.moved(star, turn + SMALL)?);
-                let (found, _) = self.frames[second].nearest(place, REACH)?;
-                let found = self.frames[second].places[found];
-                let speed = [0, 1].map(|i| (next[i] - place[i]) / SMALL);
+        let mut said: Vec<_> = self
+            .seen_again(sky, [first, second], turn, FOLLOWED, REACH)
+            .filter_map(|pair| {
+                let next = sky.moved(pair.from, turn + SMALL)?;
+                let speed = [0, 1].map(|i| (next[i] - pair.expected[i]) / SMALL);
                 let squared = speed[0].powi(2) + speed[1].powi(2);
-                let along = (0..2).map(|i| (found[i] - place[i]) * speed[i]);
+                let along = (0..2).map(|i| (pair.to[i] - pair.expected[i]) * speed[i]);
                 Some((along.sum::<f64>() / squared, squared))
             })
             .collect();
@@ -598,13 +616,9 @@ impl Night {
         const REACH: f64 = 4.0;
         let errors_in = |frame: usize| -> Vec<f64> {
             let angle = self.turned[frame] - self.turned[frame - 1];
-            let stars = self.frames[frame - 1].places.iter().take(FOLLOWED);
-            let errors = stars.filter_map(|&star| {
-                let expected = sky.moved(star, angle)?;
-                let (_, error) = self.frames[frame].nearest(expected, REACH)?;
-                Some(error)
-            });
-            errors.collect()
+            self.seen_again(sky, [frame - 1, frame], angle, FOLLOWED, REACH)
+                .map(|pair| distance(pair.expected, pair.to))
+                .collect()
         };
         let errors: Vec<_> = (1..self.frames.len())
             .into_par_iter()
@@ -663,12 +677,14 @@ impl Night {
 /// A star in two frames.
 struct Pair {
     from: [f64; 2],
+    /// Where the model put it in the second one when it was looked for.
+    expected: [f64; 2],
     to: [f64; 2],
     /// How far the sky turned in between.
     angle: f64,
 }
 
-impl Track {
+impl Motion {
     /// Fits an even speed to the places on the way.
     fn along(way: &[[f64; 2]], turned: &[f64]) -> Self {
         let count = way.len() as f64;
@@ -740,12 +756,12 @@ fn without_those_that_stand_still(stars: &[Vec<Star>]) -> Vec<Stars> {
 ///
 /// How fast a star moves is proportional to the sky's turning, taken as an arrow along the axis. So this needs
 /// no search: three equations give the arrow. Its length has to be 1, because the turning is known.
-fn axis_for(lens: Lens, tracks: &[Track], turn: f64) -> Option<(Sky, f64)> {
+fn axis_for(lens: Lens, motions: &[Motion], turn: f64) -> Option<(Sky, f64)> {
     const SMALL: f64 = 1e-5;
     const TRIES: usize = 24;
     // How each star moves if the sky turns around each of the three directions.
-    let moves = |track: &Track| {
-        let star = lens.direction(track.place)?;
+    let moves = |motion: &Motion| {
+        let star = lens.direction(motion.place)?;
         let mut moves = [[0.0; 3]; 2];
         for (i, axis) in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
             .into_iter()
@@ -757,10 +773,10 @@ fn axis_for(lens: Lens, tracks: &[Track], turn: f64) -> Option<(Sky, f64)> {
                 moves[side][i] = (after[side] - before[side]) / (2.0 * SMALL);
             }
         }
-        Some((moves, track.speed))
+        Some((moves, motion.speed))
     };
-    let stars: Vec<_> = tracks.iter().filter_map(moves).collect();
-    if stars.len() < tracks.len() {
+    let stars: Vec<_> = motions.iter().filter_map(moves).collect();
+    if stars.len() < motions.len() {
         return None; // the lens is wrong if it can't show a star that is in the picture
     }
     let error = |arrow: &[f64], (moves, speed): &([[f64; 3]; 2], [f64; 2])| {
@@ -784,7 +800,7 @@ fn axis_for(lens: Lens, tracks: &[Track], turn: f64) -> Option<(Sky, f64)> {
     };
     let typical = |arrow: &[f64]| median(stars.iter().map(|star| error(arrow, star)));
 
-    // Some tracks are wrong, so try a few stars at a time and keep what suits most of the others.
+    // Some motions are wrong, so try a few stars at a time and keep what suits most of the others.
     let tried = (0..TRIES).filter_map(|number| {
         let mut some = (0..3).map(|place| &stars[(number * 7919 + place * 104_729) % stars.len()]);
         let arrow = best_for(&mut some)?;
@@ -801,9 +817,9 @@ fn axis_for(lens: Lens, tracks: &[Track], turn: f64) -> Option<(Sky, f64)> {
     let axis = unit([arrow[0], arrow[1], arrow[2]])?;
     let length = arrow.iter().map(|part| part * part).sum::<f64>().sqrt();
     let speed = median(
-        tracks
+        motions
             .iter()
-            .map(|track| track.speed[0].hypot(track.speed[1])),
+            .map(|motion| motion.speed[0].hypot(motion.speed[1])),
     )?;
     let misses = (typical_error * turn).hypot(speed * turn * length.ln());
     Some((Sky { lens, axis }, misses))

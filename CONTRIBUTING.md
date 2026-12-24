@@ -100,7 +100,7 @@ Instead of a folder, the command also takes a project file. A relative path in i
 { "version": 1, "photos": "path/to/photos" }
 ```
 
-To test a new effect, such as clouds or a bumped tripod, add it to `crates/made-up-sequences`. The top of its `src/lib.rs` says where each kind of effect goes.
+To test a new effect, such as hot pixels or a bumped tripod, add it to `crates/made-up-sequences`. The top of its `src/lib.rs` says where each kind of effect goes.
 
 ## Test images
 

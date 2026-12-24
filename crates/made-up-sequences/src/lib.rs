@@ -8,7 +8,7 @@
 //! 3. `light`: the light that reaches the camera while the shutter is open.
 //! 4. `Photo::write`: the file the camera saves, with its [`Details`].
 //!
-//! To add an effect (a pause, clouds, hot pixels...), add a field to [`MadeUpSequence`] that is
+//! To add an effect (hot pixels, a bumped tripod...), add a field to [`MadeUpSequence`] that is
 //! off by default, and read it in the one stage it belongs to. Sequences without it stay the same.
 //! What only changes the details, such as a wrong clock, needs no field: use [`MadeUpSequence::write_with`].
 

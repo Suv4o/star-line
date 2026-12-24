@@ -72,8 +72,8 @@ pub(crate) fn find(
     let mut set_back = None::<f64>; // by how many seconds
     for (place, step) in steps.iter().enumerate() {
         let between = || step.between.map(String::clone);
-        let steps = f64::from(step.missing_frames.unwrap_or(0)) + 1.0;
-        let usual = steps * (step.exposure_seconds + usual_dead_time);
+        let photos_taken = f64::from(step.missing_frames.unwrap_or(0)) + 1.0;
+        let usual = photos_taken * (step.exposure_seconds + usual_dead_time);
         let mut seconds = step.seconds;
         if let Some(change) = seconds.map(|shown| shown - usual) {
             let was_set_back = seconds < Some(0.0);
@@ -151,6 +151,13 @@ impl Known {
             clock,
             has_fractions: time.nanoseconds.is_some(),
         })
+    }
+
+    pub fn is_in_whole_seconds(self) -> bool {
+        match self {
+            Self::ByClock { has_fractions, .. } => !has_fractions,
+            Self::No => false,
+        }
     }
 
     pub fn clock(self) -> Option<usize> {

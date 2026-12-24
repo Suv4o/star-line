@@ -52,7 +52,7 @@ impl Projection {
 
     /// The distance from the centre for an angle, with a focal length of 1. `None` if it can't be shown.
     fn radius(self, angle: f64) -> Option<f64> {
-        const WIDEST: f64 = 1.52; // 87°, where an ordinary lens would need a picture 20 focal lengths wide
+        const WIDEST: f64 = 1.52; // 87°, where an ordinary lens would need a picture 40 focal lengths wide
         const BEHIND: f64 = 3.0;
         match self {
             Self::Rectilinear => (angle < WIDEST).then(|| angle.tan()),
