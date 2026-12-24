@@ -134,6 +134,7 @@ fn main() -> anyhow::Result<()> {
             let assumed = match step.assumed {
                 Assumed::CameraClock => "the camera's clock is believed",
                 Assumed::UsualTime => "the usual time is assumed",
+                Assumed::WhatIsLeft => "it is what the steps next to it leave",
             };
             println!(
                 "The stars don't show how long it was from {before} to {after}, so {assumed}. Maybe there were \

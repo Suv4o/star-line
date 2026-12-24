@@ -21,6 +21,7 @@ mod weather;
 
 use std::f64::consts::TAU;
 use std::io;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 pub use details::Details;
@@ -108,6 +109,8 @@ pub struct MadeUpSequence {
     /// The frames in which a torch or a car lights up the foreground, with all its leaves and stones.
     pub lit_frames: Vec<u32>,
     pub lamps: Vec<Lamp>,
+    /// The only frames in which the lamps are lit. If there are none, they are always lit.
+    pub lamps_lit: Range<u32>,
     pub frames: u32,
     pub exposure_seconds: f64,
     /// Another exposure time for the later frames: the first of them, and how many seconds they get.
@@ -118,6 +121,9 @@ pub struct MadeUpSequence {
     pub pauses: Vec<(u32, f64)>,
     /// How far the camera trembles: in every second frame, all stars are so many pixels further to the right.
     pub trembling: f64,
+    /// Where somebody moved the camera: the first frame after that, and how many pixels further to the right and
+    /// down all stars are from then on.
+    pub moved: Option<(u32, (f64, f64))>,
     /// What takes the photos.
     pub camera: Camera,
 }
@@ -146,12 +152,14 @@ impl Default for MadeUpSequence {
             foreground: None,
             lit_frames: Vec::new(),
             lamps: Vec::new(),
+            lamps_lit: 0..0,
             frames: 24,
             exposure_seconds: 298.0,
             later_exposures: None,
             dead_seconds: 2.0,
             pauses: Vec::new(),
             trembling: 0.0,
+            moved: None,
             camera: Camera::default(),
         }
     }
@@ -264,8 +272,10 @@ impl MadeUpSequence {
                 self.light_up(&mut light[first..]);
             }
         }
-        for lamp in &self.lamps {
-            self.add_spot(lamp.place, lamp.light, 1.0, &mut light);
+        if self.lamps_lit.is_empty() || self.lamps_lit.contains(&frame) {
+            for lamp in &self.lamps {
+                self.add_spot(lamp.place, lamp.light, 1.0, &mut light);
+            }
         }
         light
     }
@@ -309,7 +319,10 @@ impl MadeUpSequence {
         for step in 0..steps {
             let open_for = exposure * (f64::from(step) + 0.5) / f64::from(steps);
             let (x, y) = self.star_position(star, self.capture_time(frame) + open_for);
-            let centre = (x + self.trembling * f64::from(frame % 2), y);
+            let moved = self.moved.filter(|(first, _)| frame >= *first);
+            let (right, down) = moved.map_or((0.0, 0.0), |(_, by)| by);
+            let trembling = self.trembling * f64::from(frame % 2);
+            let centre = (x + right + trembling, y + down);
             self.add_spot(centre, star.colour, 1.0 / f64::from(steps), light);
         }
     }
