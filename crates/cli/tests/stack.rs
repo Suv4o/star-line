@@ -12,10 +12,12 @@ use image::{DynamicImage, ImageBuffer, Rgb, Rgba, imageops};
 use made_up_sequences::{Camera, FileType, Foreground, MadeUpSequence, Mosaic, Star, Turned};
 use serde_json::json;
 
+mod command;
+
 type Picture = ImageBuffer<Rgb<u16>, Vec<u16>>;
 
 fn star_line() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_star-line"))
+    Command::new(command::path())
 }
 
 fn stack(photos: &Path, out: &Path) -> Output {
@@ -860,7 +862,7 @@ fn a_long_sequence_of_raw_files_needs_few_open_files() {
 
     let output = Command::new("sh")
         .args(["-c", "ulimit -n 40 && exec \"$@\"", "sh"])
-        .arg(env!("CARGO_BIN_EXE_star-line"))
+        .arg(command::path())
         .args([
             "stack".as_ref(),
             photos.path(),

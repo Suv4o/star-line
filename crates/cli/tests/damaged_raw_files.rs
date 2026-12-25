@@ -10,13 +10,15 @@ use std::thread;
 
 use made_up_sequences::{Camera, FileType, MadeUpSequence, Mosaic};
 
+mod command;
+
 const FILE: &str = "frame-0001.dng";
 
 /// What was done to a file, and the file after that.
 type Damaged = (String, Vec<u8>);
 
 fn stack(photos: &Path, out: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_star-line"));
+    let mut command = Command::new(command::path());
     command.arg("stack").arg(photos).arg("--out").arg(out);
     command
 }
