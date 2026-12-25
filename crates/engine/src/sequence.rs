@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use rayon::prelude::*;
 
 use crate::details::{CameraBody, Details, Time};
+use crate::exposure::Settings;
 use crate::names::file_name;
 use crate::steps::{self, Break, ClockChange, Moments};
 use crate::{LeftOutFrame, Order, Reason, duplicates, order};
@@ -18,6 +19,8 @@ pub(crate) struct Sequence {
     pub breaks: Vec<Break>,
     pub clock_changes: Vec<ClockChange>,
     pub moments: Moments,
+    /// What each frame was taken with.
+    pub settings: Vec<Settings>,
     /// The photos that aren't used, sorted by name.
     pub left_out: Vec<LeftOutFrame>,
 }
@@ -66,6 +69,7 @@ impl Sequence {
             breaks,
             clock_changes,
             moments,
+            settings: frames.iter().map(|frame| Settings::of(frame)).collect(),
             left_out,
             frames: files,
         }

@@ -181,7 +181,7 @@ impl Levels {
 
     /// The light of the values in one row, of which each point has `per_point`. If there are more values
     /// than colours, the others are left out.
-    fn light_in_row(&self, row: usize, values: &[u16], per_point: usize, light: &mut [f32]) {
+    pub fn light_in_row(&self, row: usize, values: &[u16], per_point: usize, light: &mut [f32]) {
         let colours = self.black_and_strength.len() / (self.rows * self.columns);
         let in_row = self.columns * colours;
         let levels = &self.black_and_strength[row % self.rows * in_row..][..in_row];
@@ -408,7 +408,7 @@ fn inverse(m: [[f32; 3]; 3]) -> Option<[[f32; 3]; 3]> {
     is_useful.then(|| [0, 1, 2].map(|row| columns.map(|column| column[row] / determinant)))
 }
 
-fn times(matrix: [[f32; 3]; 3], colour: [f32; 3]) -> [f32; 3] {
+pub(crate) fn times(matrix: [[f32; 3]; 3], colour: [f32; 3]) -> [f32; 3] {
     matrix.map(|row| dot(row, colour))
 }
 

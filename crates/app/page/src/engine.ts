@@ -4,6 +4,8 @@ import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 
 export interface Progress {
+  /** First the engine looks at every frame, and then it stacks them all. */
+  step: "looking" | "stacking";
   frames_done: number;
   frames: number;
 }

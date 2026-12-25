@@ -18,6 +18,9 @@ pub(crate) struct Details {
     /// The number of the folder on the memory card, and that of the file in it. Renaming doesn't change them.
     pub file_number: Option<(u16, u16)>,
     pub exposure_seconds: Option<f64>,
+    /// The f-number. Lenses that don't tell the camera leave it out.
+    pub aperture: Option<f64>,
+    pub iso: Option<f64>,
     pub camera: CameraBody,
 }
 
@@ -92,6 +95,8 @@ impl Details {
                 .filter(|count| (1..=100_000_000).contains(count)),
             file_number: note.and_then(file_number),
             exposure_seconds: exposure_seconds(&parts),
+            aperture: aperture(&parts),
+            iso: iso(&parts),
             camera: CameraBody {
                 maker: parts.text(MAKER),
                 model: parts.text(MODEL),
@@ -109,6 +114,9 @@ const MAKER: u16 = 0x010F;
 const MODEL: u16 = 0x0110;
 const EXIF: u16 = 0x8769;
 const EXPOSURE_TIME: u16 = 0x829A;
+const F_NUMBER: u16 = 0x829D;
+const ISO: u16 = 0x8827;
+const HIGH_ISO: [u16; 2] = [0x8832, 0x8831]; // where cameras write a number that is too large for the usual part
 const DATE_TIME_ORIGINAL: u16 = 0x9003;
 const OFFSET_TIME_ORIGINAL: u16 = 0x9011;
 const SUB_SEC_TIME_ORIGINAL: u16 = 0x9291;
@@ -361,11 +369,36 @@ fn nanoseconds(parts: &Parts) -> Option<u32> {
 }
 
 fn exposure_seconds(parts: &Parts) -> Option<f64> {
-    let fraction = parts.bytes(EXPOSURE_TIME, &[FRACTION], 8)?;
-    let (above, below) = (fraction.get(..4)?, fraction.get(4..8)?);
-    let seconds = f64::from(parts.tiff.long(above)) / f64::from(parts.tiff.long(below));
     // No exposure takes longer than a day.
-    (seconds > 0.0 && seconds < 86_400.0).then_some(seconds)
+    fraction(parts, EXPOSURE_TIME).filter(|seconds| *seconds < 86_400.0)
+}
+
+/// A lens that doesn't tell the camera has the number 0, or one that no lens has.
+fn aperture(parts: &Parts) -> Option<f64> {
+    fraction(parts, F_NUMBER).filter(|number| (0.5..200.0).contains(number))
+}
+
+fn iso(parts: &Parts) -> Option<f64> {
+    /// The largest number that fits. It means that the real one is somewhere else.
+    const TOO_LARGE: u32 = 65_535;
+    // Some cameras write two numbers. The first one counts.
+    let usual = parts.bytes(ISO, &[SHORT], 2)?;
+    let usual = u32::from(parts.tiff.short(usual.get(..2)?));
+    let mut high = HIGH_ISO.iter().filter_map(|&part| parts.number(part));
+    let iso = if usual == TOO_LARGE {
+        high.next().unwrap_or(usual)
+    } else {
+        usual
+    };
+    (iso > 0).then(|| iso.into())
+}
+
+/// A fraction above 0.
+fn fraction(parts: &Parts, number: u16) -> Option<f64> {
+    let fraction = parts.bytes(number, &[FRACTION], 8)?;
+    let (above, below) = (fraction.get(..4)?, fraction.get(4..8)?);
+    let value = f64::from(parts.tiff.long(above)) / f64::from(parts.tiff.long(below));
+    (value > 0.0 && value.is_finite()).then_some(value)
 }
 
 fn days_since_1970(year: i64, month: i64, day: i64) -> i64 {

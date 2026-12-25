@@ -6,6 +6,8 @@
 
 use libraw::{Layout, Turn};
 
+use crate::coarse::Coarse;
+use crate::known_stars::Spots;
 use crate::photo::{FinishedFrame, Frame};
 use crate::raw::RawFrame;
 
@@ -15,18 +17,38 @@ pub(crate) struct Star {
     /// Where it is in the upright picture, in pixels from the centre of the top left one: how far to the right
     /// and how far down. For a star that moved during the exposure, this is the middle of the piece of trail it drew.
     pub place: [f64; 2],
-    /// All of its light, to tell bright ones from faint ones.
+    /// All of its light that stands out from the noise, to tell bright ones from faint ones.
     pub light: f32,
+    /// All of its light, for comparing it with the same star in another frame. `None` if the camera couldn't
+    /// record all of it, or if it is one of the fainter ones.
+    pub whole_light: Option<f32>,
+}
+
+/// What the stars of a frame are measured with, and the noise they stand out from.
+pub(crate) struct Found {
+    /// The brightest first.
+    pub stars: Vec<Star>,
+    /// These and all that are fainter.
+    pub spots: Spots,
+    /// The sigma of the noise in the smoothed green light, for squares of the picture before it is turned upright.
+    pub noise: Coarse<1>,
+    /// How far the light of a star typically spreads to the sides of its way: the sigma of a Gaussian, in pixels.
+    /// `None` without bright stars.
+    pub spread: Option<f64>,
 }
 
 /// The most stars that are kept from one frame, the brightest ones. A dark sky shows many more than are needed.
 const MOST: usize = 1500;
 
+/// How many stars of a frame are compared with the same ones in other frames, the brightest ones.
+const COMPARED: usize = 400;
+
 /// How many times stronger than the noise a spot has to be.
 const LEAST_STRENGTH: f32 = 6.0;
 
-/// The least noise that is assumed, as light. Pictures without any would otherwise be full of spots.
-const LEAST_NOISE: f32 = 2e-5;
+/// The sigma of noise that nobody can see, as light. Whatever has less is treated as if it had this much. Pictures
+/// without any noise would otherwise be full of spots.
+pub(crate) const UNSEEN_NOISE: f32 = 2e-5;
 
 /// Photos that are less wide or high than this many points show no sky worth looking at.
 const SMALLEST: usize = 4 * BLOCK;
@@ -46,6 +68,28 @@ struct Cells {
     light: Vec<f32>,
 }
 
+/// A star and the piece of trail that it drew, in cells.
+struct Spot {
+    star: Star,
+    middle: [f64; 2],
+    /// From the middle to one of its ends.
+    half: [f64; 2],
+    /// The variance of its light to the sides.
+    variance: f64,
+    /// All the cells that stand out from the noise.
+    cells: Vec<usize>,
+}
+
+/// Where a frame's stars are. Everything else in it can be noise, land or cloud.
+pub(crate) struct StarPlaces {
+    /// How many cells are in each row.
+    pub across: usize,
+    /// How many points wide and high a cell is.
+    pub points: usize,
+    /// For each cell, how much of its light belongs to a star, from 0 to 255.
+    pub shares: Vec<u8>,
+}
+
 /// About how many bytes it takes to find the stars of a photo with so many points.
 pub(crate) fn memory_for(points: usize, is_raw: bool) -> usize {
     // Two copies of the light, and a mark for what stands out.
@@ -55,33 +99,114 @@ pub(crate) fn memory_for(points: usize, is_raw: bool) -> usize {
     cells.saturating_mul(PER_CELL)
 }
 
-/// Finds the brightest stars of a frame, the brightest first. `turn` is how the picture is turned upright.
-pub(crate) fn find(frame: &Frame, turn: Turn) -> Vec<Star> {
+/// Whether a picture is large enough to show stars.
+pub(crate) fn is_large_enough((width, height): (usize, usize)) -> bool {
+    width.min(height) >= SMALLEST
+}
+
+/// Finds the brightest stars of a frame that is large enough. `turn` is how the picture is turned upright.
+pub(crate) fn find(frame: &Frame, turn: Turn) -> Found {
+    /// So many bright stars tell how far their light spreads.
+    const FOR_SPREAD: usize = 50;
+    /// The variance that smoothing adds.
+    const SMOOTHED: f64 = 1.0;
     let (width, height) = frame.size();
-    if width.min(height) < SMALLEST {
-        return Vec::new();
-    }
-    let mut cells = match frame {
-        Frame::Raw(frame) => Cells::from_raw(frame),
-        Frame::Finished(frame) => Cells::from_finished(frame),
-    };
-    cells.take_away_the_sky();
+    let mut cells = Cells::from(frame);
+    let sky = cells.take_away_the_sky();
     cells.smooth();
     let noise = cells.noise();
-    let mut stars = cells.spots(&noise);
-    stars.sort_by(|a, b| {
-        let by_place = a.place[1].total_cmp(&b.place[1]);
-        b.light.total_cmp(&a.light).then(by_place)
+    let mut spots = cells.spots(&at_least_unseen(&noise));
+    spots.sort_by(|a, b| {
+        let by_place = a.star.place[1].total_cmp(&b.star.place[1]);
+        b.star.light.total_cmp(&a.star.light).then(by_place)
     });
-    stars.truncate(MOST);
-    for star in &mut stars {
-        star.place = upright(star.place, (width as f64, height as f64), turn);
+    let upright = |place| upright(place, (width as f64, height as f64), turn);
+    let all = (spots.iter()).map(|Spot { star, .. }| (upright(star.place), star.light));
+    let all = Spots::new(all);
+    spots.truncate(MOST);
+    for spot in spots.iter_mut().take(COMPARED) {
+        spot.star.whole_light = cells.whole_light(spot, &sky);
     }
-    stars
+    let mut variances: Vec<_> = (spots.iter())
+        .filter(|spot| spot.star.whole_light.is_some())
+        .take(FOR_SPREAD)
+        .map(|spot| spot.variance - SMOOTHED)
+        .collect();
+    variances.sort_unstable_by(f64::total_cmp);
+    let spread = variances.get(variances.len() / 2);
+    let stars = spots.into_iter().map(|Spot { star, .. }| Star {
+        place: upright(star.place),
+        ..star
+    });
+    Found {
+        stars: stars.collect(),
+        spots: all,
+        noise: Coarse {
+            size: noise.size * cells.points,
+            ..noise
+        },
+        spread: spread.map(|variance| variance.max(0.1).sqrt() * cells.points as f64),
+    }
+}
+
+/// Finds the places where a frame that is large enough shows stars, before its picture is turned upright. A spot of
+/// light is only a star if `is_star` says so for its place in the upright picture.
+pub(crate) fn places(frame: &Frame, turn: Turn, is_star: impl Fn(&Star) -> bool) -> StarPlaces {
+    /// So many cells around what stands out from the noise can still belong to the star.
+    const AROUND: usize = 3;
+    /// How many times as strong as the noise light has to be there: from the first on it counts a little, and from the
+    /// second on completely. That is for the faintest stars, and `BRIGHT` for bright ones. There is more noise in a
+    /// single point than in the smoothed light, and most in red and blue. A faint star has it all over, but a bright
+    /// one would get a rim of coloured points.
+    const FAINT: [f32; 2] = [2.0, 6.0];
+    const BRIGHT: [f32; 2] = [6.0, 16.0];
+    /// How strong the first of these are, as parts of the strongest light of the star.
+    const PARTS: [f32; 2] = [0.25, 0.75];
+    let (width, height) = frame.size();
+    let mut cells = Cells::from(frame);
+    cells.take_away_the_sky();
+    cells.smooth();
+    let noise = at_least_unseen(&cells.noise());
+    let mut shares = vec![0; cells.light.len()];
+    let spots = cells.spots(&noise).into_iter().filter(|spot| {
+        let place = upright(spot.star.place, (width as f64, height as f64), turn);
+        is_star(&Star { place, ..spot.star })
+    });
+    let strength = |place: usize| {
+        let [noise] = noise.at(place % cells.width, place / cells.width);
+        cells.light[place] / noise
+    };
+    for spot in spots {
+        let strongest = spot.cells.iter().map(|&cell| strength(cell));
+        let strongest = strongest.fold(0.0, f32::max);
+        let [from, to] = [0, 1].map(|end| (PARTS[end] * strongest).clamp(FAINT[end], BRIGHT[end]));
+        for cell in spot.cells {
+            // No spot touches the edge, but what is around it can.
+            let (x, y) = (cell % cells.width, cell / cells.width);
+            for row in y.saturating_sub(AROUND)..=(y + AROUND).min(cells.height - 1) {
+                for column in x.saturating_sub(AROUND)..=(x + AROUND).min(cells.width - 1) {
+                    let place = row * cells.width + column;
+                    if shares[place] == 0 {
+                        let share = (strength(place) - from) / (to - from);
+                        shares[place] = (255.0 * share.clamp(0.0, 1.0)) as u8;
+                    }
+                }
+            }
+        }
+    }
+    StarPlaces {
+        across: cells.width,
+        points: cells.points,
+        shares,
+    }
+}
+
+fn at_least_unseen(noise: &Coarse<1>) -> Coarse<1> {
+    noise.map(|[noise]| [noise.max(UNSEEN_NOISE)])
 }
 
 /// Where a place in a picture is after the picture is turned upright.
-fn upright([x, y]: [f64; 2], (width, height): (f64, f64), turn: Turn) -> [f64; 2] {
+pub(crate) fn upright([x, y]: [f64; 2], (width, height): (f64, f64), turn: Turn) -> [f64; 2] {
     match turn {
         Turn::None => [x, y],
         Turn::Half => [width - 1.0 - x, height - 1.0 - y],
@@ -97,6 +222,13 @@ const BLOCK: usize = 8;
 const SQUARE: usize = 64;
 
 impl Cells {
+    fn from(frame: &Frame) -> Self {
+        match frame {
+            Frame::Raw(frame) => Self::from_raw(frame),
+            Frame::Finished(frame) => Self::from_finished(frame),
+        }
+    }
+
     fn from_raw(frame: &RawFrame) -> Self {
         const POINTS: usize = 2;
         let crop = frame.crop;
@@ -185,43 +317,32 @@ impl Cells {
     }
 
     /// Takes away the light of the empty sky, and whatever else changes slowly from place to place.
-    fn take_away_the_sky(&mut self) {
+    fn take_away_the_sky(&mut self) -> Coarse<1> {
         let (across, down) = (self.width / BLOCK, self.height / BLOCK);
-        let mut blocks = vec![0.0_f32; across * down];
+        let mut blocks = vec![[0.0_f32]; across * down];
         for (y, row) in self.light.chunks_exact(self.width).enumerate() {
             let Some(blocks) = blocks.get_mut(y / BLOCK * across..(y / BLOCK + 1) * across) else {
                 break;
             };
-            for (block, cells) in blocks.iter_mut().zip(row.as_chunks::<BLOCK>().0) {
+            for ([block], cells) in blocks.iter_mut().zip(row.as_chunks::<BLOCK>().0) {
                 *block += cells.iter().sum::<f32>() / (BLOCK * BLOCK) as f32;
-            }
-        }
-        // The one in the middle of 25 isn't moved by a star in some of them.
-        let mut sky = Vec::with_capacity(blocks.len());
-        for y in 0..down {
-            for x in 0..across {
-                let mut near = [0.0; 25];
-                for (place, near) in near.iter_mut().enumerate() {
-                    let column = (x + place % 5).saturating_sub(2).min(across - 1);
-                    let row = (y + place / 5).saturating_sub(2).min(down - 1);
-                    *near = blocks[row * across + column];
-                }
-                sky.push(*near.select_nth_unstable_by(12, f32::total_cmp).1);
             }
         }
         let sky = Coarse {
             across,
             down,
             size: BLOCK,
-            values: sky,
+            values: blocks,
         };
-        let mut row_of_sky = vec![0.0; self.width];
+        let sky = sky.without_stars();
+        let mut row_of_sky = vec![[0.0]; self.width];
         for (y, row) in self.light.chunks_exact_mut(self.width).enumerate() {
             sky.row(y, &mut row_of_sky);
-            for (light, sky) in row.iter_mut().zip(&row_of_sky) {
+            for (light, [sky]) in row.iter_mut().zip(&row_of_sky) {
                 *light -= sky;
             }
         }
+        sky
     }
 
     /// Spreads the light a little (a Gaussian with a sigma of one cell), which weakens the noise more than the
@@ -266,7 +387,7 @@ impl Cells {
     }
 
     /// The sigma of the noise around each place.
-    fn noise(&self) -> Coarse {
+    fn noise(&self) -> Coarse<1> {
         let (across, down) = (self.width.div_ceil(SQUARE), self.height.div_ceil(SQUARE));
         let mut values = Vec::with_capacity(across * down);
         let mut sizes = Vec::with_capacity(SQUARE * SQUARE / 2);
@@ -282,7 +403,7 @@ impl Cells {
                 let middle = sizes.len() / 2;
                 let (_, middle, _) = sizes.select_nth_unstable_by(middle, f32::total_cmp);
                 // Half of all Gaussian noise is within 0.67 sigma.
-                values.push((1.4826 * *middle).max(LEAST_NOISE));
+                values.push([1.4826 * *middle]);
             }
         }
         Coarse {
@@ -294,16 +415,17 @@ impl Cells {
     }
 
     /// Finds the spots that stand out from the noise.
-    fn spots(&self, noise: &Coarse) -> Vec<Star> {
+    fn spots(&self, noise: &Coarse<1>) -> Vec<Spot> {
         let mut stands_out = vec![false; self.light.len()];
-        let mut row_of_noise = vec![0.0; self.width];
+        let mut row_of_noise = vec![[0.0]; self.width];
         let rows = self.light.chunks_exact(self.width);
         for (y, (light, stands_out)) in rows
             .zip(stands_out.chunks_exact_mut(self.width))
             .enumerate()
         {
             noise.row(y, &mut row_of_noise);
-            for ((stands_out, light), noise) in stands_out.iter_mut().zip(light).zip(&row_of_noise)
+            for ((stands_out, light), [noise]) in
+                stands_out.iter_mut().zip(light).zip(&row_of_noise)
             {
                 *stands_out = *light > LEAST_STRENGTH * noise;
             }
@@ -344,7 +466,7 @@ impl Cells {
     }
 
     /// Measures a spot. `None` if it is too small, or too wide for a star.
-    fn star(&self, spot: &[usize]) -> Option<Star> {
+    fn star(&self, spot: &[usize]) -> Option<Spot> {
         const FEWEST_CELLS: usize = 4;
         const WIDEST: f64 = 14.0;
         if spot.len() < FEWEST_CELLS {
@@ -381,10 +503,65 @@ impl Cells {
             }
         }
         let points = self.points as f64;
-        Some(Star {
-            place: centre.map(|cells| cells * points + (points - 1.0) / 2.0),
-            light: light as f32,
+        // Its width adds the same to the variance along it as across it.
+        let half_length = (24.0 * half).sqrt() / 2.0;
+        let angle = (2.0 * xy).atan2(xx - yy) / 2.0;
+        Some(Spot {
+            star: Star {
+                place: centre.map(|cells| cells * points + (points - 1.0) / 2.0),
+                light: light as f32,
+                whole_light: None,
+            },
+            middle: centre,
+            half: [half_length * angle.cos(), half_length * angle.sin()],
+            variance: middle - half,
+            cells: spot.to_vec(),
         })
+    }
+
+    /// All the light of a spot, also what the noise hides at its edges. `None` if the camera couldn't record all of
+    /// it, or if it is too close to the edge.
+    fn whole_light(&self, spot: &Spot, sky: &Coarse<1>) -> Option<f32> {
+        /// Smoothing spreads the light that one cell is full of, and it is full before all of its photosites are.
+        const FULL: f32 = 0.35;
+        /// Up to how many cells away from the piece its light goes, and where only sky is.
+        const ITS_LIGHT: f64 = 3.5;
+        const ONLY_SKY: std::ops::Range<f64> = 4.5..7.0;
+        let brightest = spot.cells.iter().map(|&cell| self.light[cell]);
+        let [sky_there] = sky.at(spot.middle[0] as usize, spot.middle[1] as usize);
+        if brightest.fold(0.0, f32::max) + sky_there > FULL {
+            return None;
+        }
+        let ([x, y], [right, down]) = (spot.middle, spot.half);
+        let rows = |middle: f64, half: f64, size: usize| {
+            let reach = half.abs() + ONLY_SKY.end;
+            let is_inside = middle - reach >= 0.0 && middle + reach < size as f64;
+            is_inside.then(|| (middle - reach).ceil() as usize..=(middle + reach) as usize)
+        };
+        let columns = rows(x, right, self.width)?;
+        let (mut light, mut cells, mut beside) = (0.0, 0, Vec::new());
+        for row in rows(y, down, self.height)? {
+            for column in columns.clone() {
+                let away = [column as f64 - x, row as f64 - y];
+                let length = right * right + down * down;
+                let along = if length > 0.0 {
+                    ((away[0] * right + away[1] * down) / length).clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                };
+                let distance = (away[0] - along * right).hypot(away[1] - along * down);
+                let here = self.light[row * self.width + column];
+                if distance <= ITS_LIGHT {
+                    light += here;
+                    cells += 1;
+                } else if ONLY_SKY.contains(&distance) {
+                    beside.push(here);
+                }
+            }
+        }
+        let middle = beside.len() / 2;
+        let (_, sky, _) = beside.select_nth_unstable_by(middle, f32::total_cmp);
+        Some(light - cells as f32 * *sky).filter(|light| *light > 0.0)
     }
 
     /// Looks for the two ends of a long piece of trail, and returns how far its middle is from `centre`.
@@ -439,36 +616,5 @@ impl Cells {
         let at = y as usize * self.width + x as usize;
         let row = |at: usize| self.light[at] * (1.0 - right) + self.light[at + 1] * right;
         Some(row(at) * (1.0 - down) + row(at + self.width) * down)
-    }
-}
-
-/// Values that change slowly over a picture: one for each square of cells.
-struct Coarse {
-    across: usize,
-    down: usize,
-    /// How many cells wide and high each square is.
-    size: usize,
-    values: Vec<f32>,
-}
-
-impl Coarse {
-    /// The values for one row of cells, evenly blended from the middle of a square to the middle of the next.
-    fn row(&self, y: usize, row: &mut [f32]) {
-        let share = |cells: usize| (cells as f32 + 0.5) / self.size as f32;
-        let at = (share(y) - 0.5).clamp(0.0, (self.down - 1) as f32);
-        let square =
-            |down: usize| &self.values[down.min(self.down - 1) * self.across..][..self.across];
-        let (above, below) = (square(at as usize), square(at as usize + 1));
-        let blended: Vec<_> = (above.iter().zip(below))
-            .map(|(above, below)| above + (below - above) * at.fract())
-            .collect();
-        let (first, others) = row.split_at_mut((self.size / 2).min(row.len()));
-        first.fill(blended[0]);
-        for (left, cells) in others.chunks_mut(self.size).enumerate() {
-            let [left, right] = [left, left + 1].map(|square| blended[square.min(self.across - 1)]);
-            for (cell, value) in cells.iter_mut().enumerate() {
-                *value = left + (right - left) * share(cell);
-            }
-        }
     }
 }

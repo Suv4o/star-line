@@ -8,12 +8,17 @@ use crate::Error;
 /// Everything the engine needs to know to make one stack. On disk it is a versioned JSON file:
 ///
 /// ```json
-/// { "version": 1, "photos": "path/to/the/photos" }
+/// { "version": 1, "photos": "path/to/the/photos", "plain": false }
 /// ```
+///
+/// Everything except `version` and `photos` can be left out.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Project {
     /// The folder that holds the sequence. Nothing is ever written to it.
     pub photos: PathBuf,
+    /// Makes a plain stack, to compare a better one with: the brightest light at each point, with nothing evened out
+    /// or taken away.
+    pub plain: bool,
 }
 
 /// The part that every version of the layout shares.
@@ -30,12 +35,15 @@ struct Version1 {
     #[serde(rename = "version")]
     _version: u32,
     photos: PathBuf,
+    #[serde(default)]
+    plain: bool,
 }
 
 impl Project {
     pub fn new(photos: impl Into<PathBuf>) -> Self {
         Self {
             photos: photos.into(),
+            plain: false,
         }
     }
 
@@ -68,6 +76,9 @@ impl Project {
             }
         };
         let folder = file.parent().unwrap_or(Path::new(""));
-        Ok(Self::new(folder.join(project.photos)))
+        Ok(Self {
+            photos: folder.join(project.photos),
+            plain: project.plain,
+        })
     }
 }

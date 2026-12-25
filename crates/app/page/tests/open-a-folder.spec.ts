@@ -11,12 +11,18 @@ test("a dropped folder is stacked and shown", async ({ page }) => {
 
   expect(await engine.opened()).toEqual(["/photos/Пелистер 2022"]);
   await expect(page.getByText("Stacking Пелистер 2022")).toBeVisible();
-  await engine.progress(0, 264);
+  await engine.progress("looking", 0, 264);
   await expect(page.getByText("Getting ready")).toBeVisible();
-  await engine.progress(66, 264);
-  await expect(page.getByText("66 of 264 frames")).toBeVisible();
-  await expect(page.getByRole("progressbar")).toHaveJSProperty("position", 0.25);
-  await engine.progress(264, 264);
+  await engine.progress("looking", 66, 264);
+  await expect(page.getByText("66 of 264 frames looked at")).toBeVisible();
+  await expect(page.getByRole("progressbar")).toHaveJSProperty("position", 0.125);
+  await engine.progress("stacking", 0, 264);
+  await expect(page.getByText("0 of 264 frames stacked")).toBeVisible();
+  await expect(page.getByRole("progressbar")).toHaveJSProperty("position", 0.5);
+  await engine.progress("stacking", 66, 264);
+  await expect(page.getByText("66 of 264 frames stacked")).toBeVisible();
+  await expect(page.getByRole("progressbar")).toHaveJSProperty("position", 0.625);
+  await engine.progress("stacking", 264, 264);
   await expect(page.getByText("Finishing the picture")).toBeVisible();
 
   await engine.finish({ ...picture, report: { frames_used: Array(264).fill("1.tif") } });

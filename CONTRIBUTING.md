@@ -106,6 +106,8 @@ Instead of a folder, the command also takes a project file. A relative path in i
 { "version": 1, "photos": "path/to/photos" }
 ```
 
+With `--plain`, or `"plain": true` in the project, you get a plain stack to compare with.
+
 To test a new effect, such as hot pixels or a bumped tripod, add it to `crates/made-up-sequences`. The top of its `src/lib.rs` says where each kind of effect goes.
 
 ## Test images

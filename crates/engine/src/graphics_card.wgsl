@@ -1,6 +1,6 @@
-// Develops and stacks frames on the graphics card. Each function does the same as one on the processor and
-// has to stay the same: `raw.rs`, `cut_off.rs`, `demosaic.rs`, `photo.rs` and `processor.rs` say why they
-// do what they do. A test compares the two pictures.
+// Develops frames on the graphics card. Each function does the same as one on the processor and has to stay the
+// same: `raw.rs`, `cut_off.rs`, `demosaic.rs` and `photo.rs` say why they do what they do. A test compares the two
+// pictures. `stacking.wgsl` does the rest.
 //
 // The card works on a strip of rows at a time. While a RAW frame is developed, a strip has a margin on all
 // four sides, because demosaicing looks at the points around each point.
@@ -49,7 +49,6 @@ struct Settings {
 @group(0) @binding(5) var<storage, read_write> planes: array<f32>;
 // Red, green and blue for each point of the strip, without a margin.
 @group(0) @binding(6) var<storage, read_write> developed: array<f32>;
-@group(0) @binding(7) var<storage, read_write> stack: array<f32>;
 
 // The planes. The first is what the photosites recorded, as light.
 const UPRIGHT: u32 = 1;
@@ -402,25 +401,4 @@ fn finish(@builtin(global_invocation_id) id: vec3<u32>) {
         planes[plane(BLUE) + at],
     );
     set_developed(id.xy, to_srgb(light));
-}
-
-// Then the stack.
-
-fn brightness(light: vec3<f32>) -> f32 {
-    return dot(light, vec3(0.2126, 0.7152, 0.0722));
-}
-
-@compute @workgroup_size(8, 8)
-fn keep_brightest(@builtin(global_invocation_id) id: vec3<u32>) {
-    if !is_in_strip(id.xy) {
-        return;
-    }
-    let at = (id.y * strip.columns + id.x) * 3;
-    let light = vec3(developed[at], developed[at + 1], developed[at + 2]);
-    let kept = vec3(stack[at], stack[at + 1], stack[at + 2]);
-    if brightness(light) > brightness(kept) {
-        stack[at] = light.r;
-        stack[at + 1] = light.g;
-        stack[at + 2] = light.b;
-    }
 }

@@ -142,8 +142,12 @@ fn a_night_is_shown_exactly_as_the_engine_stacks_it(window: &WebviewWindow, fold
     steps.dedup();
     let expected = [
         "Getting ready",
-        "1 of 3 frames",
-        "2 of 3 frames",
+        "1 of 3 frames looked at",
+        "2 of 3 frames looked at",
+        "3 of 3 frames looked at",
+        "0 of 3 frames stacked",
+        "1 of 3 frames stacked",
+        "2 of 3 frames stacked",
         "Finishing the picture",
     ];
     assert_eq!(steps, expected);
@@ -209,7 +213,9 @@ fn fine_details_keep_their_brightness_from_further_away(window: &WebviewWindow, 
     photo.save(folder.join("1.tif")).unwrap();
 
     drop_on(window, folder);
-    wait_for(window, "button('100%') && text().includes('1 frame')");
+    // While it works, the page says how many frames are done and still has the picture before.
+    let is_done = "document.querySelector('#work').hidden && text().includes('1 frame')";
+    wait_for(window, is_done);
     let [first, second] = [1, 2].map(|picture| length_of_first_tile(window, picture));
     assert_eq!(first, Value::Null, "the picture before is still handed out");
     assert_eq!(second, 512 * 512 * 4);

@@ -12,7 +12,8 @@ export const text = {
 
   stacking: (folder: string) => `Stacking ${folder}`,
   gettingReady: "Getting ready",
-  framesDone: (done: number, frames: number) => `${done} of ${frames} frames`,
+  framesLookedAt: (done: number, frames: number) => `${done} of ${frames} frames looked at`,
+  framesStacked: (done: number, frames: number) => `${done} of ${frames} frames stacked`,
   finishing: "Finishing the picture",
   waitForThisOne: "Drop the next folder when this one is done.",
 
