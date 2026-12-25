@@ -4,7 +4,7 @@ A free, open-source star-trail app for macOS, Windows and Linux.
 
 Star Line turns a night of photos into a star-trail image, ready to finish in your photo editor. Everything runs on your own computer, with no tracking. The app goes online only to check for a new version, and only if you say yes.
 
-**Status:** in development, with no release yet. So far a window and a command-line tool make a plain stack from RAW, TIFF or JPEG photos ([how to try them](CONTRIBUTING.md#build-and-test)).
+**Status:** in development, with no release yet. So far a window and a command-line tool stack RAW, TIFF or JPEG photos into even trails over a dark sky, also if the night began at dusk or the settings were changed ([how to try them](CONTRIBUTING.md#build-and-test)).
 
 ## Planned features
 

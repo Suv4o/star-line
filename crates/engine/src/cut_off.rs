@@ -54,6 +54,14 @@ impl CutOff {
         &self.0
     }
 
+    /// What each zero is replaced with around the photosite in a row and a column.
+    pub fn light_of_zero(&self, row: usize, column: usize) -> f32 {
+        let zeros = &self.0[row % 2 * 2 + column % 2];
+        zeros.noise.map_or(0.0, |noise| {
+            -noise * depth(zeros.share_at(row / 2, column / 2))
+        })
+    }
+
     /// Replaces the zeros in a frame's light.
     pub fn undo(&self, light: &mut [f32], width: usize) {
         light
@@ -61,9 +69,8 @@ impl CutOff {
             .enumerate()
             .for_each(|(row, light)| {
                 for (column, light) in light.iter_mut().enumerate() {
-                    let zeros = &self.0[row % 2 * 2 + column % 2];
-                    if let (true, Some(noise)) = (*light == 0.0, zeros.noise) {
-                        *light = -noise * depth(zeros.share_at(row / 2, column / 2));
+                    if *light == 0.0 {
+                        *light = self.light_of_zero(row, column);
                     }
                 }
             });

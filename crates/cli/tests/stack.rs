@@ -9,7 +9,9 @@ use std::process::{Command, Output};
 use std::time::{Instant, SystemTime};
 
 use image::{DynamicImage, ImageBuffer, Rgb, Rgba, imageops};
-use made_up_sequences::{Camera, FileType, Foreground, MadeUpSequence, Mosaic, Star, Turned};
+use made_up_sequences::{
+    Camera, Dusk, FileType, Foreground, MadeUpSequence, Mosaic, Sensitivity, Star, Turned,
+};
 use serde_json::json;
 
 mod command;
@@ -453,12 +455,13 @@ fn the_report_says_how_long_each_step_took() {
         seconds.unwrap_or_else(|| panic!("no {step} in {report}"))
     };
     assert!(seconds("reading_photos") > 0.0, "{report}");
-    assert!(seconds("measuring_stars") > 0.0, "{report}");
+    assert!(seconds("measuring_photos") > 0.0, "{report}");
     // Both go on while other steps run, so what counts for the whole is how long they waited for it.
     let steps = [
         "getting_ready",
         "waiting_for_photos",
         "developing",
+        "making_the_night_sky",
         "keeping_the_brightest",
         "finishing",
         "following_the_stars",
@@ -1165,6 +1168,39 @@ fn the_graphics_card_and_the_processor_give_the_same_picture() {
     }
     assert_same_picture_everywhere(&night, FileType::Tiff16);
     assert_same_picture_everywhere(&night, FileType::Jpeg);
+}
+
+/// At dusk only stars count, and after a settings change every frame is multiplied by something else.
+#[test]
+fn the_graphics_card_and_the_processor_even_out_a_night_the_same_way() {
+    if !has_graphics_card() {
+        return;
+    }
+    let sensitivity = |iso, strength| Sensitivity {
+        iso: Some(iso),
+        aperture: Some(4.0),
+        strength,
+    };
+    let night = MadeUpSequence {
+        width: 321,
+        height: 1203,
+        frames: 30,
+        dusk: Some(Dusk {
+            light: [0.08, 0.12, 0.2],
+            halves_after: 3.0,
+        }),
+        sensitivity: sensitivity(400, 0.25),
+        later_sensitivity: vec![(10, sensitivity(1600, 1.0))],
+        camera: Camera {
+            noise: 25.0,
+            turned: vec![Turned::Left],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    for file_type in [FileType::Raw, FileType::Tiff16] {
+        assert_same_picture_everywhere(&night, file_type);
+    }
 }
 
 /// No graphics card works on a picture this wide, so this is a sure way to get one into trouble.

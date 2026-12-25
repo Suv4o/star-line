@@ -1,4 +1,4 @@
-//! Develops and stacks frames on the graphics card. The work itself is in `graphics_card.wgsl`.
+//! Develops and stacks frames on the graphics card. The work itself is in `graphics_card.wgsl` and `stacking.wgsl`.
 //!
 //! Nothing here may end the program: a card can run out of memory, or stop at any moment because of its
 //! driver. Every step then ends with [`Trouble`], and the processor can start over.
@@ -10,10 +10,12 @@ use bytemuck::{Pod, Zeroable};
 use libraw::Layout;
 use wgpu::util::DeviceExt;
 
+use crate::balance::Share;
 use crate::cut_off::{BLOCK, DEPTHS};
 use crate::photo::Frame;
 use crate::raw::{RawFrame, colour_at};
-use crate::stack::{Stacker, Trouble};
+use crate::stack::{Layers, Stacker, Trouble};
+use crate::stars::StarPlaces;
 use crate::{Picture, demosaic, srgb};
 
 /// The rows in one strip. More need more memory on the card, and fewer more work for the margins.
@@ -35,6 +37,7 @@ pub(crate) struct GraphicsCard {
     device: wgpu::Device,
     queue: wgpu::Queue,
     layout: wgpu::BindGroupLayout,
+    stacking_layout: wgpu::BindGroupLayout,
     programs: Programs,
     /// The first thing that went wrong.
     trouble: Arc<Mutex<Option<String>>>,
@@ -44,11 +47,16 @@ pub(crate) struct GraphicsCard {
     cut_off: Room,
     srgb_light: wgpu::Buffer,
     planes: Room,
+    stack_settings: Room,
+    shares: Room,
+    stars: Room,
     strips: Vec<Strip>,
     width: usize,
     height: usize,
-    /// Whether the stack holds a frame yet.
-    has_stack: bool,
+    /// Whether there is a night sky yet.
+    has_night: bool,
+    /// Whether there are any trails yet.
+    has_trails: bool,
 }
 
 /// Some rows of the picture, and where the card keeps them.
@@ -56,7 +64,22 @@ struct Strip {
     top: usize,
     rows: usize,
     developed: wgpu::Buffer,
-    stack: wgpu::Buffer,
+    night: wgpu::Buffer,
+    trails: wgpu::Buffer,
+}
+
+/// What `stacking.wgsl` has to know about a strip. It has the same `Settings` and says what each of them is.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct StackSettings {
+    top: u32,
+    columns: u32,
+    rows: u32,
+    squares: [u32; 3],
+    cells: [u32; 3],
+    is_first: u32,
+    /// A size that is a multiple of 16 bytes.
+    unused: [u32; 2],
 }
 
 /// What the programs have to know about a frame and a strip. `graphics_card.wgsl` has the same `Settings`
@@ -90,6 +113,7 @@ struct Programs {
     develop_all_colours: wgpu::ComputePipeline,
     bayer: [wgpu::ComputePipeline; 6],
     x_trans: [wgpu::ComputePipeline; 4],
+    add_to_night: wgpu::ComputePipeline,
     keep_brightest: wgpu::ComputePipeline,
 }
 
@@ -147,11 +171,16 @@ impl GraphicsCard {
             also_remember(format!("it stopped working ({message})"));
         });
 
-        let layout = layout(&device);
+        let read = wgpu::BufferBindingType::Storage { read_only: true };
+        let write = wgpu::BufferBindingType::Storage { read_only: false };
+        // The most that every card can take is eight of these.
+        let layout = layout(&device, &[read, read, read, read, write, write]);
+        let stacking_layout = self::layout(&device, &[read, read, read, write, write]);
         let card = Self {
             name: about.name,
-            programs: Programs::new(&device, &layout),
+            programs: Programs::new(&device, &layout, &stacking_layout),
             layout,
+            stacking_layout,
             trouble,
             settings: Room::new(&device, wgpu::BufferUsages::UNIFORM),
             values: Room::new(&device, wgpu::BufferUsages::STORAGE),
@@ -163,10 +192,14 @@ impl GraphicsCard {
                 usage: wgpu::BufferUsages::STORAGE,
             }),
             planes: Room::new(&device, wgpu::BufferUsages::STORAGE),
+            stack_settings: Room::new(&device, wgpu::BufferUsages::UNIFORM),
+            shares: Room::new(&device, wgpu::BufferUsages::STORAGE),
+            stars: Room::new(&device, wgpu::BufferUsages::STORAGE),
             strips: Vec::new(),
             width: 0,
             height: 0,
-            has_stack: false,
+            has_night: false,
+            has_trails: false,
             device,
             queue,
         };
@@ -207,23 +240,35 @@ impl GraphicsCard {
                 top,
                 rows,
                 developed: buffer("developed"),
-                stack: buffer("stack"),
+                night: buffer("night"),
+                trails: buffer("trails"),
             }
         };
         self.strips = (0..height).step_by(ROWS).map(strip).collect();
     }
 
-    /// Runs programs on every strip, and waits until they are done.
-    fn run(&self, programs: &[&wgpu::ComputePipeline]) -> Result<(), Trouble> {
+    /// Runs programs on every strip, one after the other, and waits until they are done. In the order of the
+    /// `layout`, they need the `shared` buffers, of which the first has the settings of all strips, and then the
+    /// strip's `own`.
+    fn run(
+        &self,
+        programs: &[&wgpu::ComputePipeline],
+        layout: &wgpu::BindGroupLayout,
+        settings_size: usize,
+        margin: usize,
+        shared: &[&wgpu::Buffer],
+        own: fn(&Strip) -> Vec<&wgpu::Buffer>,
+    ) -> Result<(), Trouble> {
         let mut commands = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = commands.begin_compute_pass(&Default::default());
             for (number, strip) in self.strips.iter().enumerate() {
-                let resources = self.resources(number, strip);
+                let buffers = [shared, &own(strip)].concat();
+                let resources = self.resources(number, layout, settings_size, &buffers);
                 pass.set_bind_group(0, &resources, &[]);
                 // Programs that don't work on the margin skip what is left over.
-                let across = (self.width + 2 * demosaic::MARGIN).div_ceil(8) as u32;
-                let down = (strip.rows + 2 * demosaic::MARGIN).div_ceil(8) as u32;
+                let across = (self.width + 2 * margin).div_ceil(8) as u32;
+                let down = (strip.rows + 2 * margin).div_ceil(8) as u32;
                 for program in programs {
                     pass.set_pipeline(program);
                     pass.dispatch_workgroups(across, down, 1);
@@ -231,6 +276,77 @@ impl GraphicsCard {
             }
         }
         self.submit(commands)
+    }
+
+    /// Adds a share of the developed frame to the night sky or to the trails.
+    fn add(
+        &mut self,
+        program: fn(&Programs) -> &wgpu::ComputePipeline,
+        share: &Share,
+        stars: Option<&StarPlaces>,
+    ) -> Result<(), Trouble> {
+        let cells = stars.map_or([0; 3], |stars| {
+            [
+                stars.across,
+                stars.shares.len() / stars.across,
+                stars.points,
+            ]
+            .map(|size| size as u32)
+        });
+        let mut settings = Vec::new();
+        for strip in &self.strips {
+            let of_strip = StackSettings {
+                top: strip.top as u32,
+                columns: self.width as u32,
+                rows: strip.rows as u32,
+                squares: [share.across, share.down, share.size].map(|size| size as u32),
+                cells,
+                is_first: u32::from(!self.has_trails),
+                unused: [0; 2],
+            };
+            settings.extend_from_slice(bytemuck::bytes_of(&of_strip));
+            settings.resize(settings.len().next_multiple_of(SETTINGS_APART), 0);
+        }
+        let (device, queue) = (&self.device, &self.queue);
+        self.stack_settings.fill(device, queue, &settings);
+        self.shares
+            .fill(device, queue, bytemuck::cast_slice(&share.values));
+        if let Some(stars) = stars {
+            self.stars.fill(device, queue, &stars.shares);
+        }
+        let shared = [&self.stack_settings, &self.shares, &self.stars];
+        self.run(
+            &[program(&self.programs)],
+            &self.stacking_layout,
+            size_of::<StackSettings>(),
+            0,
+            &shared.map(|room| &room.buffer),
+            |strip| vec![&strip.developed, &strip.night, &strip.trails],
+        )
+    }
+
+    /// Fetches a picture from the card, of which each strip has a part.
+    fn fetch(&self, part: fn(&Strip) -> &wgpu::Buffer) -> Result<Picture, Trouble> {
+        let mut picture = Picture::black(self.width as u32, self.height as u32);
+        for strip in &self.strips {
+            let part = part(strip);
+            let copy = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("copy"),
+                size: part.size(),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut commands = self.device.create_command_encoder(&Default::default());
+            commands.copy_buffer_to_buffer(part, 0, &copy, 0, None);
+            commands.map_buffer_on_submit(&copy, wgpu::MapMode::Read, .., |_| {});
+            self.submit(commands)?;
+            let light = copy.get_mapped_range(..).map_err(|reason| {
+                Trouble(format!("the picture can't be fetched from it ({reason})"))
+            })?;
+            picture.light[strip.top * self.width..][..strip.rows * self.width]
+                .copy_from_slice(bytemuck::cast_slice(&light));
+        }
+        Ok(picture)
     }
 
     fn submit(&self, commands: wgpu::CommandEncoder) -> Result<(), Trouble> {
@@ -245,36 +361,27 @@ impl GraphicsCard {
         self.check()
     }
 
-    fn resources(&self, number: usize, strip: &Strip) -> wgpu::BindGroup {
-        let settings = wgpu::BufferBinding {
-            buffer: &self.settings.buffer,
-            offset: (number * SETTINGS_APART) as u64,
-            size: wgpu::BufferSize::new(size_of::<Settings>() as u64),
-        };
-        let mut entries = vec![wgpu::BindGroupEntry {
-            binding: 0,
-            resource: wgpu::BindingResource::Buffer(settings),
-        }];
-        let buffers = [
-            &self.values.buffer,
-            &self.levels.buffer,
-            &self.cut_off.buffer,
-            &self.srgb_light,
-            &self.planes.buffer,
-            &strip.developed,
-            &strip.stack,
-        ];
-        entries.extend(
-            (1..)
-                .zip(buffers)
-                .map(|(binding, buffer)| wgpu::BindGroupEntry {
-                    binding,
-                    resource: buffer.as_entire_binding(),
-                }),
-        );
+    /// `buffers` are in the order of the layout. The first one holds the settings of all strips.
+    fn resources(
+        &self,
+        strip: usize,
+        layout: &wgpu::BindGroupLayout,
+        settings_size: usize,
+        buffers: &[&wgpu::Buffer],
+    ) -> wgpu::BindGroup {
+        let settings = wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+            buffer: buffers[0],
+            offset: (strip * SETTINGS_APART) as u64,
+            size: wgpu::BufferSize::new(settings_size as u64),
+        });
+        let others = buffers[1..].iter().map(|buffer| buffer.as_entire_binding());
+        let entries: Vec<_> = (0..)
+            .zip(std::iter::once(settings).chain(others))
+            .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
+            .collect();
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
-            layout: &self.layout,
+            layout,
             entries: &entries,
         })
     }
@@ -320,40 +427,44 @@ impl Stacker for GraphicsCard {
                 }
             }
         };
-        self.run(&programs)
+        let shared = [
+            &self.settings.buffer,
+            &self.values.buffer,
+            &self.levels.buffer,
+            &self.cut_off.buffer,
+            &self.srgb_light,
+            &self.planes.buffer,
+        ];
+        self.run(
+            &programs,
+            &self.layout,
+            size_of::<Settings>(),
+            demosaic::MARGIN,
+            &shared,
+            |strip| vec![&strip.developed],
+        )
     }
 
-    fn keep_brightest(&mut self) -> Result<(), Trouble> {
-        if self.has_stack {
-            return self.run(&[&self.programs.keep_brightest]);
-        }
-        self.has_stack = true;
-        for strip in &mut self.strips {
-            std::mem::swap(&mut strip.developed, &mut strip.stack);
-        }
+    fn add_to_night(&mut self, share: &Share) -> Result<(), Trouble> {
+        self.has_night = true;
+        self.add(|programs| &programs.add_to_night, share, None)
+    }
+
+    fn keep_brightest(&mut self, share: &Share, stars: Option<&StarPlaces>) -> Result<(), Trouble> {
+        self.add(|programs| &programs.keep_brightest, share, stars)?;
+        self.has_trails = true;
         Ok(())
     }
 
-    fn finish(self: Box<Self>) -> Result<Picture, Trouble> {
-        let mut picture = Picture::black(self.width as u32, self.height as u32);
-        for strip in &self.strips {
-            let copy = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("copy"),
-                size: strip.stack.size(),
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
-            let mut commands = self.device.create_command_encoder(&Default::default());
-            commands.copy_buffer_to_buffer(&strip.stack, 0, &copy, 0, None);
-            commands.map_buffer_on_submit(&copy, wgpu::MapMode::Read, .., |_| {});
-            self.submit(commands)?;
-            let light = copy.get_mapped_range(..).map_err(|reason| {
-                Trouble(format!("the picture can't be fetched from it ({reason})"))
-            })?;
-            picture.light[strip.top * self.width..][..strip.rows * self.width]
-                .copy_from_slice(bytemuck::cast_slice(&light));
-        }
-        Ok(picture)
+    fn finish(self: Box<Self>) -> Result<Layers, Trouble> {
+        Ok(Layers {
+            night: if self.has_night {
+                Some(self.fetch(|strip| &strip.night)?)
+            } else {
+                None
+            },
+            trails: self.fetch(|strip| &strip.trails)?,
+        })
     }
 }
 
@@ -459,22 +570,12 @@ impl Room {
     }
 }
 
-fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
-    let read = wgpu::BufferBindingType::Storage { read_only: true };
-    let write = wgpu::BufferBindingType::Storage { read_only: false };
-    let kinds = [
-        wgpu::BufferBindingType::Uniform,
-        read,
-        read,
-        read,
-        read,
-        write,
-        write,
-        write,
-    ];
+/// A layout for programs that need settings and some storage.
+fn layout(device: &wgpu::Device, storage: &[wgpu::BufferBindingType]) -> wgpu::BindGroupLayout {
+    let kinds = std::iter::once(&wgpu::BufferBindingType::Uniform).chain(storage);
     let entries: Vec<_> = (0..)
         .zip(kinds)
-        .map(|(binding, ty)| wgpu::BindGroupLayoutEntry {
+        .map(|(binding, &ty)| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::COMPUTE,
             ty: wgpu::BindingType::Buffer {
@@ -492,12 +593,11 @@ fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
 }
 
 impl Programs {
-    fn new(device: &wgpu::Device, layout: &wgpu::BindGroupLayout) -> Self {
-        let module = device.create_shader_module(wgpu::include_wgsl!("graphics_card.wgsl"));
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            bind_group_layouts: &[Some(layout)],
-            ..Default::default()
-        });
+    fn new(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        stacking_layout: &wgpu::BindGroupLayout,
+    ) -> Self {
         let constants = [
             ("MARGIN", demosaic::MARGIN as f64),
             ("DEPTHS", DEPTHS.len() as f64),
@@ -505,22 +605,35 @@ impl Programs {
             ("NOISE", demosaic::NOISE.into()),
             ("DARK", demosaic::DARK.into()),
         ];
-        let program = |name| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(name),
-                layout: Some(&layout),
-                module: &module,
-                entry_point: Some(name),
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &constants,
-                    ..Default::default()
-                },
-                cache: None,
-            })
+        let program = |source, layout, constants| {
+            let module = device.create_shader_module(source);
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                bind_group_layouts: &[Some(layout)],
+                ..Default::default()
+            });
+            move |name| {
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some(name),
+                    layout: Some(&layout),
+                    module: &module,
+                    entry_point: Some(name),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants,
+                        ..Default::default()
+                    },
+                    cache: None,
+                })
+            }
         };
+        let develop = program(
+            wgpu::include_wgsl!("graphics_card.wgsl"),
+            layout,
+            &constants,
+        );
+        let stack = program(wgpu::include_wgsl!("stacking.wgsl"), stacking_layout, &[]);
         Self {
-            develop_finished: program("develop_finished"),
-            develop_all_colours: program("develop_all_colours"),
+            develop_finished: develop("develop_finished"),
+            develop_all_colours: develop("develop_all_colours"),
             bayer: [
                 "take_off_black",
                 "find_directions",
@@ -529,15 +642,16 @@ impl Programs {
                 "add_red_and_blue_from_sides",
                 "finish",
             ]
-            .map(program),
+            .map(&develop),
             x_trans: [
                 "take_off_black",
                 "add_x_trans_green",
                 "add_x_trans_red_and_blue",
                 "finish",
             ]
-            .map(program),
-            keep_brightest: program("keep_brightest"),
+            .map(&develop),
+            add_to_night: stack("add_to_night"),
+            keep_brightest: stack("keep_brightest"),
         }
     }
 }

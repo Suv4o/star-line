@@ -222,7 +222,13 @@ impl Frame {
 }
 
 impl FinishedFrame {
-    /// The green light at one point, developed on its own.
+    /// The light at one point, developed on its own.
+    pub fn light(&self, x: usize, y: usize) -> [f32; 3] {
+        let point = &self.values[(y * self.width + x) * self.values_per_point..];
+        developed(&point[..self.values_per_point])
+    }
+
+    /// The green light at one point, without what makes it transparent.
     pub fn green_light(&self, x: usize, y: usize) -> f32 {
         srgb::decode(self.values[(y * self.width + x) * self.values_per_point + 1])
     }
@@ -251,13 +257,7 @@ impl FinishedFrame {
         let light = self
             .values
             .par_chunks_exact(self.values_per_point)
-            .map(|point| {
-                let opacity = match point.get(3) {
-                    Some(&opacity) => f32::from(opacity) / f32::from(u16::MAX),
-                    None => 1.0,
-                };
-                [0, 1, 2].map(|colour| srgb::decode(point[colour]) * opacity)
-            })
+            .map(developed)
             .collect();
         Picture {
             width: self.width as u32,
@@ -265,6 +265,15 @@ impl FinishedFrame {
             light,
         }
     }
+}
+
+/// The linear light of one point's values.
+fn developed(point: &[u16]) -> [f32; 3] {
+    let opacity = match point.get(3) {
+        Some(&opacity) => f32::from(opacity) / f32::from(u16::MAX),
+        None => 1.0,
+    };
+    [0, 1, 2].map(|colour| srgb::decode(point[colour]) * opacity)
 }
 
 /// Reads the values in a file, or says in plain words why that can't be done.

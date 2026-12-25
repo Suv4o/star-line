@@ -34,6 +34,10 @@ When a frame's exposure started, by the camera's clock.
 A camera of a brand that Star Line has been tried with on real sequences, so far only Nikon. RAW files from other brands open if they can be read, and are marked "not tested yet".
 _Avoid_: Supported
 
+**Settings change**:
+A place in a sequence where the photographer changed the exposure time, the aperture or the ISO, so the frames after it collected more or less light. The stars on both sides show by how much.
+_Avoid_: Exposure change, ramp
+
 **Test shot**:
 A photo taken while setting up, with different settings or timing from the sequence that follows it.
 
@@ -71,7 +75,7 @@ What the photographer sees of the app. It shows the picture and what the engine 
 _Avoid_: GUI, frontend
 
 **Report**:
-What the engine found and did for one stack: the frames used, how their order was found and how sure it is, the breaks and clock changes between them, the sky model or why there is none, the frames it left out, the cameras, the white balance, the files it ignored, what did the work and the time each step took. It is written next to the picture.
+What the engine found and did for one stack: the frames used, how their order was found and how sure it is, the breaks, clock changes and settings changes between them, the frames that the night sky comes from, the sky model or why there is none, the frames it left out, the cameras, the white balance, the files it ignored, what did the work and the time each step took. It is written next to the picture.
 _Avoid_: Log, summary
 
 ### Trails
@@ -101,6 +105,9 @@ Frames in a row whose steps are as long as usual by the camera's clock. Those th
 **Span**:
 Frames whose times go together, because the clock or the stars connect them. The sky model knows how far the sky turned between any two of them. From one span to another, it only assumes it.
 
+**Known star**:
+A spot of light in a frame that is certainly a star, because the frames before and after it show it where the sky model says. In frames that are too bright or too noisy, only known stars are added to the stack.
+
 **Path**:
 The line along which the sky model says a star went. The command can draw paths over the trails, to check the model by eye.
 _Avoid_: Trail (that is what the photos show)
@@ -128,6 +135,14 @@ _Avoid_: Comet stacking (in astronomy, aligning frames on a real comet)
 
 **Sky**:
 The part of the picture where stars move.
+
+**Glow**:
+The light of the empty sky in a frame: dusk, moonlight, town lights and haze. It changes slowly across the picture and from frame to frame, and is taken away before the brightest light is kept.
+_Avoid_: Background, gradient, sky level
+
+**Night sky**:
+What the trails are laid over: the average of some frames from the darkest and clearest stretch of the sequence that collected enough light to show it. It covers the whole picture, so the foreground comes from the same frames.
+_Avoid_: Background, base
 
 **Foreground**:
 Everything in the picture that isn't sky, water included.
@@ -160,7 +175,7 @@ What the window shows around the picture: a neutral dark grey.
 _Avoid_: Background, canvas
 
 **Plain stack**:
-A stack that only keeps the brightest light at each point, with no gaps closed and nothing corrected. Better stacks are measured against it.
+A stack that only keeps the brightest light at each point, with nothing evened out, no glow taken away and no gaps closed. Better stacks are measured against it.
 
 ### RAW files
 

@@ -3,7 +3,7 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use crate::{Break, ClockChange, Error, NoSkyModel, Order, SkyModel, results};
+use crate::{Break, ClockChange, Error, NoSkyModel, Order, SettingsChange, SkyModel, results};
 
 /// What the engine found and did, for people and for the app to read.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -28,6 +28,11 @@ pub struct Report {
     /// How strongly red, green and blue were multiplied in every RAW frame, with green at 1. TIFF and
     /// JPEG photos have their white balance built in, so for them there is none.
     pub white_balance: Option<[f32; 3]>,
+    /// Where the photographer changed the exposure time, the aperture or the ISO.
+    pub settings_changes: Vec<SettingsChange>,
+    /// The first and the last of the frames that the night sky below the trails comes from. `None` for a plain stack
+    /// and for photos that are too small to show a sky.
+    pub night_sky_from: Option<[String; 2]>,
     /// Where the stars are at any moment. `None` if they don't tell.
     pub sky_model: Option<SkyModel>,
     /// Why there is no sky model.
@@ -44,25 +49,27 @@ pub struct Report {
 
 /// The time the steps of a stack took, each for all frames together. While frames are developed and
 /// stacked one after the other, the next ones are being read, several at once. So the steps add up to
-/// the whole time if [`StepSeconds::reading_photos`] and [`StepSeconds::measuring_stars`] are left out.
+/// the whole time if [`StepSeconds::reading_photos`] and [`StepSeconds::measuring_photos`] are left out.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct StepSeconds {
     /// Finding the photos, reading what each says about itself, and starting the graphics card.
     pub getting_ready: f64,
-    /// Reading the photos and unpacking RAW files: the time of all threads added up, so it can be much
+    /// Reading the photos and unpacking RAW files, twice each: the time of all threads added up, so it can be much
     /// longer than the whole stack took.
     pub reading_photos: f64,
-    /// Measuring where the stars are in each frame, also the time of all threads added up.
-    pub measuring_stars: f64,
+    /// Measuring the stars, the noise and the glow of each frame, also the time of all threads added up.
+    pub measuring_photos: f64,
     /// How long the next step had nothing to do, because the next photo was still being read.
     pub waiting_for_photos: f64,
     /// Turning what the photos hold into linear light.
     pub developing: f64,
+    /// Averaging some frames from the darkest and clearest stretch, for the night sky below the trails.
+    pub making_the_night_sky: f64,
     /// Keeping the brightest light at each point.
     pub keeping_the_brightest: f64,
-    /// Fetching the stack from the graphics card and turning it upright.
+    /// Fetching the trails from the graphics card, laying them over the night sky and turning the picture upright.
     pub finishing: f64,
-    /// Finding out from the stars how the sky turned.
+    /// Finding out from the stars how the sky turned, and how much light each frame collected.
     pub following_the_stars: f64,
 }
 

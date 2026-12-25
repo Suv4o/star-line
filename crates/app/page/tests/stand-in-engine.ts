@@ -2,7 +2,7 @@
 // `crates/app/tests/start_up.rs` checks the page with the real ones.
 
 import type { Page } from "@playwright/test";
-import type { Report } from "../src/engine.ts";
+import type { Progress, Report } from "../src/engine.ts";
 import { recordedReport } from "./recorded-report.ts";
 
 export type Colour = [red: number, green: number, blue: number];
@@ -33,7 +33,7 @@ interface InPage {
   dialogTrouble: string | null;
   moveToScreen(density: number): void;
   tell(event: string, payload: unknown): void;
-  progress(frames_done: number, frames: number): void;
+  progress(progress: Progress): void;
   answer(result: { opened?: unknown; trouble?: string }): void;
 }
 
@@ -78,8 +78,8 @@ export class StandInEngine {
     await this.page.evaluate(([event, payload]) => window.standIn.tell(event, payload), [event, payload] as const);
   }
 
-  async progress(framesDone: number, frames: number) {
-    await this.page.evaluate(([done, frames]) => window.standIn.progress(done, frames), [framesDone, frames] as const);
+  async progress(step: Progress["step"], frames_done: number, frames: number) {
+    await this.page.evaluate((progress) => window.standIn.progress(progress), { step, frames_done, frames });
   }
 
   /** The stack is done. */
@@ -187,8 +187,8 @@ function standInForTauri() {
     tell(event, payload) {
       for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ event, id, payload });
     },
-    progress(frames_done, frames) {
-      callbacks.get(progress.id)?.({ message: { frames_done, frames }, index: progress.index++ });
+    progress(message) {
+      callbacks.get(progress.id)?.({ message, index: progress.index++ });
     },
     answer: (result) => answer(result),
   };

@@ -58,7 +58,7 @@ test("a message during a stack doesn't cover how far the stack is", async ({ pag
   const engine = await StandInEngine.start(page);
 
   await engine.drop("/photos/night");
-  await engine.progress(66, 264);
+  await engine.progress("stacking", 66, 264);
   await engine.drop("/photos/night/1.tif", "/photos/night/2.tif");
 
   await expect(page.getByRole("alert")).toBeVisible();

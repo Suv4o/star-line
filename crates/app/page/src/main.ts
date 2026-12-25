@@ -85,7 +85,7 @@ async function open(folder: string) {
   const folderName = folder.split(/[/\\]/).findLast((part) => part !== "") ?? folder;
   trouble.hidden = true;
   workTitle.textContent = text.stacking(folderName);
-  showProgress({ frames_done: 0, frames: 0 });
+  showProgress({ step: "looking", frames_done: 0, frames: 0 });
   workNote.hidden = true;
   for (const button of [chooseButton, openButton]) button.disabled = true;
   work.hidden = false;
@@ -100,12 +100,15 @@ async function open(folder: string) {
   }
 }
 
-function showProgress({ frames_done, frames }: Progress) {
-  if (frames_done === 0) workStep.textContent = text.gettingReady;
-  else if (frames_done === frames) workStep.textContent = text.finishing;
-  else workStep.textContent = text.framesDone(frames_done, frames);
-  workBar.max = Math.max(frames, 1);
-  workBar.value = frames_done;
+function showProgress({ step, frames_done, frames }: Progress) {
+  const isLooking = step === "looking";
+  if (isLooking && frames_done === 0) workStep.textContent = text.gettingReady;
+  else if (isLooking) workStep.textContent = text.framesLookedAt(frames_done, frames);
+  else if (frames_done < frames) workStep.textContent = text.framesStacked(frames_done, frames);
+  else workStep.textContent = text.finishing;
+  // Both steps take about as long, so each is half of the bar.
+  workBar.max = Math.max(2 * frames, 1);
+  workBar.value = isLooking ? frames_done : frames + frames_done;
 }
 
 function show(folderName: string, opened: Opened) {

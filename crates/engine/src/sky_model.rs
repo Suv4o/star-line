@@ -139,7 +139,7 @@ const HARDLY: f64 = 2.0;
 /// and `size` is the picture's.
 pub(crate) fn find(
     names: &[String],
-    stars: &[Vec<Star>],
+    stars: &[&[Star]],
     moments: &Moments,
     size: [f64; 2],
 ) -> Result<SkyModel, NoSkyModel> {
@@ -209,6 +209,37 @@ pub(crate) fn find(
     };
     model.bright_stars = evidence.bright_stars(&model, &sky);
     Ok(model)
+}
+
+impl SkyModel {
+    /// Where a star that is at `place` in the frame `from` has to be in the middle of any other frame. `None` if
+    /// the lens can't show it there.
+    pub(crate) fn way_of(
+        &self,
+        place: [f64; 2],
+        from: usize,
+    ) -> impl Fn(usize) -> Option<[f64; 2]> {
+        let Sky { lens, axis } = self.sky();
+        let star = lens.direction(place);
+        move |to| {
+            let turn = self.turned_degrees[to] - self.turned_degrees[from];
+            lens.place(turned(star?, axis, turn.to_radians()))
+        }
+    }
+
+    /// How fast a star at `place` moves, in pixels per second.
+    pub(crate) fn speed_at(&self, place: [f64; 2]) -> Option<f64> {
+        const SECONDS: f64 = 10.0;
+        let later = self.sky().moved(place, SECONDS * RADIANS_PER_SECOND)?;
+        Some(distance(place, later) / SECONDS)
+    }
+
+    fn sky(&self) -> Sky {
+        Sky {
+            lens: self.lens,
+            axis: self.north_pole.map(|part| -part),
+        }
+    }
 }
 
 /// A lens under a turning sky.
@@ -322,7 +353,7 @@ struct Motion {
 
 impl Evidence {
     /// `None` if too few frames say when they were taken.
-    fn new(stars: &[Vec<Star>], moments: &Moments, size: [f64; 2]) -> Option<Self> {
+    fn new(stars: &[&[Star]], moments: &Moments, size: [f64; 2]) -> Option<Self> {
         let turned: Vec<_> = (moments.seconds.iter().map(|s| s * RADIANS_PER_SECOND)).collect();
         let mut spans = frames_of_each_clock(&moments.known);
         let without_a_time = (0..stars.len()).filter(|&frame| moments.known[frame] == Known::No);
@@ -783,7 +814,11 @@ impl Evidence {
             };
             let brightest = stars.places.iter().zip(&stars.light).take(COMPARED);
             let brightest: Vec<_> = brightest
-                .map(|(&place, &light)| Star { place, light })
+                .map(|(&place, &light)| Star {
+                    place,
+                    light,
+                    whole_light: None,
+                })
                 .collect();
             let moving: Vec<_> = brightest.iter().copied().filter(moves).collect();
             let shows_few = brightest.len() < MANY;
@@ -1491,7 +1526,7 @@ fn go_on(way: &[[f64; 2]], turned: &[f64], places: usize) -> [f64; 2] {
 
 /// Leaves out what is at the same place in frames some minutes before or after: lamps and hot pixels. A few stars
 /// right next to the pole go too.
-fn without_those_that_stand_still(stars: &[Vec<Star>], usual_turn: f64) -> Vec<Stars> {
+fn without_those_that_stand_still(stars: &[&[Star]], usual_turn: f64) -> Vec<Stars> {
     const REACH: f64 = 1.0;
     /// In five minutes, the sky turns this far.
     const TURN: f64 = 1.25 / 180.0 * PI;

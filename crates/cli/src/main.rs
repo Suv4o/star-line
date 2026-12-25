@@ -39,6 +39,10 @@ enum Command {
         /// stars went. If it is right, they lie on the trails
         #[arg(long)]
         draw_paths: bool,
+        /// Make a plain stack, to compare with: the brightest light at each point, with nothing evened out
+        /// or taken away
+        #[arg(long)]
+        plain: bool,
     },
 }
 
@@ -63,13 +67,15 @@ fn main() -> anyhow::Result<()> {
         out,
         on,
         draw_paths,
+        plain,
     } = Arguments::parse().command;
 
-    let project = if input.is_file() {
+    let mut project = if input.is_file() {
         Project::open(&input)?
     } else {
         Project::new(input)
     };
+    project.plain |= plain;
     project.check_results_folder(&out)?;
 
     let (mut picture, report) = star_line_engine::stack(&project, on.map(Hardware::from), |_| {})?;
@@ -123,6 +129,12 @@ fn main() -> anyhow::Result<()> {
     }
     if let Some(breaks) = breaks(&report) {
         println!("Breaks in the sequence: {breaks}. The report lists them");
+    }
+    if let Some([first, last]) = &report.night_sky_from {
+        if let Some(changes) = settings_changes(&report) {
+            println!("{changes}. The report lists what was found");
+        }
+        println!("The night sky below the trails comes from the frames {first} to {last}");
     }
     if let Some(model) = &report.sky_model {
         println!(
@@ -179,6 +191,32 @@ fn main() -> anyhow::Result<()> {
         );
     }
     Ok(())
+}
+
+/// What was done about changes of the exposure time, the aperture and the ISO. `None` without any.
+fn settings_changes(report: &Report) -> Option<String> {
+    let changes = report.settings_changes.len();
+    let by_settings = report
+        .settings_changes
+        .iter()
+        .filter(|change| change.by_stars.is_none());
+    let how = match by_settings.count() {
+        0 => "The stars show by how much the light changed, and the trails are evened out".to_owned(),
+        some if some == changes => {
+            "The trails are evened out, but too few stars can be compared, so the settings are believed".to_owned()
+        }
+        some => format!(
+            "The trails are evened out by the stars, but at {some} of the changes too few stars can be compared, so \
+             the settings are believed"
+        ),
+    };
+    let times = match changes {
+        0 => return None,
+        1 => "once".to_owned(),
+        2 => "twice".to_owned(),
+        more => format!("{more} times"),
+    };
+    Some(format!("The settings were changed {times}. {how}"))
 }
 
 fn order(order: &Order) -> String {

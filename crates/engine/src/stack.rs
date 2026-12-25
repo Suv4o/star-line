@@ -3,16 +3,18 @@ use std::time::Instant;
 
 use serde::Serialize;
 
+use crate::balance::{self, Balance, Look, Share};
+use crate::coarse::Coarse;
 use crate::graphics_card::GraphicsCard;
 use crate::names::file_name;
 use crate::photo::{Frame, Reader};
 use crate::picture::turned_size;
 use crate::processor::Processor;
-use crate::read_ahead::read_ahead;
+use crate::read_ahead::{Reading, read_ahead};
 use crate::report::StepSeconds;
 use crate::sequence::Sequence;
-use crate::stars::Star;
-use crate::{Error, Picture, Project, Report, photo, sky_model};
+use crate::stars::{self, Star, StarPlaces};
+use crate::{Error, Picture, Project, Report, exposure, finish, glow, photo, sky_model};
 
 /// What does the work. The picture is the same either way, give or take the last digits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,21 +24,31 @@ pub enum Hardware {
 }
 
 /// Develops the frames of a sequence and stacks them. Each kind of hardware has its own, and all of them
-/// have to give the same picture.
+/// have to give the same picture. [`Share`] says how much of a frame goes into it.
 pub(crate) trait Stacker {
     /// Turns a frame into light, for the next step.
     fn develop(&mut self, frame: &Frame) -> Result<(), Trouble>;
 
-    /// Keeps whichever is brighter at each point: the stack so far or the frame developed last. The choice
-    /// is made by brightness and takes all three colours together, because choosing per colour tints
-    /// faint trails. Of two that are as bright as each other, the earlier one is kept.
-    ///
-    /// In very noisy photos the sky still takes on a slight tint, because the plain stack keeps the
-    /// brightest noise at each point.
-    fn keep_brightest(&mut self) -> Result<(), Trouble>;
+    /// Adds a share of the frame developed last to the night sky.
+    fn add_to_night(&mut self, share: &Share) -> Result<(), Trouble>;
 
-    /// The finished stack, not turned upright yet.
-    fn finish(self: Box<Self>) -> Result<Picture, Trouble>;
+    /// Keeps whichever is brighter at each point: the trails so far or a share of the frame developed last, from
+    /// which the night sky is taken away if there is one. The choice is made by brightness and takes all three
+    /// colours together, because choosing per colour tints faint trails. Of two that are as bright as each other,
+    /// the earlier one is kept.
+    ///
+    /// `stars` says where the frame's stars are, if only those count somewhere.
+    fn keep_brightest(&mut self, share: &Share, stars: Option<&StarPlaces>) -> Result<(), Trouble>;
+
+    /// What was made, not turned upright yet.
+    fn finish(self: Box<Self>) -> Result<Layers, Trouble>;
+}
+
+/// The two parts of a stack.
+pub(crate) struct Layers {
+    /// `None` in a plain stack.
+    pub night: Option<Picture>,
+    pub trails: Picture,
 }
 
 /// Why a graphics card can't go on.
@@ -46,19 +58,30 @@ pub(crate) struct Trouble(pub String);
 /// How far a stack is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct Progress {
-    /// The frames that are in the stack already.
+    pub step: Step,
+    /// The frames that this step is done with.
     pub frames_done: usize,
-    /// All frames that will be in it.
+    /// All frames that it is for.
     pub frames: usize,
 }
 
-/// Makes the plain stack of a project's photos: the brightest light at each point.
+/// What is being done with every frame, one step after the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Step {
+    /// Looking at it: where its stars are, and how bright its sky is.
+    Looking,
+    /// Adding it to the stack.
+    Stacking,
+}
+
+/// Makes the stack of a project's photos: the brightest starlight at each point, over the night sky.
 ///
 /// `on` says what has to do the work. If it is `None`, the graphics card does it if there is one, and the
 /// processor if there isn't or if the card can't finish.
 ///
-/// `progress` is told how far the stack is: at the start, and again after every frame. It starts over if
-/// the processor has to take over from the graphics card.
+/// `progress` is told how far the stack is: at the start of every step, and again after every frame. The last step
+/// starts over if the processor has to take over from the graphics card.
 pub fn stack(
     project: &Project,
     on: Option<Hardware>,
@@ -76,23 +99,56 @@ pub fn stack(
     };
     seconds.getting_ready = started.elapsed().as_secs_f64();
 
+    let frames_used = names(&sequence.frames);
+    let (looks, size) = look(&sequence.frames, &reader, &mut seconds, &mut progress)?;
+    let (sky_model, no_sky_model_because, exposures) =
+        measure(&mut seconds.following_the_stars, || {
+            let stars: Vec<_> = looks.iter().map(Look::stars).collect();
+            let size = [size.0, size.1].map(|side| side as f64);
+            let model = sky_model::find(&frames_used, &stars, &sequence.moments, size);
+            let exposures = exposure::find(
+                &frames_used,
+                &sequence.settings,
+                &stars,
+                model.as_ref().ok(),
+            );
+            match model {
+                Ok(model) => (Some(model), None, exposures),
+                Err(reason) => (None, Some(reason), exposures),
+            }
+        });
+    // A picture that is too small for a sky has no glow to take away.
+    let looks = looks.into_iter().collect::<Option<Vec<_>>>();
+    let looks = looks.filter(|_| !project.plain);
+    let model = sky_model.as_ref();
+    let balance = looks.map(|looks| Balance::new(looks, &exposures, model, size, reader.turn()));
+
+    let night_sky_from = balance.as_ref().map(|balance| {
+        let frames = &balance.night_frames;
+        [frames[0], frames[frames.len() - 1]].map(|frame| frames_used[frame].clone())
+    });
+
     let mut graphics_card = None;
+    let mut run = |stacker, seconds: &mut StepSeconds| {
+        run(
+            stacker,
+            &sequence.frames,
+            &reader,
+            balance.as_ref(),
+            seconds,
+            &mut progress,
+        )
+    };
     let on_card = match card {
         Ok(None) => None,
         Ok(Some(card)) => {
             graphics_card = Some(card.name().to_owned());
-            Some(run(
-                Box::new(card),
-                &sequence.frames,
-                &reader,
-                &mut seconds,
-                &mut progress,
-            )?)
+            Some(run(Box::new(card), &mut seconds)?)
         }
         Err(trouble) => Some(Err(trouble)),
     };
-    let ((picture, stars), trouble) = match on_card {
-        Some(Ok(done)) => (done, None),
+    let (picture, trouble) = match on_card {
+        Some(Ok(picture)) => (picture, None),
         on_card => {
             let trouble = on_card.and_then(Result::err).map(|Trouble(reason)| reason);
             if on == Some(Hardware::GraphicsCard) {
@@ -100,25 +156,10 @@ pub fn stack(
                 return Err(Error::GraphicsCard { reason });
             }
             graphics_card = None;
-            let processor = Box::<Processor>::default();
-            let done = run(
-                processor,
-                &sequence.frames,
-                &reader,
-                &mut seconds,
-                &mut progress,
-            )?;
+            let done = run(Box::<Processor>::default(), &mut seconds)?;
             (done.expect("the processor has no trouble"), trouble)
         }
     };
-    let frames_used = names(&sequence.frames);
-    let (sky_model, no_sky_model_because) = measure(&mut seconds.following_the_stars, || {
-        let size = [picture.width, picture.height].map(f64::from);
-        match sky_model::find(&frames_used, &stars, &sequence.moments, size) {
-            Ok(model) => (Some(model), None),
-            Err(reason) => (None, Some(reason)),
-        }
-    });
     let report = Report {
         version: Report::VERSION,
         frames_used,
@@ -129,6 +170,8 @@ pub fn stack(
         files_ignored: names(&folder.others),
         cameras: reader.cameras().to_vec(),
         white_balance: reader.white_balance(),
+        settings_changes: exposures.changes,
+        night_sky_from,
         sky_model,
         no_sky_model_because,
         graphics_card,
@@ -139,59 +182,165 @@ pub fn stack(
     Ok((picture, report))
 }
 
-/// A stack, and the stars that were found in each of its frames.
-type PictureAndStars = (Picture, Vec<Vec<Star>>);
+/// What the photos show, and the size of the upright picture. A look is `None` if they are too small to show a sky.
+type Looks = (Vec<Option<Look>>, (usize, usize));
 
-/// Stacks all photos on one kind of hardware.
-fn run(
-    mut stacker: Box<dyn Stacker>,
+/// Looks at all photos once, to know what they show before any of them is stacked.
+fn look(
     files: &[PathBuf],
     reader: &Reader,
     seconds: &mut StepSeconds,
     progress: &mut impl FnMut(Progress),
-) -> Result<Result<PictureAndStars, Trouble>, Error> {
-    let frames = files.len();
-    progress(Progress {
-        frames_done: 0,
-        frames,
-    });
-    read_ahead(reader, files, |readings| {
-        let mut expected = None;
-        let mut stars = Vec::with_capacity(frames);
-        for (index, file) in files.iter().enumerate() {
-            let reading = measure(&mut seconds.waiting_for_photos, || readings.next())
-                .expect("every photo is read");
-            seconds.reading_photos += reading.seconds;
-            seconds.measuring_stars += reading.measuring_seconds;
-            let (frame, found) = reading.frame?;
-            stars.push(found);
-            let size = turned_size(frame.size(), reader.turn());
-            let expected = *expected.get_or_insert(size);
-            if size != expected {
-                return Err(Error::Size {
-                    file: file.clone(),
-                    size,
-                    expected,
-                });
+) -> Result<Looks, Error> {
+    let measured = |_, frame: Frame| (frame.size(), Look::at(&frame, reader.turn()));
+    let mut done = steps(Step::Looking, files.len(), progress);
+    read_ahead(
+        reader,
+        &files.iter().collect::<Vec<_>>(),
+        measured,
+        |readings| {
+            let mut expected = None;
+            let mut looks = Vec::with_capacity(files.len());
+            for file in files {
+                let (size, look) = next(readings, seconds)?;
+                let size = turned_size(size, reader.turn());
+                let expected = *expected.get_or_insert(size);
+                if size != expected {
+                    return Err(Error::Size {
+                        file: file.clone(),
+                        size,
+                        expected,
+                    });
+                }
+                looks.push(look);
+                done();
             }
-            let done =
-                measure(&mut seconds.developing, || stacker.develop(&frame)).and_then(|()| {
-                    measure(&mut seconds.keeping_the_brightest, || {
-                        stacker.keep_brightest()
-                    })
-                });
-            if let Err(trouble) = done {
-                return Ok(Err(trouble));
+            Ok((looks, expected.expect("there is at least one photo")))
+        },
+    )
+}
+
+/// Stacks all photos on one kind of hardware. Without a balance, the stack is a plain one.
+fn run(
+    mut stacker: Box<dyn Stacker>,
+    files: &[PathBuf],
+    reader: &Reader,
+    balance: Option<&Balance>,
+    seconds: &mut StepSeconds,
+    progress: &mut impl FnMut(Progress),
+) -> Result<Result<Picture, Trouble>, Error> {
+    let mut done = steps(Step::Stacking, files.len(), progress);
+    let mut night_glow = None;
+    if let Some(balance) = balance {
+        let chosen: Vec<_> = balance
+            .night_frames
+            .iter()
+            .map(|&frame| &files[frame])
+            .collect();
+        let measured = |number, frame: Frame| {
+            let glow = glow::measure(&frame);
+            let share = balance.of_night_frame(number, &glow);
+            (frame, share.taken_from(&glow), share)
+        };
+        let made = read_ahead(reader, &chosen, measured, |readings| {
+            for _ in &chosen {
+                let (frame, glow, share) = next(readings, seconds)?;
+                let sum = night_glow
+                    .take()
+                    .map_or(glow.clone(), |sum: Coarse<3>| sum.plus(&glow));
+                night_glow = Some(sum);
+                let added =
+                    measure(&mut seconds.developing, || stacker.develop(&frame)).and_then(|()| {
+                        measure(&mut seconds.making_the_night_sky, || {
+                            stacker.add_to_night(&share)
+                        })
+                    });
+                if let Err(trouble) = added {
+                    return Ok(Err(trouble));
+                }
             }
-            progress(Progress {
-                frames_done: index + 1,
-                frames,
-            });
+            Ok(Ok(()))
+        })?;
+        if let Err(trouble) = made {
+            return Ok(Err(trouble));
         }
-        Ok(measure(&mut seconds.finishing, || {
-            Ok((stacker.finish()?.turned(reader.turn()), stars))
-        }))
-    })
+    }
+    let known_stars = balance.and_then(Balance::known_stars);
+    let measured = |number, frame: Frame| {
+        let share = match balance.zip(night_glow.as_ref()) {
+            Some((balance, night)) => balance.of_frame(number, &glow::measure(&frame), night),
+            None => balance::plain(),
+        };
+        // Without a sky model nobody knows which spots are stars, so all of them count.
+        let is_star = |spot: &Star| match &known_stars {
+            Some(known_stars) => known_stars.is_star(number, spot),
+            None => true,
+        };
+        let stars = balance
+            .filter(|_| balance::needs_stars(&share))
+            .map(|_| stars::places(&frame, reader.turn(), is_star));
+        (frame, share, stars)
+    };
+    let stacked = read_ahead(
+        reader,
+        &files.iter().collect::<Vec<_>>(),
+        measured,
+        |readings| {
+            for _ in files {
+                let (frame, share, stars) = next(readings, seconds)?;
+                let kept =
+                    measure(&mut seconds.developing, || stacker.develop(&frame)).and_then(|()| {
+                        measure(&mut seconds.keeping_the_brightest, || {
+                            stacker.keep_brightest(&share, stars.as_ref())
+                        })
+                    });
+                if let Err(trouble) = kept {
+                    return Ok(Err(trouble));
+                }
+                done();
+            }
+            Ok(Ok(()))
+        },
+    )?;
+    Ok(stacked.and_then(|()| {
+        measure(&mut seconds.finishing, || {
+            let Layers { night, trails } = stacker.finish()?;
+            let picture = match night {
+                Some(night) => finish::lay_over(night, trails),
+                None => trails,
+            };
+            Ok(picture.turned(reader.turn()))
+        })
+    }))
+}
+
+/// Waits for the next photo.
+fn next<M>(
+    readings: &mut dyn Iterator<Item = Reading<M>>,
+    seconds: &mut StepSeconds,
+) -> Result<M, Error> {
+    let reading = measure(&mut seconds.waiting_for_photos, || readings.next());
+    let reading = reading.expect("every photo is read");
+    seconds.reading_photos += reading.seconds;
+    seconds.measuring_photos += reading.measuring_seconds;
+    reading.measured
+}
+
+/// Tells how far a step is: now, and whenever the function that it returns is called.
+fn steps(step: Step, frames: usize, progress: &mut impl FnMut(Progress)) -> impl FnMut() {
+    let mut frames_done = 0;
+    let mut tell = move |frames_done| {
+        progress(Progress {
+            step,
+            frames_done,
+            frames,
+        })
+    };
+    tell(0);
+    move || {
+        frames_done += 1;
+        tell(frames_done);
+    }
 }
 
 /// Adds the time that something takes to `seconds`.
