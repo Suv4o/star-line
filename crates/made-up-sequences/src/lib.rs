@@ -90,6 +90,16 @@ pub struct Lamp {
     pub light: [f64; 3],
 }
 
+/// How sensitive the camera is, as its settings say and as it really is.
+#[derive(Clone, Copy, Debug)]
+pub struct Sensitivity {
+    pub iso: Option<u32>,
+    pub aperture: Option<f64>,
+    /// How much of the light it records, all in all. The exposure time counts too: half as long is half as much.
+    /// Real cameras don't do exactly what their settings say.
+    pub strength: f64,
+}
+
 /// The settings for one made-up sequence. Positions are in pixels from the centre of the top-left
 /// pixel, and light is linear, from 0 (black) to 1 (white).
 #[derive(Clone, Debug)]
@@ -115,6 +125,10 @@ pub struct MadeUpSequence {
     pub exposure_seconds: f64,
     /// Another exposure time for the later frames: the first of them, and how many seconds they get.
     pub later_exposures: Option<(u32, f64)>,
+    pub sensitivity: Sensitivity,
+    /// Where the photographer changed the settings: the first frame after each change, and what they are from
+    /// then on.
+    pub later_sensitivity: Vec<(u32, Sensitivity)>,
     /// The time between the end of one exposure and the start of the next.
     pub dead_seconds: f64,
     /// Where the camera paused: the frame after each pause, and how many seconds it adds.
@@ -168,6 +182,12 @@ impl Default for MadeUpSequence {
             frames: 24,
             exposure_seconds: 298.0,
             later_exposures: None,
+            sensitivity: Sensitivity {
+                iso: None,
+                aperture: None,
+                strength: 1.0,
+            },
+            later_sensitivity: Vec::new(),
             dead_seconds: 2.0,
             pauses: Vec::new(),
             trembling: 0.0,
@@ -225,6 +245,8 @@ impl MadeUpSequence {
             sub_seconds: true,
             time_zone: None,
             exposure_seconds: Some(self.exposure(frame)),
+            iso: self.sensitivity_in(frame).iso,
+            aperture: self.sensitivity_in(frame).aperture,
             shutter_count: None,
             file_number: None,
             serial_number: None,
@@ -247,6 +269,13 @@ impl MadeUpSequence {
     pub fn exposure(&self, frame: u32) -> f64 {
         let later = self.later_exposures.filter(|(first, _)| frame >= *first);
         later.map_or(self.exposure_seconds, |(_, seconds)| seconds)
+    }
+
+    /// The settings that a frame is taken with.
+    pub fn sensitivity_in(&self, frame: u32) -> Sensitivity {
+        let changes = self.later_sensitivity.iter().rev();
+        let last = changes.into_iter().find(|(first, _)| frame >= *first);
+        last.map_or(self.sensitivity, |(_, later)| *later)
     }
 
     /// The middle of a frame's exposure, in seconds after the first frame starts.
@@ -308,6 +337,10 @@ impl MadeUpSequence {
                 self.add_spot((place[0], place[1]), light_of_it, 1.0, &mut light);
             }
         }
+        let strength = self.sensitivity_in(frame).strength;
+        light
+            .iter_mut()
+            .for_each(|pixel| *pixel = pixel.map(|value| strength * value));
         light
     }
 

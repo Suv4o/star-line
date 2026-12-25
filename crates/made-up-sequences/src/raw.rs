@@ -19,6 +19,8 @@ pub struct Camera {
     /// The value of a photosite without light: one per frame, starting again after the last. 0 means
     /// that the camera cuts off everything below black.
     pub black_levels: Vec<u16>,
+    /// By how many values photosites without light really are below that, because no camera knows it exactly.
+    pub below_black: f64,
     /// The value of a photosite that is fully exposed.
     pub white_level: u16,
     /// How far each frame's own white balance is off, as factors for red, green and blue: one per
@@ -26,6 +28,9 @@ pub struct Camera {
     pub white_balance_errors: Vec<[f64; 3]>,
     /// The noise of every photosite: the sigma of a Gaussian, in values.
     pub noise: f64,
+    /// More noise where there is more light: what a fully exposed photosite adds to the square of the sigma.
+    /// Light comes in portions, so real cameras can't avoid it.
+    pub noise_of_light: f64,
     /// How each frame's note says that the camera was turned: one per frame, starting again after the last.
     /// The file always holds the picture as the sensor saw it.
     pub turned: Vec<Turned>,
@@ -64,9 +69,11 @@ impl Default for Camera {
             model: "Made-up",
             mosaic: Mosaic::Bayer,
             black_levels: vec![600],
+            below_black: 0.0,
             white_level: 16_383,
             white_balance_errors: vec![[1.0; 3]],
             noise: 0.0,
+            noise_of_light: 0.0,
             turned: vec![Turned::No],
             border: 0,
         }
@@ -113,8 +120,11 @@ impl Camera {
             let at = inside(y, photo.height) * photo.width + inside(x, photo.width);
             let seen = see(photo.light[at as usize]);
             for &colour in self.mosaic.colours(x, y) {
-                let signal = seen[usize::from(colour)] / strongest * range;
-                let value = f64::from(black) + signal + self.noise * noise.gaussian();
+                let share = seen[usize::from(colour)] / strongest;
+                let sigma =
+                    (self.noise.powi(2) + self.noise_of_light * share.clamp(0.0, 1.0)).sqrt();
+                let value =
+                    f64::from(black) - self.below_black + share * range + sigma * noise.gaussian();
                 let value = value.round().clamp(0.0, f64::from(self.white_level));
                 values.extend((value as u16).to_le_bytes());
             }

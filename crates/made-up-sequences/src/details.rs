@@ -18,6 +18,9 @@ pub struct Details {
     /// How far the clock is ahead of UTC, such as "+01:00".
     pub time_zone: Option<&'static str>,
     pub exposure_seconds: Option<f64>,
+    pub iso: Option<u32>,
+    /// The f-number.
+    pub aperture: Option<f64>,
     /// How many photos the camera has taken in its life. This and the file number are in a note like Nikon's.
     pub shutter_count: Option<u32>,
     /// The number of the folder on the memory card, and that of the file in it.
@@ -63,6 +66,24 @@ impl Details {
                 denom: 1000,
             };
             add(Tag::ExposureTime, Value::Rational(vec![fraction]));
+        }
+        if let Some(iso) = self.iso {
+            // The part for it has no room for more. Cameras then write the number a second time.
+            const MOST: u32 = 65_535;
+            add(
+                Tag::PhotographicSensitivity,
+                Value::Short(vec![iso.min(MOST) as u16]),
+            );
+            if iso > MOST {
+                add(Tag::RecommendedExposureIndex, Value::Long(vec![iso]));
+            }
+        }
+        if let Some(aperture) = self.aperture {
+            let fraction = Rational {
+                num: (aperture * 10.0).round() as u32,
+                denom: 10,
+            };
+            add(Tag::FNumber, Value::Rational(vec![fraction]));
         }
         let note = self.note();
         match (note, self.converted) {
