@@ -120,7 +120,7 @@ Star Line is developed against real star-trail sequences: hundreds of RAW frames
   export STAR_LINE_TEST_DATA="$HOME/star-trail-sequences"
   ```
 
-  The tests stack every sequence of TIFF or JPEG frames, and a few frames from each sequence of NEF or DNG files. The RAW frames are stacked on the graphics card and on the processor, and the pictures compared. To check the sky model, they work it out twice for each sequence, from two stretches of 17 frames. To check the order, they also stack every fourth frame of each sequence under a random name. For that, keep the names that the camera gave the files, and let them sort in the order the frames were taken.
+  The tests stack every sequence of TIFF or JPEG frames, and a few frames from each sequence of NEF or DNG files. The RAW frames are stacked on the graphics card and on the processor, and the pictures compared. To check the sky model, they work it out twice for each sequence, from two stretches of 17 frames. To check that no trail gets lost, they stack every sequence as a whole, compare it with its plain stack, and allow at most 0.05% of the light of bright trails to be missing. To check the order, they also stack every fourth frame of each sequence under a random name. For that, keep the names that the camera gave the files, and let them sort in the order the frames were taken.
 - Your own sequences are ideal, especially from camera brands we can't test yet (so far: Nikon NEF and DNG).
 - A public starter set, published as a download with checksums, is *pending*.
 - RAW files never go in git. They're large, and they carry camera serial numbers and sometimes GPS locations.
