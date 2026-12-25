@@ -106,7 +106,7 @@ Frames in a row whose steps are as long as usual by the camera's clock. Those th
 Frames whose times go together, because the clock or the stars connect them. The sky model knows how far the sky turned between any two of them. From one span to another, it only assumes it.
 
 **Known star**:
-A spot of light in a frame that is certainly a star, because the frames before and after it show it where the sky model says. In frames that are too bright or too noisy, only known stars are added to the stack.
+A spot of light in a frame that is certainly a star, because the frames before and after it show it where the sky model says. Near the edge, where a star comes into the picture or leaves it, no other frame may be able to show it, and it counts too. In frames that are too bright or too noisy, only known stars are added to the stack.
 
 **Path**:
 The line along which the sky model says a star went. The command can draw paths over the trails, to check the model by eye.

@@ -54,8 +54,8 @@ pub struct Report {
 pub struct StepSeconds {
     /// Finding the photos, reading what each says about itself, and starting the graphics card.
     pub getting_ready: f64,
-    /// Reading the photos and unpacking RAW files, twice each: the time of all threads added up, so it can be much
-    /// longer than the whole stack took.
+    /// Reading the photos and unpacking RAW files, twice each, and those of the night sky once more: the time of all
+    /// threads added up, so it can be much longer than the whole stack took.
     pub reading_photos: f64,
     /// Measuring the stars, the noise and the glow of each frame, also the time of all threads added up.
     pub measuring_photos: f64,

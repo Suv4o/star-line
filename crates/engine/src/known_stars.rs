@@ -5,6 +5,7 @@
 use std::f64::consts::PI;
 
 use crate::SkyModel;
+use crate::sky_model::distance;
 use crate::stars::Star;
 
 /// What a frame shows that is as small as a star.
@@ -266,9 +267,4 @@ fn can_be_accidents(chances: &[Chance]) -> bool {
         }
     }
     likely[shown(chances)..].iter().sum::<f64>() > HARDLY
-}
-
-/// How far two places are apart.
-fn distance(a: [f64; 2], b: [f64; 2]) -> f64 {
-    (a[0] - b[0]).hypot(a[1] - b[1])
 }

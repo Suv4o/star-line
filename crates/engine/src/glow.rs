@@ -131,9 +131,8 @@ impl Row {
 }
 
 fn of_finished(frame: &FinishedFrame) -> Coarse<3> {
-    let (across, down) = (frame.width / SQUARE, frame.height / SQUARE);
-    let average = |place: usize| {
-        let (left, top) = (place % across * SQUARE, place / across * SQUARE);
+    squares((frame.width, frame.height)).map_places(|_, x, y| {
+        let [left, top] = [x, y].map(|middle| middle - SQUARE / 2);
         let mut sum = [0.0_f32; 3];
         for y in top..top + SQUARE {
             for x in left..left + SQUARE {
@@ -142,11 +141,5 @@ fn of_finished(frame: &FinishedFrame) -> Coarse<3> {
             }
         }
         sum.map(|sum| sum / (SQUARE * SQUARE) as f32)
-    };
-    Coarse {
-        across,
-        down,
-        size: SQUARE,
-        values: (0..across * down).map(average).collect(),
-    }
+    })
 }

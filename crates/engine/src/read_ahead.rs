@@ -26,14 +26,14 @@ pub(crate) struct Reading<M> {
     pub measuring_seconds: f64,
 }
 
-/// Reads photos on several threads, measures each there, and hands what that gives to `stack` in the order of
+/// Reads photos on several threads, measures each there, and hands what that gives to `take` in the order of
 /// `files`. `measure` gets the number of the photo too, and can hand on the frame. However many photos there are,
 /// only a few are in memory at any time.
 pub(crate) fn read_ahead<M: Send, T>(
     reader: &Reader,
     files: &[&PathBuf],
     measure: impl Fn(usize, Frame) -> M + Sync,
-    stack: impl FnOnce(&mut dyn Iterator<Item = Reading<M>>) -> T,
+    take: impl FnOnce(&mut dyn Iterator<Item = Reading<M>>) -> T,
 ) -> T {
     let fit = MOST_MEMORY / reader.memory_for_one().max(1);
     let at_once = rayon::current_num_threads().min(fit).max(1);
@@ -51,7 +51,7 @@ pub(crate) fn read_ahead<M: Send, T>(
             let seconds = started.elapsed().as_secs_f64();
             let measured = frame.map(|frame| measure(number, frame));
             let measuring_seconds = started.elapsed().as_secs_f64() - seconds;
-            // Nobody listens any more if the stack has stopped because of an earlier photo.
+            // Nobody listens any more if it stopped because of an earlier photo.
             let reading = Reading {
                 measured,
                 seconds,
@@ -78,6 +78,6 @@ pub(crate) fn read_ahead<M: Send, T>(
             let first = ahead.pop_front()?;
             Some(first.recv().expect("every job is answered"))
         });
-        stack(&mut frames)
+        take(&mut frames)
     })
 }

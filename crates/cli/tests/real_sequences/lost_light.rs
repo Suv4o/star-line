@@ -9,6 +9,7 @@ use std::array::from_fn;
 use serde_json::Value;
 
 use super::Picture;
+use super::srgb::to_light;
 
 /// The light of a picture, one value for each pixel.
 struct Light {
@@ -93,15 +94,7 @@ pub fn compare(plain: &Picture, stack: &Picture, sky_model: &Value) -> TrailLigh
 
 impl Light {
     fn of(picture: &Picture) -> Self {
-        let light = |value: u16| {
-            let value = f32::from(value) / f32::from(u16::MAX);
-            if value <= 0.040_45 {
-                value / 12.92
-            } else {
-                ((value + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        let of_value: Vec<_> = (0..=u16::MAX).map(light).collect();
+        let of_value: Vec<_> = (0..=u16::MAX).map(|value| to_light(value) as f32).collect();
         let light = |value: u16| of_value[usize::from(value)];
         let (width, height) = picture.dimensions();
         let pixels = picture.pixels();
@@ -314,7 +307,8 @@ impl Paths {
             "rectilinear" => angle.tan(),
             "equidistant" => angle,
             "equisolid" => 2.0 * (angle / 2.0).sin(),
-            _ => 2.0 * (angle / 2.0).tan(),
+            "stereographic" => 2.0 * (angle / 2.0).tan(),
+            other => panic!("no such projection: {other}"),
         };
         from_fn(|side| self.centre[side] + star[side] / sideways * distance * self.focal_length)
     }

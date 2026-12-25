@@ -15,6 +15,9 @@ use made_up_sequences::{
 use serde_json::json;
 
 mod command;
+mod srgb;
+
+use srgb::to_light;
 
 type Picture = ImageBuffer<Rgb<u16>, Vec<u16>>;
 
@@ -95,14 +98,7 @@ fn light(picture: &Picture, (x, y): (f64, f64)) -> Option<[f64; 3]> {
     let (x, y) = (x.round(), y.round());
     let inside = x >= 0.0 && y >= 0.0;
     let pixel = inside.then(|| picture.get_pixel_checked(x as u32, y as u32))??;
-    Some(pixel.0.map(|value| {
-        let value = f64::from(value) / 65_535.0;
-        if value <= 0.040_45 {
-            value / 12.92
-        } else {
-            ((value + 0.055) / 1.055).powf(2.4)
-        }
-    }))
+    Some(pixel.0.map(to_light))
 }
 
 /// How much of a star's light is at a point, if everything there is sky and that star's own colour,

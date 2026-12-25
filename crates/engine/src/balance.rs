@@ -17,6 +17,7 @@ use crate::known_stars::{FrameSpots, KnownStars, Spots};
 use crate::photo::Frame;
 use crate::picture::turned_size;
 use crate::processor::brightness;
+use crate::sky_model::median;
 use crate::stars::{self, Star, UNSEEN_NOISE};
 use crate::{SkyModel, glow};
 
@@ -35,7 +36,7 @@ struct Amounts {
 }
 
 impl Amounts {
-    /// In the order that `graphics_card.wgsl` and `processor.rs` read them.
+    /// In the order that `stacking.wgsl` and `processor.rs` read them.
     fn values(self) -> [f32; 6] {
         let [red, green, blue] = self.glow;
         [self.frame, red, green, blue, self.night, self.only_stars]
@@ -161,7 +162,7 @@ impl<'a> Balance<'a> {
                     let speed = model.speed_at(upright([x as f64, y as f64]));
                     [speed.unwrap_or(0.0) as f32]
                 }),
-                spread: middle(spreads.collect()).unwrap_or(1.0),
+                spread: median(spreads).unwrap_or(1.0),
             };
             (exposures.seconds.iter())
                 .map(|seconds| seconds.and_then(|(own, usual)| trails.times(own, usual)))
@@ -297,12 +298,6 @@ fn error_function(x: f64) -> f64 {
     1.0 - sum * (-x * x).exp()
 }
 
-/// The middle one of some numbers, if there are any.
-fn middle(mut numbers: Vec<f64>) -> Option<f64> {
-    numbers.sort_unstable_by(f64::total_cmp);
-    numbers.get(numbers.len() / 2).copied()
-}
-
 /// The choice of the frames that the night sky is made from.
 mod night {
     use super::{Coarse, Look, UNSEEN_NOISE, brightness};
@@ -350,7 +345,7 @@ mod night {
             glow.map(|glow| (brightness(*glow).max(0.0) + BLACK_IS_OFF) * times)
                 .collect()
         });
-        let levels = compared_with_usual(glows.collect());
+        let glows = compared_with_usual(glows.collect());
         // A sky that drowns in the noise looks dark too, but its colour is lost.
         let noises = frames().map(|(look, times)| {
             let noise = look.noise.values.iter();
@@ -376,8 +371,8 @@ mod night {
             .map(|lights| lights.iter().take_while(|&&light| light >= enough).count() as f32)
             .collect();
         let most = counts.iter().copied().fold(1.0, f32::max);
-        (levels.iter().zip(noises).zip(counts))
-            .map(|((level, noise), count)| level * noise * most / count.max(0.1 * most))
+        (glows.iter().zip(noises).zip(counts))
+            .map(|((glow, noise), count)| glow * noise * most / count.max(0.1 * most))
             .collect()
     }
 
