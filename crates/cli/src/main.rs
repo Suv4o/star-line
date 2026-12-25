@@ -154,7 +154,9 @@ fn main() -> anyhow::Result<()> {
     if let Some(reason) = report.no_sky_model_because {
         let reason = match reason {
             NoSkyModel::TooFewFrames => "it takes at least 3 frames",
-            NoSkyModel::NoCaptureTimes => "too few photos say when they were taken",
+            NoSkyModel::NoCaptureTimes => {
+                "too few photos say when they were taken, or the clock was changed between them"
+            }
             NoSkyModel::TooFewStars => "too few stars can be followed from frame to frame",
         };
         println!(
