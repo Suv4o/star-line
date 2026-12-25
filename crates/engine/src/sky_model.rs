@@ -8,8 +8,8 @@
 //!    more exact, so that it holds for longer, until it holds for the whole night.
 //! 4. Where a step from one frame to the next isn't as long as usual, the camera paused, or somebody changed its
 //!    clock. So the stars have to confirm it. If they don't, the sky is turned until they fit. The same goes for
-//!    an ordinary step that the stars contradict. But if a moved camera explains just as well where they are, they
-//!    tell nothing about the time.
+//!    an ordinary step that the stars contradict. But if they don't fit as well as usual then, somebody moved the
+//!    camera, and they tell nothing about the time.
 //! 5. So each frame ends up in a span of frames whose times go together, because ordinary steps or the stars
 //!    connect them. Every step from one span to another is only assumed, and the model says so.
 //!
@@ -992,8 +992,8 @@ impl Evidence {
     /// Whom to believe about how much is missing, the clock or the stars. `None` if neither can be. Without a time
     /// from the same clock, `by_clock` is only the usual time.
     ///
-    /// Somebody who touches the camera moves the stars too. Another time nearly always seems to suit them a little
-    /// better then, and with a long lens, it can look just like a moved camera.
+    /// Somebody who moves the camera moves the stars too. Another time nearly always seems to suit them a little
+    /// better then, but they don't fit as well as they usually do.
     fn believed(
         &self,
         sky: &Sky,
@@ -1004,8 +1004,6 @@ impl Evidence {
     ) -> Option<f64> {
         /// How much closer the stars have to be than at the clock's time, to explain nearly all of it.
         const EXPLAINED: f64 = 0.25;
-        /// How much closer one explanation has to bring them than the other one.
-        const CLEARER: f64 = 0.5;
         /// How far away they may be if somebody only touched the camera, in pixels.
         const TOUCHED: f64 = 1.0;
         /// How much further away than usual they may be, and by how many pixels in addition: after a pause, stars
@@ -1014,14 +1012,12 @@ impl Evidence {
         let off = self.off(sky, sides, by_clock, by_stars)?;
         let is_as_usual = off.by_stars < AS_USUAL.0 * self.usual_error + AS_USUAL.1;
         if !is_same_clock {
-            let is_clear = off.by_stars < CLEARER * off.if_moved || off.by_clock < TOUCHED;
-            return (is_as_usual && is_clear).then_some(by_stars);
+            return is_as_usual.then_some(by_stars);
         }
         // Close to a pole, a camera that rolls looks like a sky that turns.
         let nearly_all = EXPLAINED * off.by_clock;
         let may_have_rolled = off.if_rolled < nearly_all.min(TOUCHED);
-        let is_clear = off.by_stars < nearly_all.min(CLEARER * off.if_moved);
-        if is_as_usual && is_clear && !may_have_rolled {
+        if is_as_usual && off.by_stars < nearly_all && !may_have_rolled {
             return Some(by_stars);
         }
         (off.by_clock < TOUCHED).then_some(by_clock)
@@ -1248,8 +1244,7 @@ impl Evidence {
     /// them. `None` if they share none.
     fn off(&self, sky: &Sky, sides: &[Vec<usize>; 2], by_clock: f64, by_stars: f64) -> Option<Off> {
         const REACH: f64 = 6.0;
-        let (mut off_by_stars, mut off_by_clock) = (Vec::new(), Vec::new());
-        let (mut places, mut rolls) = (Vec::new(), Vec::new());
+        let (mut off_by_stars, mut places) = (Vec::new(), Vec::new());
         let from_middle = |place: [f64; 2]| [0, 1].map(|i| place[i] - sky.lens.centre[i]);
         for frames in pairs_across(sides) {
             let turn = self.turned[frames[1]] - self.turned[frames[0]];
@@ -1257,28 +1252,23 @@ impl Evidence {
                 off_by_stars.push(distance(pair.expected, pair.to));
                 // Far outside the picture, a lens may show nothing any more.
                 if let Some(place) = sky.moved(pair.from, turn + by_clock) {
-                    off_by_clock.push([0, 1].map(|i| pair.to[i] - place[i]));
-                    let [to, place] = [pair.to, place].map(from_middle);
-                    let roll = to[1].atan2(to[0]) - place[1].atan2(place[0]);
-                    rolls.push((roll + PI).rem_euclid(TAU) - PI);
-                    places.push([to, place]);
+                    places.push([pair.to, place].map(from_middle));
                 }
             }
         }
-        let moved = [0, 1].map(|i| median(off_by_clock.iter().map(|off| off[i])).unwrap_or(0.0));
-        let from = |place: [f64; 2]| {
-            let off = off_by_clock.iter().map(|off| distance(*off, place));
-            median(off).unwrap_or(f64::INFINITY)
-        };
-        let (sin, cos) = median(rolls.into_iter()).unwrap_or(0.0).sin_cos();
+        let rolls = places.iter().map(|[to, place]| {
+            let roll = to[1].atan2(to[0]) - place[1].atan2(place[0]);
+            (roll + PI).rem_euclid(TAU) - PI
+        });
+        let (sin, cos) = median(rolls).unwrap_or(0.0).sin_cos();
         let if_rolled = places
             .iter()
             .map(|&[to, [x, y]]| distance(to, [x * cos - y * sin, x * sin + y * cos]));
+        let by_clock = places.iter().map(|&[to, place]| distance(to, place));
         Some(Off {
-            if_rolled: median(if_rolled).unwrap_or(f64::INFINITY),
             by_stars: median(off_by_stars.into_iter())?,
-            by_clock: from([0.0; 2]),
-            if_moved: from(moved),
+            by_clock: median(by_clock).unwrap_or(f64::INFINITY),
+            if_rolled: median(if_rolled).unwrap_or(f64::INFINITY),
         })
     }
 
@@ -1443,8 +1433,6 @@ struct Off {
     by_stars: f64,
     /// If the clock is right.
     by_clock: f64,
-    /// If the clock is right and somebody moved the camera, so that all of them are off in the same way.
-    if_moved: f64,
     /// If the clock is right and the camera rolled around the middle of what the lens shows.
     if_rolled: f64,
 }

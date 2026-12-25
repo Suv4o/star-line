@@ -96,7 +96,7 @@ How the sky turned during a sequence and what the lens did with it, worked out f
 _Avoid_: Alignment, registration, calibration
 
 **Run**:
-Frames that ordinary steps of the camera's clock connect, without a break or a clock change in between. Those that don't say when they were taken are in no run.
+Frames in a row whose steps are as long as usual by the camera's clock. Those that don't say when they were taken are in no run.
 
 **Span**:
 Frames whose times go together, because the clock or the stars connect them. The sky model knows how far the sky turned between any two of them. From one span to another, it only assumes it.

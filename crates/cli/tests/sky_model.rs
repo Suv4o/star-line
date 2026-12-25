@@ -1226,21 +1226,24 @@ fn a_camera_that_was_moved_a_little_during_a_pause_is_listed() {
 }
 
 #[test]
-fn a_battery_change_that_moved_the_camera_is_listed() {
-    // Without a battery, the clock starts again. Another time than the right one brings the stars close to where
-    // they are, but not as close as usual.
+fn a_changed_clock_and_a_moved_camera_together_are_listed() {
+    // Another time than the right one brings the stars close to where they are, but not as close as usual.
+    let lens = Lens {
+        focal_length: 1256.0,
+        ..wide_angle()
+    };
     let mut night = night(View {
         north_pole: [-0.16, 0.67, 0.30],
-        lens: Lens {
-            focal_length: 1256.0,
-            ..wide_angle()
-        },
+        lens,
     });
     night.exposure_seconds = 30.0;
     night.pauses = vec![(17, 196.0)];
     night.moved = Some((17, (-2.9, -0.9)));
-    let report = report_of(&night, &[(17, -300_000_000.0)], &[]);
-    assert_eq!(unconfirmed(&report), [17]);
+    // Without a battery, the clock starts again. If somebody only sets it, it still goes on.
+    for change in [-3e8, 300.0] {
+        let report = report_of(&night, &[(17, change)], &[]);
+        assert_eq!(unconfirmed(&report), [17], "{change} s");
+    }
 }
 
 #[test]
@@ -1261,16 +1264,27 @@ fn a_camera_that_rolled_isnt_taken_for_a_sky_that_turned() {
 
 #[test]
 fn thin_clouds_dont_hide_a_clock_that_was_set_back_by_as_long_as_the_pause() {
-    // The first two photos show the stars before it, but the cloudy ones after them seem to show many too.
-    let mut night = night_far_from_the_pole();
-    (night.frames, night.exposure_seconds) = (22, 20.0);
-    night.clouds = vec![Clouds {
-        cover: 0.7,
-        ..all_covered(2..5)
-    }];
-    night.pauses = vec![(3, 2400.0)];
-    let report = report_of(&night, &[(3, -2400.0)], &[]);
-    assert_wrong_steps_are_listed(&report, &night, "thin clouds");
+    // Two clear photos are on one side of it, but the cloudy ones next to them seem to show many stars too.
+    for (clouds, pause) in [(2..5, 3), (17..20, 19)] {
+        let mut night = night_far_from_the_pole();
+        (night.frames, night.exposure_seconds) = (22, 20.0);
+        night.clouds = vec![Clouds {
+            cover: 0.7,
+            ..all_covered(clouds)
+        }];
+        night.pauses = vec![(pause, 2400.0)];
+        let report = report_of(&night, &[(pause, -2400.0)], &[]);
+        assert_wrong_steps_are_listed(&report, &night, &format!("pause at {pause}"));
+    }
+}
+
+#[test]
+fn a_pause_of_nearly_a_day_doesnt_turn_the_sky_back() {
+    // The stars are almost where they were again, a little less far than in the frame before.
+    let mut night = easy_night();
+    night.pauses = vec![(20, 86_000.0)];
+    let report = report_of(&night, &[(20, -86_400.0)], &[]);
+    assert_wrong_steps_are_listed(&report, &night, "nearly a day");
 }
 
 #[test]
