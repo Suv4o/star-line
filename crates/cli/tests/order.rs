@@ -11,6 +11,8 @@ use std::{fs, thread};
 use made_up_sequences::{Camera, Details, FileType, MadeUpSequence, Star};
 use serde_json::{Value, json};
 
+mod command;
+
 /// Twelve small frames of 30 seconds, 2.2 seconds apart. A star moves about a point from each to the next, so
 /// no two are the same.
 fn night() -> MadeUpSequence {
@@ -50,7 +52,7 @@ fn stack(photos: &Path) -> (Value, String) {
 }
 
 fn stack_into(out: &Path, photos: &Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_star-line"))
+    Command::new(command::path())
         .args(["stack", "--on", "processor"])
         .args([photos, "--out".as_ref(), out])
         .output()

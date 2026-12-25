@@ -88,6 +88,12 @@ The graphics card does the work if there is one, and otherwise the processor. To
 
 From the stars in the frames, the engine also works out the [sky model](GLOSSARY.md#trails). To check it by eye, add `--draw-paths`. `paths.tif` is then the same picture with green dashed lines where the model says that stars went. They should lie on the trails.
 
+After changing how it is worked out, compare it with `main` on random nights with moved cameras, wrong clocks, clouds and more. The script lists every night with a wrong step that the report doesn't mention:
+
+```bash
+scripts/random-nights.sh all 10 main
+```
+
 No photos at hand? Draw a made-up night first and stack that:
 
 ```bash

@@ -12,6 +12,8 @@ use std::thread;
 
 use image::{ImageBuffer, Rgb};
 
+mod command;
+
 type Picture = ImageBuffer<Rgb<u16>, Vec<u16>>;
 
 const RAW: [&str; 2] = [".nef", ".dng"];
@@ -99,7 +101,7 @@ fn stack(folder: &Path) -> (Picture, serde_json::Value) {
 #[track_caller]
 fn stack_with(options: &[&str], folder: &Path) -> (Picture, serde_json::Value) {
     let out = tempfile::tempdir().unwrap();
-    let run = Command::new(env!("CARGO_BIN_EXE_star-line"))
+    let run = Command::new(command::path())
         .args(["stack".as_ref(), folder, "--out".as_ref(), out.path()])
         .args(options)
         .output()
