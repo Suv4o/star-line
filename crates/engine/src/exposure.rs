@@ -12,6 +12,7 @@ use serde::Serialize;
 
 use crate::SkyModel;
 use crate::details::Details;
+use crate::sky_model::median;
 use crate::stars::Star;
 
 /// What a frame was taken with, as far as the photo says.
@@ -108,20 +109,21 @@ pub(crate) fn find(
         })
         .collect();
     let places: Vec<_> = (0..kind_of.len()).collect();
-    let runs: Vec<_> = (places.chunk_by(|&a, &b| kind_of[a] == kind_of[b]))
-        .map(|run| run[0]..run[run.len() - 1] + 1)
+    // Frames in a row with the same settings.
+    let stretches: Vec<_> = (places.chunk_by(|&a, &b| kind_of[a] == kind_of[b]))
+        .map(|stretch| stretch[0]..stretch[stretch.len() - 1] + 1)
         .collect();
-    let kind_of_run = |run: usize| kind_of[runs[run].start];
+    let kind_of_stretch = |stretch: usize| kind_of[stretches[stretch].start];
 
     let by_settings = |before: usize, after: usize| {
-        kinds[kind_of_run(before)].times_until(&kinds[kind_of_run(after)])
+        kinds[kind_of_stretch(before)].times_until(&kinds[kind_of_stretch(after)])
     };
     let compare = |before: usize, after: usize| {
         let compared = Compared {
             stars,
             model: model?,
         };
-        compared.runs(&runs[before], &runs[after])
+        compared.stretches(&stretches[before], &stretches[after])
     };
     // The stars and the settings together, by how sure each of them is.
     let together = |before: usize, after: usize, by_stars: Times| {
@@ -131,19 +133,22 @@ pub(crate) fn find(
         let by_settings = by_settings(before, after).ln();
         by_settings + share * (by_stars.log - by_settings)
     };
-    let next_to_each_other: Vec<_> = (1..runs.len()).map(|run| compare(run - 1, run)).collect();
+    let next_to_each_other: Vec<_> = (1..stretches.len())
+        .map(|stretch| compare(stretch - 1, stretch))
+        .collect();
 
-    // Start with the settings of the longest run, and go from change to change.
-    let longest = (0..runs.len()).max_by_key(|&run| (runs[run].len(), Reverse(run)));
+    // Start with the settings of the longest stretch, and go from change to change.
+    let longest =
+        (0..stretches.len()).max_by_key(|&stretch| (stretches[stretch].len(), Reverse(stretch)));
     let mut light = vec![None; kinds.len()];
-    light[kind_of_run(longest.expect("there is at least one frame"))] = Some(0.0);
+    light[kind_of_stretch(longest.expect("there is at least one frame"))] = Some(0.0);
     loop {
-        // Looks for two runs, so many apart, of which only one is known, and returns the other and its light.
+        // Looks for two stretches, so many apart, of which only one is known, and returns the other and its light.
         let next = |apart: usize, times: &dyn Fn(usize, usize) -> Option<f64>| {
-            (apart..runs.len()).find_map(|after| {
+            (apart..stretches.len()).find_map(|after| {
                 let before = after - apart;
                 let [known_before, known_after] =
-                    [before, after].map(|run| light[kind_of_run(run)]);
+                    [before, after].map(|stretch| light[kind_of_stretch(stretch)]);
                 match (known_before, known_after) {
                     (Some(light), None) => Some((after, light + times(before, after)?)),
                     (None, Some(light)) => Some((before, light - times(before, after)?)),
@@ -155,16 +160,16 @@ pub(crate) fn find(
         let found = next(1, &|before, after| {
             Some(together(before, after, next_to_each_other[before]?))
         });
-        // Some runs show too few stars, such as test shots. Then those on both sides of them are compared.
+        // Some stretches show too few stars, such as test shots. Then those on both sides of them are compared.
         let found = found
             .or_else(|| next(2, &across))
             .or_else(|| next(3, &across))
             .or_else(|| next(1, &|before, after| Some(by_settings(before, after).ln())));
-        let Some((run, found)) = found else { break };
-        light[kind_of_run(run)] = Some(found);
+        let Some((stretch, found)) = found else { break };
+        light[kind_of_stretch(stretch)] = Some(found);
     }
     let light: Vec<f64> = (light.into_iter())
-        .map(|light| light.expect("changes lead from every run to every other"))
+        .map(|light| light.expect("changes lead from every stretch to every other"))
         .collect();
 
     // The fainter frames are made brighter, and not the other way round: stars that were too bright for the camera
@@ -175,11 +180,12 @@ pub(crate) fn find(
         .filter(|&kind| frames(kind) >= good_part)
         .max_by(|&a, &b| light[a].total_cmp(&light[b]))
         .unwrap_or(kind_of[0]);
-    let changes = (1..runs.len()).map(|run| SettingsChange {
-        between: [runs[run].start - 1, runs[run].start].map(|frame| names[frame].clone()),
-        by_settings: by_settings(run - 1, run),
-        by_stars: next_to_each_other[run - 1].map(|times| times.log.exp()),
-        used: (light[kind_of_run(run)] - light[kind_of_run(run - 1)]).exp(),
+    let changes = (1..stretches.len()).map(|stretch| SettingsChange {
+        between: [stretches[stretch].start - 1, stretches[stretch].start]
+            .map(|frame| names[frame].clone()),
+        by_settings: by_settings(stretch - 1, stretch),
+        by_stars: next_to_each_other[stretch - 1].map(|times| times.log.exp()),
+        used: (light[kind_of_stretch(stretch)] - light[kind_of_stretch(stretch - 1)]).exp(),
     });
     Exposures {
         changes: changes.collect(),
@@ -200,9 +206,9 @@ struct Compared<'a> {
 }
 
 impl Compared<'_> {
-    /// How many times as much light the camera collected in the second run, going by the stars. `None` if they
+    /// How many times as much light the camera collected in the second stretch, going by the stars. `None` if they
     /// don't tell.
-    fn runs(&self, before: &Range<usize>, after: &Range<usize>) -> Option<Times> {
+    fn stretches(&self, before: &Range<usize>, after: &Range<usize>) -> Option<Times> {
         /// How fast stars may change by themselves if there are too few frames to see it, per degree that the sky
         /// turns. That takes four minutes.
         const UNKNOWN: Times = Times {
@@ -278,11 +284,11 @@ impl Compared<'_> {
         if most < FEWEST {
             return None;
         }
-        let log = median(&mut times);
-        let mut apart: Vec<_> = times.iter().map(|times| (times - log).abs()).collect();
+        let log = median(times.iter().copied())?;
+        let apart = median(times.iter().map(|times| (times - log).abs()))?;
         // The middle one of n Gaussian numbers is off by about 1.25 sigma / √n, and half of them are within 0.67
         // sigma. The same star in several frames counts once.
-        let error = 1.25 * 1.4826 * median(&mut apart) / (most as f64).sqrt();
+        let error = 1.25 * 1.4826 * apart / (most as f64).sqrt();
         Some(Times { log, error })
     }
 
@@ -340,10 +346,4 @@ impl Compared<'_> {
             })
             .collect()
     }
-}
-
-/// The middle one. There is at least one.
-fn median(values: &mut [f64]) -> f64 {
-    let middle = values.len() / 2;
-    *values.select_nth_unstable_by(middle, f64::total_cmp).1
 }

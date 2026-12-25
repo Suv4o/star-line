@@ -1,8 +1,8 @@
 //! Finds the stars in one frame and measures where they are.
 //!
-//! This is done while the frame is being read, on the processor and before it is developed, so that it needs
-//! neither the graphics card nor a second look at the photo. Much of what is found isn't a star: lamps, hot
-//! pixels, waves, edges of clouds. What moves like the sky is only known once several frames are compared.
+//! This is done on the processor right after a frame was read, before it is developed, so that it doesn't need the
+//! graphics card. Much of what is found isn't a star: lamps, hot pixels, waves, edges of clouds. What moves like the
+//! sky is only known once several frames are compared, so when a frame is stacked, its stars are found again.
 
 use libraw::{Layout, Turn};
 
@@ -111,9 +111,7 @@ pub(crate) fn find(frame: &Frame, turn: Turn) -> Found {
     /// The variance that smoothing adds.
     const SMOOTHED: f64 = 1.0;
     let (width, height) = frame.size();
-    let mut cells = Cells::from(frame);
-    let sky = cells.take_away_the_sky();
-    cells.smooth();
+    let (cells, glow) = Cells::with_stars_only(frame);
     let noise = cells.noise();
     let mut spots = cells.spots(&at_least_unseen(&noise));
     spots.sort_by(|a, b| {
@@ -125,7 +123,7 @@ pub(crate) fn find(frame: &Frame, turn: Turn) -> Found {
     let all = Spots::new(all);
     spots.truncate(MOST);
     for spot in spots.iter_mut().take(COMPARED) {
-        spot.star.whole_light = cells.whole_light(spot, &sky);
+        spot.star.whole_light = cells.whole_light(spot, &glow);
     }
     let mut variances: Vec<_> = (spots.iter())
         .filter(|spot| spot.star.whole_light.is_some())
@@ -163,9 +161,7 @@ pub(crate) fn places(frame: &Frame, turn: Turn, is_star: impl Fn(&Star) -> bool)
     /// How strong the first of these are, as parts of the strongest light of the star.
     const PARTS: [f32; 2] = [0.25, 0.75];
     let (width, height) = frame.size();
-    let mut cells = Cells::from(frame);
-    cells.take_away_the_sky();
-    cells.smooth();
+    let (cells, _) = Cells::with_stars_only(frame);
     let noise = at_least_unseen(&cells.noise());
     let mut shares = vec![0; cells.light.len()];
     let spots = cells.spots(&noise).into_iter().filter(|spot| {
@@ -316,8 +312,16 @@ impl Cells {
         }
     }
 
+    /// What is left of a frame once its glow is taken away and the rest is smoothed, and that glow.
+    fn with_stars_only(frame: &Frame) -> (Self, Coarse<1>) {
+        let mut cells = Self::from(frame);
+        let glow = cells.take_away_the_glow();
+        cells.smooth();
+        (cells, glow)
+    }
+
     /// Takes away the light of the empty sky, and whatever else changes slowly from place to place.
-    fn take_away_the_sky(&mut self) -> Coarse<1> {
+    fn take_away_the_glow(&mut self) -> Coarse<1> {
         let (across, down) = (self.width / BLOCK, self.height / BLOCK);
         let mut blocks = vec![[0.0_f32]; across * down];
         for (y, row) in self.light.chunks_exact(self.width).enumerate() {
@@ -521,15 +525,15 @@ impl Cells {
 
     /// All the light of a spot, also what the noise hides at its edges. `None` if the camera couldn't record all of
     /// it, or if it is too close to the edge.
-    fn whole_light(&self, spot: &Spot, sky: &Coarse<1>) -> Option<f32> {
+    fn whole_light(&self, spot: &Spot, glow: &Coarse<1>) -> Option<f32> {
         /// Smoothing spreads the light that one cell is full of, and it is full before all of its photosites are.
         const FULL: f32 = 0.35;
         /// Up to how many cells away from the piece its light goes, and where only sky is.
         const ITS_LIGHT: f64 = 3.5;
         const ONLY_SKY: std::ops::Range<f64> = 4.5..7.0;
         let brightest = spot.cells.iter().map(|&cell| self.light[cell]);
-        let [sky_there] = sky.at(spot.middle[0] as usize, spot.middle[1] as usize);
-        if brightest.fold(0.0, f32::max) + sky_there > FULL {
+        let [glow_there] = glow.at(spot.middle[0] as usize, spot.middle[1] as usize);
+        if brightest.fold(0.0, f32::max) + glow_there > FULL {
             return None;
         }
         let ([x, y], [right, down]) = (spot.middle, spot.half);

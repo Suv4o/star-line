@@ -12,6 +12,9 @@ use made_up_sequences::{
 use serde_json::{Value, json};
 
 mod command;
+mod srgb;
+
+use srgb::to_light;
 
 type Picture = ImageBuffer<Rgb<u16>, Vec<u16>>;
 
@@ -81,15 +84,6 @@ fn light(picture: &Picture, (x, y): (f64, f64)) -> Option<[f64; 3]> {
     })
 }
 
-fn to_light(value: u16) -> f64 {
-    let value = f64::from(value) / 65_535.0;
-    if value <= 0.040_45 {
-        value / 12.92
-    } else {
-        ((value + 0.055) / 1.055).powf(2.4)
-    }
-}
-
 /// How much light a star's trail has in the middle of the piece that it drew in a frame, added up across the trail.
 /// `None` if a part of that isn't in the picture.
 fn trail_light(
@@ -140,20 +134,26 @@ fn assert_trails_as_in(
     assert!(checked > 8 * frames, "only {checked} pieces to check");
 }
 
+/// The linear light of every pixel that is further from all trails than they are wide.
+fn between_trails(
+    night: &MadeUpSequence,
+    picture: &Picture,
+) -> impl Iterator<Item = ((u32, u32), [f64; 3])> {
+    let far_from_trails = move |x: u32, y: u32| {
+        let from_pole = (f64::from(x) - night.pole.0).hypot(f64::from(y) - night.pole.1);
+        let mut stars = night.stars.iter();
+        stars.all(|star| (from_pole - star.distance).abs() > 3.4)
+    };
+    (picture.enumerate_pixels())
+        .filter(move |&(x, y, _)| far_from_trails(x, y))
+        .map(|(x, y, pixel)| ((x, y), pixel.0.map(to_light)))
+}
+
 /// Between the trails there may be nothing but the sky.
 #[track_caller]
 fn assert_sky_between_trails(night: &MadeUpSequence, stacked: &Stacked, tolerance: f64) {
-    let distances: Vec<_> = night.stars.iter().map(|star| star.distance).collect();
     let mut checked = 0;
-    for (x, y, pixel) in stacked.picture.enumerate_pixels() {
-        let from_pole = (f64::from(x) - night.pole.0).hypot(f64::from(y) - night.pole.1);
-        if distances
-            .iter()
-            .any(|distance| (from_pole - distance).abs() < 3.4)
-        {
-            continue;
-        }
-        let light = pixel.0.map(to_light);
+    for ((x, y), light) in between_trails(night, &stacked.picture) {
         for (light, sky) in light.into_iter().zip(night.sky) {
             assert!(
                 (light - sky).abs() < tolerance,
@@ -395,13 +395,9 @@ fn the_night_sky_comes_from_frames_that_collected_enough_light() {
 /// The average light between the trails.
 fn sky_between_trails(night: &MadeUpSequence, picture: &Picture) -> [f64; 3] {
     let (mut sum, mut pixels) = ([0.0; 3], 0.0);
-    for (x, y, pixel) in picture.enumerate_pixels() {
-        let from_pole = (f64::from(x) - night.pole.0).hypot(f64::from(y) - night.pole.1);
-        let mut stars = night.stars.iter();
-        if stars.all(|star| (from_pole - star.distance).abs() > 3.4) {
-            (0..3).for_each(|colour| sum[colour] += to_light(pixel[colour]));
-            pixels += 1.0;
-        }
+    for (_, light) in between_trails(night, picture) {
+        (0..3).for_each(|colour| sum[colour] += light[colour]);
+        pixels += 1.0;
     }
     sum.map(|sum| sum / pixels)
 }
@@ -485,18 +481,22 @@ fn a_change_of_the_exposure_time_leaves_no_step_in_the_trails() {
     // Between two long exposures a trail is a little fainter, so it is compared where it is the brightest.
     let brightest = |star: &Star, frames: std::ops::Range<u32>| {
         let pieces = frames.filter_map(|frame| trail_light(&night, star, frame, &stacked.picture));
-        let pieces: Vec<_> = pieces.map(|light| light[1]).collect();
-        (pieces.len() >= 8).then(|| pieces.into_iter().fold(0.0, f64::max))
+        let pieces: Vec<_> = pieces.collect();
+        (pieces.len() >= 8).then(|| {
+            let brightest =
+                |colour: usize| pieces.iter().map(|light| light[colour]).fold(0.0, f64::max);
+            [0, 1, 2].map(brightest)
+        })
     };
     let mut checked = 0;
     for star in &night.stars {
         let before = brightest(star, 0..CHANGE);
         let after = brightest(star, CHANGE..night.frames);
         if let Some((before, after)) = before.zip(after) {
-            let share = before / after;
+            let share = [0, 1, 2].map(|colour| before[colour] / after[colour]);
             assert!(
-                (share - 1.0).abs() < 0.08,
-                "{star:?} is {share:.3} times as bright before the change as after it"
+                share.iter().all(|share| (share - 1.0).abs() < 0.08),
+                "{star:?} is {share:.3?} times as bright before the change as after it"
             );
             checked += 1;
         }

@@ -15,6 +15,7 @@ use image::{ImageBuffer, Rgb};
 mod command;
 #[path = "real_sequences/lost_light.rs"]
 mod lost_light;
+mod srgb;
 
 type Picture = ImageBuffer<Rgb<u16>, Vec<u16>>;
 
