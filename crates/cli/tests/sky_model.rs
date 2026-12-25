@@ -665,7 +665,7 @@ fn a_sequence_with_too_few_stars_still_stacks_and_says_so() {
 fn a_lit_foreground_isnt_taken_for_stars_that_hardly_move() {
     // A random night: few stars, clouds all the time, and a foreground that is lit in some frames in a row. In the
     // picture of a far too wide lens, stars would stand almost as still as the foreground.
-    let murky = MadeUpSequence {
+    let mut murky = MadeUpSequence {
         width: 900,
         height: 1200,
         exposure_seconds: 30.0,
@@ -689,6 +689,7 @@ fn a_lit_foreground_isnt_taken_for_stars_that_hardly_move() {
             },
         })
     };
+    murky.camera.noise = 5.0;
     for (sky, has_enough) in [(14, false), (25, false), (9, true)] {
         let night = MadeUpSequence {
             stars: Star::all_over_the_sky(1939, 0.02, sky),
@@ -1127,6 +1128,7 @@ fn a_clock_that_was_set_back_by_as_long_as_the_pause_is_found_everywhere() {
 fn clouds_and_lamps_dont_make_ordinary_steps_doubtful() {
     // Between them, there are only a few real stars.
     let mut night = easy_night();
+    night.lamps = lamps();
     night.clouds = vec![Clouds {
         cover: 0.8,
         ..all_covered(16..22)
@@ -1224,6 +1226,67 @@ fn a_camera_that_was_moved_a_little_during_a_pause_is_listed() {
 }
 
 #[test]
+fn a_battery_change_that_moved_the_camera_is_listed() {
+    // Without a battery, the clock starts again. Another time than the right one brings the stars close to where
+    // they are, but not as close as usual.
+    let mut night = night(View {
+        north_pole: [-0.16, 0.67, 0.30],
+        lens: Lens {
+            focal_length: 1256.0,
+            ..wide_angle()
+        },
+    });
+    night.exposure_seconds = 30.0;
+    night.pauses = vec![(17, 196.0)];
+    night.moved = Some((17, (-2.9, -0.9)));
+    let report = report_of(&night, &[(17, -300_000_000.0)], &[]);
+    assert_eq!(unconfirmed(&report), [17]);
+}
+
+#[test]
+fn a_camera_that_rolled_isnt_taken_for_a_sky_that_turned() {
+    // The camera points at the pole, so both look the same. Here, the sky turned by 3° more than the clock says.
+    let mut night = night(View {
+        north_pole: [0.0, 0.0, 1.0],
+        lens: Lens {
+            focal_length: 1021.0,
+            ..wide_angle()
+        },
+    });
+    night.exposure_seconds = 30.0;
+    night.pauses = vec![(19, 718.0)];
+    let report = report_of(&night, &[(19, -718.0)], &[]);
+    assert_eq!(unconfirmed(&report), [19]);
+}
+
+#[test]
+fn thin_clouds_dont_hide_a_clock_that_was_set_back_by_as_long_as_the_pause() {
+    // The first two photos show the stars before it, but the cloudy ones after them seem to show many too.
+    let mut night = night_far_from_the_pole();
+    (night.frames, night.exposure_seconds) = (22, 20.0);
+    night.clouds = vec![Clouds {
+        cover: 0.7,
+        ..all_covered(2..5)
+    }];
+    night.pauses = vec![(3, 2400.0)];
+    let report = report_of(&night, &[(3, -2400.0)], &[]);
+    assert_wrong_steps_are_listed(&report, &night, "thin clouds");
+}
+
+#[test]
+fn short_exposures_at_odd_times_arent_doubtful() {
+    // Somebody pressed the button by hand, so hardly two steps are as long as each other.
+    let mut night = easy_night();
+    (night.exposure_seconds, night.dead_seconds) = (10.0, 2.0);
+    let odd = [3.0, 1.0, 4.0, 3.0, 0.0, 0.0, 2.0, 5.0, 0.0, 4.0, 1.0];
+    let odd = (1..night.frames).zip(odd.into_iter().cycle());
+    night.pauses = odd.collect();
+    let report = report(&night, FileType::Tiff16);
+    let listed = unconfirmed(&report);
+    assert!(listed.is_empty(), "{listed:?} are listed");
+}
+
+#[test]
 fn a_long_pause_doesnt_spoil_the_steps_that_the_stars_tell() {
     let mut night = night_far_from_the_pole();
     night.pauses = vec![(20, 7000.0)];
@@ -1260,6 +1323,23 @@ fn the_sky_never_turns_back() {
     let report = report_of(&night, &[(12, -200.0)], &[11]);
     assert_wrong_steps_are_listed(&report, &night, "the clock is set back a little");
     assert_eq!(unconfirmed(&report), [11, 12]);
+}
+
+#[test]
+fn a_few_short_exposures_have_a_model_although_the_camera_was_moved() {
+    // Only in those before it do the stars move far enough to be told from what stands still.
+    let mut night = MadeUpSequence {
+        frames: 14,
+        exposure_seconds: 7.4,
+        dead_seconds: 3.4,
+        ..night(View {
+            north_pole: [0.19, -0.69, -0.17],
+            lens: fisheye(Projection::Equidistant, (600.0, 400.0)),
+        })
+    };
+    night.moved = Some((10, (-20.8, -4.7)));
+    let report = report(&night, FileType::Tiff16);
+    assert_eq!(unconfirmed(&report), [10], "{}", report["sky_model"]);
 }
 
 #[test]
