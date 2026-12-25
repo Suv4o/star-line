@@ -92,8 +92,14 @@ _Avoid_: Streak
 A point that the sky seems to turn around, one in the north and one in the south. It can be outside the picture.
 
 **Sky model**:
-How the sky turned during a sequence and what the lens did with it, worked out from the stars alone: the poles, how far the sky had turned by each frame, and the lens. With it, a star seen in one frame can be placed in any other. Where the camera's clock shows a pause or was changed, the stars tell how long it really was. If they can't, the report lists that step as unconfirmed. It doesn't say which way is up or whether the camera was level, because that would tell how far north the photos were taken.
+How the sky turned during a sequence and what the lens did with it, worked out from the stars alone: the poles, how far the sky had turned by each frame, and the lens. With it, a star seen in one frame can be placed in any other. Where the camera's clock shows a pause or was changed, or the stars contradict it, they tell how long that step really was. If they can't, to within about a pixel, the report lists the step as unconfirmed: there may have been clouds, or somebody moved the camera. It doesn't say which way is up or whether the camera was level, because that would tell how far north the photos were taken.
 _Avoid_: Alignment, registration, calibration
+
+**Run**:
+Frames in a row that ordinary steps of the camera's clock connect: no break, clock change or missing capture time in between.
+
+**Span**:
+Frames whose times go together, because the clock or the stars connect them. The sky model knows how far the sky turned between any two of them. From one span to another, it only assumes it.
 
 **Path**:
 The line along which the sky model says a star went. The command can draw paths over the trails, to check the model by eye.
