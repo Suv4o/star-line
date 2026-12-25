@@ -2,7 +2,7 @@ use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
 
-use made_up_sequences::{FileType, Lens, MadeUpSequence, Projection, Star, View};
+use made_up_sequences::{FileType, Lens, MadeUpSequence, Projection, Rotation, Star, View};
 
 /// Two frames, a quarter of a sidereal day (21,541 s) apart, with one star 40 px right of the pole.
 fn quarter_turn() -> MadeUpSequence {
@@ -142,4 +142,116 @@ fn a_star_behind_the_camera_is_nowhere_in_the_picture() {
     let [(x, y), _] = seen_with(Projection::Rectilinear, [0.0, 0.0, 1.0], 120.0);
 
     assert!(x.is_infinite() && y.is_infinite(), "{x}, {y}");
+}
+
+#[test]
+fn a_camera_can_be_turned_sink_and_stand_in_the_wind() {
+    // One star 40 px to the right of the middle. The pole is there too, so the sky doesn't move it.
+    let night = MadeUpSequence {
+        view: Some(View {
+            north_pole: [0.4, 0.0, 1.0],
+            lens: Lens {
+                projection: Projection::Rectilinear,
+                focal_length: 100.0,
+                centre: (60.0, 50.0),
+                distortion: [0.0, 0.0],
+            },
+        }),
+        stars: vec![Star {
+            distance: 0.0,
+            ..quarter_turn().stars[0].clone()
+        }],
+        ..quarter_turn()
+    };
+    let places = |night: &MadeUpSequence| {
+        let folder = tempfile::tempdir().unwrap();
+        let files = night.write(folder.path(), FileType::Tiff16).unwrap();
+        [&files[0], &files[1]].map(|file| brightest_point(file))
+    };
+    assert_eq!(places(&night), [(100, 50), (100, 50)]);
+    let turned = MadeUpSequence {
+        rotated: Some((
+            1,
+            Rotation {
+                axis: [0.0, 0.0, 1.0],
+                degrees: 90.0,
+            },
+        )),
+        ..night.clone()
+    };
+    assert_eq!(places(&turned), [(100, 50), (60, 90)]);
+    let sinking = MadeUpSequence {
+        drift: (-3.0, 5.0),
+        ..night.clone()
+    };
+    assert_eq!(places(&sinking), [(100, 50), (97, 55)]);
+    let windy = MadeUpSequence { wind: 8.0, ..night };
+    let [first, second] = places(&windy);
+    assert_ne!(first, second);
+}
+
+#[test]
+fn wind_moves_all_stars_together_and_scatter_each_on_its_own() {
+    // The second star is 20 px above the first.
+    let two_stars = MadeUpSequence {
+        stars: [(20.0, 0.0), (20.0 * 2f64.sqrt(), 45.0)]
+            .map(|(distance, angle)| Star {
+                distance,
+                angle,
+                colour: [0.8, 0.8, 0.8],
+            })
+            .to_vec(),
+        dead_seconds: 0.0,
+        ..quarter_turn()
+    };
+    // How far apart they are in the first frame.
+    let apart = |night: &MadeUpSequence| {
+        let folder = tempfile::tempdir().unwrap();
+        let files = night.write(folder.path(), FileType::Tiff16).unwrap();
+        let mut picture = image::open(&files[0]).unwrap().into_rgb16();
+        let mut brightest = || {
+            let (x, y, _) = (picture.enumerate_pixels())
+                .max_by_key(|(_, _, pixel)| pixel[1])
+                .unwrap();
+            for (_, _, pixel) in (picture.enumerate_pixels_mut())
+                .filter(|(i, j, _)| i.abs_diff(x) < 6 && j.abs_diff(y) < 6)
+            {
+                pixel.0 = [0; 3];
+            }
+            (i64::from(x), i64::from(y))
+        };
+        let (one, other) = (brightest(), brightest());
+        ((one.0 - other.0).abs(), (one.1 - other.1).abs())
+    };
+    assert_eq!(apart(&two_stars), (0, 20));
+    let windy = MadeUpSequence {
+        wind: 4.0,
+        ..two_stars.clone()
+    };
+    let (right, down) = apart(&windy);
+    assert!(right <= 1 && (19..=21).contains(&down), "{right}, {down}");
+    let scattered = MadeUpSequence {
+        scatter: 4.0,
+        ..two_stars
+    };
+    let (right, down) = apart(&scattered);
+    assert!(right > 1 || !(19..=21).contains(&down), "{right}, {down}");
+}
+
+#[test]
+fn glitter_is_somewhere_else_in_each_frame() {
+    let glittering = MadeUpSequence {
+        stars: Vec::new(),
+        glitter: Some((1..3, 1)),
+        frames: 4,
+        ..quarter_turn()
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let files = glittering.write(folder.path(), FileType::Tiff16).unwrap();
+    let is_dark = |file| (image::open(file).unwrap().into_rgb16().pixels()).all(|p| p.0 == [0; 3]);
+    assert_eq!(
+        [0, 1, 2, 3].map(|frame: usize| is_dark(&files[frame])),
+        [true, false, false, true]
+    );
+    assert_ne!(brightest_point(&files[1]), brightest_point(&files[2]));
 }

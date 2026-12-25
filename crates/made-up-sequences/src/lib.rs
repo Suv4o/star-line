@@ -29,7 +29,7 @@ pub use photo::FileType;
 use photo::Photo;
 pub use random::Random;
 pub use raw::{Camera, Mosaic, Turned};
-pub use view::{Lens, Projection, View};
+pub use view::{Lens, Projection, Rotation, View};
 pub use weather::{Clouds, Dusk};
 
 /// The time the sky takes to turn around once.
@@ -124,6 +124,18 @@ pub struct MadeUpSequence {
     /// Where somebody moved the camera: the first frame after that, and how many pixels further to the right and
     /// down all stars are from then on.
     pub moved: Option<(u32, (f64, f64))>,
+    /// Where somebody turned the camera: the first frame after that, and how the stars turned. Only for a
+    /// sequence with a [`View`].
+    pub rotated: Option<(u32, Rotation)>,
+    /// How far the camera sinks or slides from one frame to the next, in pixels to the right and down.
+    pub drift: (f64, f64),
+    /// How far wind moves all the stars together in each frame, at random (the sigma of a Gaussian), in pixels.
+    pub wind: f64,
+    /// How far each star is from its place in each frame, at random (the sigma of a Gaussian), in pixels. In
+    /// real photos, noise and the air do that.
+    pub scatter: f64,
+    /// Spots that are somewhere else in each frame, like glitter on water: in which frames, and how many.
+    pub glitter: Option<(Range<u32>, u32)>,
     /// What takes the photos.
     pub camera: Camera,
 }
@@ -160,6 +172,11 @@ impl Default for MadeUpSequence {
             pauses: Vec::new(),
             trembling: 0.0,
             moved: None,
+            rotated: None,
+            drift: (0.0, 0.0),
+            wind: 0.0,
+            scatter: 0.0,
+            glitter: None,
             camera: Camera::default(),
         }
     }
@@ -237,13 +254,18 @@ impl MadeUpSequence {
         self.capture_time(frame) + self.exposure(frame) / 2.0
     }
 
-    /// Where a star is, a number of seconds after the first frame starts. A star that the lens can't show is
-    /// infinitely far away.
+    /// Where a star is, a number of seconds after the first frame starts, if nobody touches the camera. A star
+    /// that the lens can't show is infinitely far away.
     pub fn star_position(&self, star: &Star, seconds: f64) -> (f64, f64) {
+        self.position_after(star, seconds, None)
+    }
+
+    /// The same, after the camera was turned.
+    fn position_after(&self, star: &Star, seconds: f64, rotated: Option<Rotation>) -> (f64, f64) {
         let angle = star.angle.to_radians() + TAU * seconds / SIDEREAL_DAY_SECONDS;
         if let Some(view) = &self.view {
             let half_diagonal = f64::from(self.width).hypot(f64::from(self.height)) / 2.0;
-            return view.place(star.distance.to_radians(), angle, half_diagonal);
+            return view.place(star.distance.to_radians(), angle, half_diagonal, rotated);
         }
         (
             self.pole.0 + star.distance * angle.cos(),
@@ -254,8 +276,8 @@ impl MadeUpSequence {
     /// The linear light one frame collects, row by row from the top left.
     fn light(&self, frame: u32) -> Vec<[f64; 3]> {
         let mut light = vec![self.sky; self.width as usize * self.height as usize];
-        for star in &self.stars {
-            self.add_star(star, frame, &mut light);
+        for (number, star) in self.stars.iter().enumerate() {
+            self.add_star(star, number as u32, frame, &mut light);
         }
         if let Some(dusk) = &self.dusk {
             dusk.add_to(&mut light, self.width, frame);
@@ -275,6 +297,15 @@ impl MadeUpSequence {
         if self.lamps_lit.is_empty() || self.lamps_lit.contains(&frame) {
             for lamp in &self.lamps {
                 self.add_spot(lamp.place, lamp.light, 1.0, &mut light);
+            }
+        }
+        if let Some((_, spots)) = self.glitter.as_ref().filter(|(at, _)| at.contains(&frame)) {
+            let mut random = Random::new(frame);
+            for _ in 0..*spots {
+                let place =
+                    [self.width, self.height].map(|size| f64::from(size) * random.uniform());
+                let light_of_it = [random.between(0.05, 0.5); 3];
+                self.add_spot((place[0], place[1]), light_of_it, 1.0, &mut light);
             }
         }
         light
@@ -297,7 +328,10 @@ impl MadeUpSequence {
         }
     }
 
-    fn add_star(&self, star: &Star, frame: u32, light: &mut [[f64; 3]]) {
+    fn add_star(&self, star: &Star, number: u32, frame: u32, light: &mut [[f64; 3]]) {
+        let rotated = self.rotated.filter(|(first, _)| frame >= *first);
+        let rotated = rotated.map(|(_, rotation)| rotation);
+        let place_at = |seconds| self.position_after(star, seconds, rotated);
         let exposure = self.exposure(frame);
         let turn = TAU * exposure / SIDEREAL_DAY_SECONDS;
         let path = match self.view {
@@ -305,7 +339,7 @@ impl MadeUpSequence {
             Some(_) => {
                 let place = |seconds| {
                     let time = self.capture_time(frame) + seconds;
-                    self.star_position(star, time)
+                    place_at(time)
                 };
                 let (start, end) = (place(0.0), place(exposure));
                 let path = (end.0 - start.0).hypot(end.1 - start.1);
@@ -315,16 +349,29 @@ impl MadeUpSequence {
                 path
             }
         };
+        let (right, down) = self.pushed(number, frame);
         let steps = (path / 0.25).ceil().max(1.0) as u32;
         for step in 0..steps {
             let open_for = exposure * (f64::from(step) + 0.5) / f64::from(steps);
-            let (x, y) = self.star_position(star, self.capture_time(frame) + open_for);
-            let moved = self.moved.filter(|(first, _)| frame >= *first);
-            let (right, down) = moved.map_or((0.0, 0.0), |(_, by)| by);
-            let trembling = self.trembling * f64::from(frame % 2);
-            let centre = (x + right + trembling, y + down);
+            let (x, y) = place_at(self.capture_time(frame) + open_for);
+            let centre = (x + right, y + down);
             self.add_spot(centre, star.colour, 1.0 / f64::from(steps), light);
         }
+    }
+
+    /// How far to the right and down a star is in a frame from where it should be.
+    fn pushed(&self, star: u32, frame: u32) -> (f64, f64) {
+        let moved = self.moved.filter(|(first, _)| frame >= *first);
+        let (right, down) = moved.map_or((0.0, 0.0), |(_, by)| by);
+        let trembling = self.trembling * f64::from(frame % 2);
+        let sunk = |by: f64| by * f64::from(frame);
+        let mut wind = Random::new(!frame);
+        let mut own = Random::new(star.wrapping_mul(1021).wrapping_add(frame));
+        let mut at_random = || self.wind * wind.gaussian() + self.scatter * own.gaussian();
+        (
+            right + trembling + sunk(self.drift.0) + at_random(),
+            down + sunk(self.drift.1) + at_random(),
+        )
     }
 
     fn add_spot(&self, centre: (f64, f64), colour: [f64; 3], share: f64, light: &mut [[f64; 3]]) {
@@ -334,13 +381,17 @@ impl MadeUpSequence {
             let last = (middle + reach).floor().min(f64::from(size) - 1.0);
             first..(last + 1.0).max(0.0) as u32
         };
+        let strength = |pixel: u32, middle: f64| {
+            (-0.5 * ((f64::from(pixel) - middle) / STAR_SPREAD).powi(2)).exp()
+        };
+        let columns = pixels(centre.0, self.width);
+        let across: Vec<_> = columns.clone().map(|x| strength(x, centre.0)).collect();
         for y in pixels(centre.1, self.height) {
-            for x in pixels(centre.0, self.width) {
-                let distance = (f64::from(x) - centre.0).hypot(f64::from(y) - centre.1);
-                let strength = share * (-0.5 * (distance / STAR_SPREAD).powi(2)).exp();
+            let down = share * strength(y, centre.1);
+            for (x, across) in columns.clone().zip(&across) {
                 let pixel = &mut light[(y * self.width + x) as usize];
                 for channel in 0..3 {
-                    pixel[channel] += strength * colour[channel];
+                    pixel[channel] += down * across * colour[channel];
                 }
             }
         }

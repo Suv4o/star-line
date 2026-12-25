@@ -23,6 +23,15 @@ pub struct Lens {
     pub distortion: [f64; 2],
 }
 
+/// A turn of the camera, as the stars show it.
+#[derive(Clone, Copy, Debug)]
+pub struct Rotation {
+    /// How far to the right, down and ahead it points, as the camera sees it. Only the direction counts.
+    pub axis: [f64; 3],
+    /// How far the stars turn clockwise around it.
+    pub degrees: f64,
+}
+
 /// How far from the centre a lens shows a star that is an angle t away from where it looks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Projection {
@@ -39,7 +48,13 @@ pub enum Projection {
 impl View {
     /// Where the lens shows a star, by its distance from the northern pole and its direction from there, both in
     /// radians.
-    pub(crate) fn place(&self, distance: f64, angle: f64, half_diagonal: f64) -> (f64, f64) {
+    pub(crate) fn place(
+        &self,
+        distance: f64,
+        angle: f64,
+        half_diagonal: f64,
+        rotated: Option<Rotation>,
+    ) -> (f64, f64) {
         let pole = unit(self.north_pole);
         // From the pole to the right, or down if the pole itself is on the right.
         let start = if pole[0].abs() < 0.99 {
@@ -54,6 +69,7 @@ impl View {
             distance.cos() * pole[i]
                 + distance.sin() * (angle.cos() * right[i] + angle.sin() * up[i])
         });
+        let star = rotated.map_or(star, |rotation| rotation.turn(star));
         self.lens.place(star, half_diagonal)
     }
 }
@@ -84,6 +100,16 @@ impl Lens {
             (0.0, 0.0)
         };
         (self.centre.0 + radius * x, self.centre.1 + radius * y)
+    }
+}
+
+impl Rotation {
+    /// Where a star is afterwards (Rodrigues' formula).
+    fn turn(&self, star: [f64; 3]) -> [f64; 3] {
+        let axis = unit(self.axis);
+        let (sin, cos) = self.degrees.to_radians().sin_cos();
+        let (along, aside) = (dot(axis, star), cross(axis, star));
+        [0, 1, 2].map(|i| star[i] * cos + aside[i] * sin + axis[i] * along * (1.0 - cos))
     }
 }
 

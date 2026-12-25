@@ -54,15 +54,27 @@ impl Photo<'_> {
     }
 
     fn samples_8_bit(&self) -> Vec<u8> {
-        let values = self.light.iter().flatten().map(|&light| srgb(light));
+        let values = self.values().flatten();
         values.map(|value| (value * 255.0).round() as u8).collect()
     }
 
     fn samples_16_bit(&self) -> Vec<u8> {
-        let values = self.light.iter().flatten().map(|&light| srgb(light));
+        let values = self.values().flatten();
         values
             .flat_map(|value| ((value * 65_535.0).round() as u16).to_le_bytes())
             .collect()
+    }
+
+    /// Each pixel on the sRGB curve. The curve takes most of the time that a frame needs, and most pixels are
+    /// the same sky as the one before.
+    fn values(&self) -> impl Iterator<Item = [f64; 3]> {
+        let mut last = ([0.0; 3], [0.0; 3]);
+        self.light.iter().map(move |&light| {
+            if light != last.0 {
+                last = (light, light.map(srgb));
+            }
+            last.1
+        })
     }
 
     fn write_tiff(&self, file: &Path, bits: u16, samples: &[u8]) -> io::Result<()> {
