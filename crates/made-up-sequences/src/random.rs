@@ -27,6 +27,16 @@ impl Random {
         (self.uniform() * f64::from(end)) as u32
     }
 
+    /// Happens with this probability, from 0 to 1.
+    pub fn happens(&mut self, probability: f64) -> bool {
+        self.uniform() < probability
+    }
+
+    /// One of them.
+    pub fn one_of<T: Copy>(&mut self, all: &[T]) -> T {
+        all[self.below(all.len() as u32) as usize]
+    }
+
     /// Gaussian, with a sigma of 1 (the Box-Muller transform).
     pub fn gaussian(&mut self) -> f64 {
         let (size, turn) = (self.uniform(), self.uniform());
