@@ -13,6 +13,8 @@ use std::thread;
 use image::{ImageBuffer, Rgb};
 
 mod command;
+#[path = "real_sequences/lost_light.rs"]
+mod lost_light;
 
 type Picture = ImageBuffer<Rgb<u16>, Vec<u16>>;
 
@@ -123,7 +125,7 @@ fn stack_with(options: &[&str], folder: &Path) -> (Picture, serde_json::Value) {
 fn no_light_is_lost_from_real_sequences() {
     for_each_sequence(&FINISHED, |folder, frames| {
         let name = folder.display();
-        let (stack, report) = stack(folder);
+        let (stack, report) = stack_with(&["--plain"], folder);
         let used = report["frames_used"].as_array().unwrap().len();
         assert_eq!(used, frames.len(), "{name}: frames used");
         println!(
@@ -192,8 +194,9 @@ fn no_light_is_lost_from_real_raw_sequences() {
             );
         }
 
+        let (whole, _) = stack_with(&["--plain"], some.path());
         for (frame, folder) in [&alone[0], &alone[last / 2], &alone[last]] {
-            let (photo, _) = stack(folder.path());
+            let (photo, _) = stack_with(&["--plain"], folder.path());
             assert_eq!(photo.dimensions(), whole.dimensions(), "{name}: size");
             // On its own a frame has its own white balance, so its colours differ a little. Compare all
             // three: a hot pixel can have a lot of one and less than none of another.
@@ -216,6 +219,47 @@ fn no_light_is_lost_from_real_raw_sequences() {
             );
         }
     });
+}
+
+/// Evening out the frames must not lose a star. The plain stack has them all, next to everything that isn't one.
+#[test]
+fn no_trail_of_the_plain_stack_is_missing() {
+    /// The most light of bright trails that may be missing.
+    const MOST: f64 = 0.0005;
+    for types in [&RAW[..], &FINISHED] {
+        for_each_sequence(types, |folder, _| {
+            let name = folder.display();
+            let (stack, report) = stack(folder);
+            let (plain, _) = stack_with(&["--plain"], folder);
+            if report["sky_model"].is_null() {
+                println!("no sky model to know the trails by: {name}");
+                return;
+            }
+
+            let light = lost_light::compare(&plain, &stack, &report["sky_model"]);
+
+            let missing = light.missing / light.all;
+            println!(
+                "compared {name}: {:.4}% of the trails' light is missing, sky {:.0}% of the picture, in {} and {}",
+                100.0 * missing,
+                100.0 * light.sky,
+                report["stacking_seconds"],
+                report["night_sky_from"],
+            );
+            assert!(
+                light.sky > 0.05 && light.all > 1000.0,
+                "{name}: hardly any trails to compare, {} in {:.0}% of the picture",
+                light.all,
+                100.0 * light.sky
+            );
+            assert!(
+                missing <= MOST,
+                "{name}: {:.3}% of the trails' light is missing, most of it at {:?}",
+                100.0 * missing,
+                light.worst
+            );
+        });
+    }
 }
 
 /// Stacks frames from the whole of every sequence, from links with random names. The original names are in the
