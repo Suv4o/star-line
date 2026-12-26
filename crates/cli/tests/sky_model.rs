@@ -490,6 +490,7 @@ fn night_over_land() -> MadeUpSequence {
         foreground: Some(Foreground {
             top: 620,
             light: [0.004, 0.004, 0.006],
+            rocks: 0.0,
         }),
         camera: Camera {
             noise: 20.0,
@@ -691,6 +692,7 @@ fn a_lit_foreground_isnt_taken_for_stars_that_hardly_move() {
         foreground: Some(Foreground {
             top: 738,
             light: [0.004, 0.004, 0.006],
+            rocks: 0.0,
         }),
         lit_frames: vec![1, 6, 8, 17, 20, 21, 25, 29, 32, 33, 36],
         ..night(View {

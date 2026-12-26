@@ -114,6 +114,7 @@ fn a_night_is_shown_exactly_as_the_engine_stacks_it(window: &WebviewWindow, fold
         foreground: Some(Foreground {
             top: 2300,
             light: [0.05, 0.03, 0.02],
+            rocks: 0.0,
         }),
         frames: 3,
         ..Default::default()

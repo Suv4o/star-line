@@ -33,6 +33,45 @@ impl<const N: usize> Coarse<N> {
         }
     }
 
+    /// The same, but where something ends all of a sudden, as the sky does at the land, the brightest value of the
+    /// squares around counts. Blended, it would be too dark next to the land, and in squares that are half land too.
+    pub fn row_with_edges(&self, y: usize, row: &mut [[f32; N]]) {
+        /// By what part of its brightness the sky never changes from one square to the next.
+        const EDGE: f32 = 0.2;
+        self.row(y, row);
+        let below = (y + self.size / 2) / self.size;
+        for right in 0..=self.across {
+            let from = (right * self.size).saturating_sub(self.size / 2);
+            let to = if right == self.across {
+                row.len()
+            } else {
+                (right * self.size + self.size / 2).min(row.len())
+            };
+            // The squares within so many of the point between the four that are blended there.
+            let near = |away: usize| {
+                let around = |place: usize, squares: usize| {
+                    place.saturating_sub(away).min(squares - 1)..(place + away).min(squares)
+                };
+                let columns = around(right, self.across);
+                let rows = around(below, self.down);
+                rows.flat_map(move |down| {
+                    let row = &self.values[down * self.across..][..self.across];
+                    &row[columns.clone()]
+                })
+            };
+            for n in 0..N {
+                let brightest = |away| near(away).map(|value| value[n]).fold(f32::MIN, f32::max);
+                let darkest = near(1).map(|value| value[n]).fold(f32::MAX, f32::min);
+                if brightest(1) - darkest > EDGE * brightest(1).abs() {
+                    let brightest = brightest(2);
+                    for value in &mut row[from..to] {
+                        value[n] = brightest;
+                    }
+                }
+            }
+        }
+    }
+
     /// The value at a point.
     pub fn at(&self, x: usize, y: usize) -> [f32; N] {
         let between = |place: usize, squares: usize| {

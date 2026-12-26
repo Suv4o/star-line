@@ -80,6 +80,18 @@ pub struct Foreground {
     pub top: u32,
     /// Its linear light, the same everywhere.
     pub light: [f64; 3],
+    /// How far its rocks reach up from there, in pixels.
+    pub rocks: f64,
+}
+
+impl Foreground {
+    /// The first row that belongs to it in one column.
+    pub fn top_at(&self, x: u32) -> u32 {
+        // Waves that don't fit each other look jagged.
+        let wave = |length: f64| (std::f64::consts::TAU * f64::from(x) / length).sin().abs();
+        let height = 0.6 * wave(410.0) + 0.3 * wave(67.0) + 0.1 * wave(19.0);
+        self.top.saturating_sub((self.rocks * height) as u32)
+    }
 }
 
 /// A spot of light that stays where it is, such as a street lamp far away.
@@ -114,6 +126,8 @@ pub struct MadeUpSequence {
     /// The light of the empty sky.
     pub sky: [f64; 3],
     pub dusk: Option<Dusk>,
+    /// The first frame after the moon rises, and the linear light that it adds to the whole sky.
+    pub moon: Option<(u32, [f64; 3])>,
     pub clouds: Vec<Clouds>,
     pub foreground: Option<Foreground>,
     /// The frames in which a torch or a car lights up the foreground, with all its leaves and stones.
@@ -174,6 +188,7 @@ impl Default for MadeUpSequence {
             stars,
             sky: [0.010, 0.012, 0.020],
             dusk: None,
+            moon: None,
             clouds: Vec::new(),
             foreground: None,
             lit_frames: Vec::new(),
@@ -203,6 +218,27 @@ impl Default for MadeUpSequence {
 }
 
 impl MadeUpSequence {
+    /// A larger picture of a sky full of stars, through a wide lens.
+    pub fn of_a_whole_sky() -> Self {
+        let view = View {
+            north_pole: [0.2, -0.35, 0.9],
+            lens: Lens {
+                projection: Projection::Rectilinear,
+                focal_length: 570.0,
+                centre: (603.0, 398.0),
+                distortion: [0.0; 2],
+            },
+        };
+        Self {
+            width: 1200,
+            height: 800,
+            view: Some(view),
+            stars: Star::all_over_the_sky(20_000, 0.02, 1),
+            exposure_seconds: 58.0,
+            ..Self::default()
+        }
+    }
+
     /// Draws every frame and writes it to `folder`. Returns the files in capture order.
     pub fn write(&self, folder: &Path, file_type: FileType) -> io::Result<Vec<PathBuf>> {
         self.write_with(folder, file_type, |_, _| {})
@@ -311,14 +347,27 @@ impl MadeUpSequence {
         if let Some(dusk) = &self.dusk {
             dusk.add_to(&mut light, self.width, frame);
         }
+        if let Some((_, moon)) = self.moon.filter(|(first, _)| frame >= *first) {
+            for (value, moon) in light
+                .iter_mut()
+                .flat_map(|pixel| pixel.iter_mut().zip(moon))
+            {
+                *value += moon;
+            }
+        }
         for clouds in &self.clouds {
             if clouds.frames.contains(&frame) {
                 clouds.draw_over(&mut light, self.width, frame);
             }
         }
         if let Some(foreground) = self.foreground {
+            for (place, pixel) in light.iter_mut().enumerate() {
+                let (x, y) = (place % self.width as usize, place / self.width as usize);
+                if y >= foreground.top_at(x as u32) as usize {
+                    *pixel = foreground.light;
+                }
+            }
             let first = foreground.top as usize * self.width as usize;
-            light[first..].fill(foreground.light);
             if self.lit_frames.contains(&frame) {
                 self.light_up(&mut light[first..]);
             }
