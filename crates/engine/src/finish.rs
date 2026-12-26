@@ -49,20 +49,28 @@ fn floor(trails: &Picture) -> Coarse<4> {
     let of_square = |square: usize| {
         let columns = square % across * SQUARE..((square % across + 1) * SQUARE).min(width);
         let rows = square / across * SQUARE..((square / across + 1) * SQUARE).min(height);
-        // Every second point is enough to know.
+        // Every second point is enough to know. In a RAW frame the others are partly made from their neighbours, so they
+        // have less noise.
         let points: Vec<_> = (rows.step_by(2))
             .flat_map(|y| trails.light[y * width..][columns.clone()].iter().step_by(2))
             .collect();
-        let part = |value: &dyn Fn(&[f32; 3]) -> f32, share: f32| {
+        let from_the_darkest = |value: &dyn Fn(&[f32; 3]) -> f32| {
             let mut values: Vec<_> = points.iter().map(|light| value(light)).collect();
-            let place = (share * values.len() as f32) as usize;
-            *values.select_nth_unstable_by(place, f32::total_cmp).1
+            values.sort_unstable_by(f32::total_cmp);
+            values
         };
-        // Trails are brighter than most of the square, so the darker part shows the noise.
-        let [red, green, blue] = [0, 1, 2].map(|colour| part(&|light| light[colour], 0.3));
+        let place = |share: f32| (share * points.len() as f32) as usize;
+        // Trails are brighter than most of the square, so the darker part shows the noise. If two frames are equally
+        // bright at a point, either may be kept, and their colours differ. That moves the order of the others by one, so
+        // no value counts alone, neither here nor below.
+        let [red, green, blue] = [0, 1, 2].map(|colour| {
+            let values = from_the_darkest(&|light| light[colour]);
+            let around = &values[place(0.25)..=place(0.35)];
+            around.iter().sum::<f32>() / around.len() as f32
+        });
         // In a Gaussian, 30% and 10% are 0.76 sigma apart.
-        let brightness = |light: &[f32; 3]| brightness(*light);
-        let noise = (part(&brightness, 0.3) - part(&brightness, 0.1)) / 0.76;
+        let values = from_the_darkest(&|light| brightness(*light));
+        let noise = (values[place(0.3)] - values[place(0.1)]) / 0.76;
         [red, green, blue, noise.max(UNSEEN_NOISE)]
     };
     let squares = Coarse {
@@ -71,7 +79,5 @@ fn floor(trails: &Picture) -> Coarse<4> {
         size: SQUARE,
         values: (0..across * down).into_par_iter().map(of_square).collect(),
     };
-    // If two frames are equally bright at a point, either may be kept, and their colours differ. That can move all of a
-    // square a little. As one of nine it can't be seen any more.
     squares.middle_ones::<4>()
 }
