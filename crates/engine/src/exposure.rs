@@ -72,7 +72,7 @@ pub struct SettingsChange {
 
 /// How much light each frame collected.
 pub(crate) struct Exposures {
-    /// For each frame, compared with the settings that a quarter of the sequence reaches.
+    /// For each frame, compared with the settings that give the most light, test shots left out.
     pub relative: Vec<f64>,
     /// How many seconds each frame was exposed, and how many it is with those settings. `None` if the photos don't
     /// say.
@@ -173,11 +173,13 @@ pub(crate) fn find(
         .collect();
 
     // The fainter frames are made brighter, and not the other way round: stars that were too bright for the camera
-    // would become grey. But some test shots with a high ISO don't make the whole picture brighter: a quarter of the
-    // frames have to collect as much light.
+    // would become grey. But a few test shots with a high ISO don't make the whole picture brighter: a tenth of the
+    // frames at most, or up to five in a shorter sequence. More than that belong to the night, such as its last hour.
     let mut most_light_first = kind_of.clone();
     most_light_first.sort_by(|&a, &b| light[b].total_cmp(&light[a]));
-    let reference = most_light_first[(kind_of.len() - 1) / 4];
+    let others = kind_of.len() - 1;
+    let test_shots = (others / 10).max((others / 4).min(5));
+    let reference = most_light_first[test_shots];
     let changes = (1..stretches.len()).map(|stretch| SettingsChange {
         between: [stretches[stretch].start - 1, stretches[stretch].start]
             .map(|frame| names[frame].clone()),

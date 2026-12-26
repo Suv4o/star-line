@@ -142,7 +142,15 @@ impl<'a> Balance<'a> {
         let times: Vec<_> = (exposures.relative.iter())
             .map(|relative| (1.0 / relative) as f32)
             .collect();
-        let night_frames = night::frames(&looks, &times);
+        let seconds: Vec<_> = (exposures.seconds.iter())
+            .map(|seconds| seconds.map(|(own, _)| own))
+            .collect();
+        let size_of_all = [size.0, size.1].map(|side| side as f64);
+        let known_stars =
+            model.map(|model| known_stars(model, size_of_all, &looks, &times, &seconds));
+        let night_frames = night::frames(&looks, &times, |frame, star| {
+            (known_stars.as_ref()).is_none_or(|known_stars| known_stars.is_star(frame, star))
+        });
         let chosen = || {
             night_frames
                 .iter()
@@ -170,10 +178,8 @@ impl<'a> Balance<'a> {
         });
         Self {
             model,
-            size: [size.0, size.1].map(|side| side as f64),
-            seconds: (exposures.seconds.iter())
-                .map(|seconds| seconds.map(|(own, _)| own))
-                .collect(),
+            size: size_of_all,
+            seconds,
             trails_times: trails_times.unwrap_or_else(|| vec![None; looks.len()]),
             night_noise: Coarse::middle_of(&noises),
             night_frames,
@@ -198,8 +204,8 @@ impl<'a> Balance<'a> {
         })
     }
 
-    /// What a frame adds to the trails. `glow` is its own, and `night_glow` that of the night sky.
-    pub fn of_frame(&self, frame: usize, glow: &Coarse<3>, night_glow: &Coarse<3>) -> Share {
+    /// What a frame adds to the trails. `glows` are its own, and `night_glows` those of the night sky.
+    pub fn of_frame(&self, frame: usize, glows: &Coarse<3>, night_glows: &Coarse<3>) -> Share {
         /// How many times as bright something is can't be told from less light than this.
         const FAINT: f32 = 1e-4;
         /// A frame counts everywhere if it is at most so many times as noisy as the night.
@@ -209,11 +215,11 @@ impl<'a> Balance<'a> {
         /// From here on, only its stars count.
         const NOISY: f32 = 1.6;
         let (times, noise) = (&self.times[frame], &self.looks[frame].noise);
-        glow.map_places(|square, x, y| {
+        glows.map_places(|square, x, y| {
             let of_trails =
                 (self.trails_times[frame].as_ref()).map_or(1.0, |times| times.at(x, y)[0]);
-            let glow = glow.values[square].map(|glow| glow * times);
-            let night_glow = night_glow.values[square];
+            let glow = glows.values[square].map(|glow| glow * times);
+            let night_glow = night_glows.values[square];
             let brighter = (brightness(glow) + FAINT) / (brightness(night_glow) + FAINT);
             let ([noise], [night_noise]) = (noise.at(x, y), self.night_noise.at(x, y));
             // Noise can only be seen if it isn't much weaker than the sky. Photos without any are never noisy.
@@ -225,10 +231,17 @@ impl<'a> Balance<'a> {
             // On land, all details are as many times as bright as their surroundings. In the sky there is nothing but
             // some faint starlight, which was in the night's frames. It is laid below the trails again just once.
             let night = 1.0 + (1.0 - only_stars) * (brighter.clamp(0.0, NOISY * NOISY) - 1.0);
+            // Stars are in the sky. Close to the land, squares are half land, and some of a bright dusk would be left
+            // around the stars there.
+            let of_sky = glows.square_of_the_sky(square, brightness);
+            let changed = |square: usize, colour: usize| {
+                glows.values[square][colour] * times - night * night_glows.values[square][colour]
+            };
             let amounts = Amounts {
                 frame: of_trails * times,
                 glow: std::array::from_fn(|colour| {
-                    of_trails * (glow[colour] - night * night_glow[colour])
+                    let [own, of_sky] = [square, of_sky].map(|square| changed(square, colour));
+                    of_trails * (own + only_stars * (of_sky - own))
                 }),
                 night: of_trails * night,
                 only_stars,
@@ -239,18 +252,29 @@ impl<'a> Balance<'a> {
 
     /// What tells the stars in a frame from everything else. `None` without a sky model: then nobody knows.
     pub fn known_stars(&self) -> Option<KnownStars<'_>> {
-        let frames = self.looks.iter().zip(&self.times).zip(&self.seconds);
-        self.model.map(|model| KnownStars {
-            model,
-            size: self.size,
-            frames: frames
-                .map(|((look, &times), &seconds)| FrameSpots {
-                    spots: &look.spots,
-                    times,
-                    seconds,
-                })
-                .collect(),
-        })
+        (self.model)
+            .map(|model| known_stars(model, self.size, &self.looks, &self.times, &self.seconds))
+    }
+}
+
+fn known_stars<'a>(
+    model: &'a SkyModel,
+    size: [f64; 2],
+    looks: &'a [Look],
+    times: &[f32],
+    seconds: &[Option<f64>],
+) -> KnownStars<'a> {
+    let frames = looks.iter().zip(times).zip(seconds);
+    KnownStars {
+        model,
+        size,
+        frames: frames
+            .map(|((look, &times), &seconds)| FrameSpots {
+                spots: &look.spots,
+                times,
+                seconds,
+            })
+            .collect(),
     }
 }
 
@@ -304,20 +328,27 @@ fn error_function(x: f64) -> f64 {
 
 /// The choice of the frames that the night sky is made from.
 mod night {
-    use super::{Coarse, Look, UNSEEN_NOISE, brightness};
+    use rayon::prelude::*;
+
+    use super::{Coarse, Look, Star, UNSEEN_NOISE, brightness};
 
     /// So many frames make a night sky that has hardly any noise left.
     const MOST: usize = 16;
 
     /// Finds the darkest and clearest stretch of the sequence, and chooses some good frames that are spread over it.
-    pub fn frames(looks: &[Look], times: &[f32]) -> Vec<usize> {
+    /// `is_star` tells the stars of a frame from hot pixels and other lights.
+    pub fn frames(
+        looks: &[Look],
+        times: &[f32],
+        is_star: impl Fn(usize, &Star) -> bool + Sync,
+    ) -> Vec<usize> {
         /// How much of the sequence the stretch is, if it is a long one.
         const PART: usize = 5;
         /// At least a quarter of the stretch is used, and whatever isn't so many times worse than that.
         const WORSE: f32 = 1.5;
         /// However bad one frame is, a good stretch may have some that aren't used. A usual frame has about 1.
         const WORST: f32 = 3.0;
-        let scores = scores(looks, times);
+        let scores = scores(looks, times, is_star);
         let long = (looks.len() / PART).max(MOST).min(looks.len());
         let sum = |scores: &[f32]| scores.iter().map(|score| score.min(WORST)).sum::<f32>();
         let stretches = scores.windows(long).map(sum);
@@ -339,7 +370,11 @@ mod night {
 
     /// How far each frame is from a dark and clear one that collected enough light to show its sky. The lower the
     /// better.
-    fn scores(looks: &[Look], times: &[f32]) -> Vec<f32> {
+    fn scores(
+        looks: &[Look],
+        times: &[f32],
+        is_star: impl Fn(usize, &Star) -> bool + Sync,
+    ) -> Vec<f32> {
         /// So many stars are more than enough to tell whether there are clouds.
         const STARS: usize = 100;
         /// What counts for a frame without any stars, so that being dark never makes up for it: with the lens cap on, it
@@ -361,10 +396,11 @@ mod night {
         });
         let noises = compared_with_usual(noises.collect());
         // How many stars it shows of those that a usual frame shows.
-        let light = |(look, times): (&Look, &f32)| -> Vec<f32> {
-            look.stars.iter().map(|star| star.light * times).collect()
+        let light = |(frame, look): (usize, &Look)| -> Vec<f32> {
+            let stars = look.stars.iter().filter(|star| is_star(frame, star));
+            stars.map(|star| star.light * times[frame]).collect()
         };
-        let lights: Vec<_> = looks.iter().zip(times).map(light).collect();
+        let lights: Vec<_> = looks.par_iter().enumerate().map(light).collect();
         let enough = (lights.iter())
             .map(|lights| {
                 lights

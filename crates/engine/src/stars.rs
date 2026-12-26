@@ -8,7 +8,7 @@ use std::ops::Range;
 
 use libraw::{Layout, Turn};
 
-use crate::coarse::Coarse;
+use crate::coarse::{Coarse, EDGE};
 use crate::known_stars::Spots;
 use crate::photo::{FinishedFrame, Frame};
 use crate::raw::RawFrame;
@@ -71,12 +71,12 @@ struct Cells {
 }
 
 /// How carefully stars are looked for.
-#[derive(Clone, Copy, PartialEq)]
-enum Search {
+#[derive(Clone, Copy)]
+enum Search<'a> {
     /// The sky model needs only some of the stars, and copes with other spots.
     Simple,
-    /// For the picture, every star counts, and nothing else does.
-    Thorough,
+    /// For the picture, every star counts, and nothing else does. This needs the glow that was taken away.
+    Thorough(&'a Coarse<1>),
 }
 
 /// A star and the piece of trail that it drew, in cells.
@@ -180,7 +180,7 @@ pub(crate) fn places(frame: &Frame, turn: Turn, is_star: impl Fn(&Star) -> bool)
     let noise = at_least_unseen(&cells.noise());
     cells.correct_edges(&glow);
     let mut shares = vec![0; cells.light.len()];
-    let spots = cells.spots(&noise, Search::Thorough);
+    let spots = cells.spots(&noise, Search::Thorough(&glow));
     let spots = spots.into_iter().filter(|spot| {
         let place = upright(spot.star.place, (width as f64, height as f64), turn);
         is_star(&Star { place, ..spot.star })
@@ -214,12 +214,9 @@ pub(crate) fn places(frame: &Frame, turn: Turn, is_star: impl Fn(&Star) -> bool)
     }
 }
 
-/// How much the light of the brightest spots is spread, as a variance. `None` if there are none.
-fn usual_variance(spots: &[Spot]) -> Option<f64> {
+/// How much the light of the brightest spots is spread, from the light and the variance of each. `None` if there are none.
+fn usual_variance(mut brightest: Vec<(f32, f64)>) -> Option<f64> {
     const BRIGHTEST: usize = 50;
-    let mut brightest: Vec<_> = (spots.iter())
-        .map(|spot| (spot.star.light, spot.variance))
-        .collect();
     brightest.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
     brightest.truncate(BRIGHTEST);
     brightest.sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
@@ -486,7 +483,8 @@ impl Cells {
     ///
     /// Light that is too wide for a star, such as the dusk right above the land, can have stars in front of it. A
     /// thorough search looks there again for what is much stronger. But the dusk and clouds also have bumps, most of all
-    /// next to the dark land. They aren't as sharp as stars, or the light around them is almost as bright.
+    /// next to the dark land, and what is much weaker than the glow can be a part of it that wasn't taken away. They
+    /// aren't as sharp as stars, or the light around them is almost as bright.
     fn spots(&self, noise: &Coarse<1>, search: Search) -> Vec<Spot> {
         /// How many times as strong the light has to be each time that something wide is searched again.
         const STRONGER: f32 = 4.0;
@@ -495,6 +493,8 @@ impl Cells {
         const SHARP: f64 = 2.0;
         let mut stands_out = self.what_stands_out(noise);
         let (mut stars, mut doubtful) = (Vec::new(), Vec::new());
+        // How bright the spots in the open sky are, and how much their light is spread.
+        let mut variances = Vec::new();
         let mut least = LEAST_STRENGTH;
         let mut searched: Vec<_> = (0..stands_out.len())
             .filter(|&cell| stands_out[cell])
@@ -517,15 +517,24 @@ impl Cells {
                 }
                 match (search, self.star(&spot)) {
                     (Search::Simple, star) => stars.extend(star),
-                    (Search::Thorough, None) => {
+                    (Search::Thorough(_), None) => {
                         in_wide_ones.extend(spot.into_iter().filter(is_strong));
                     }
-                    (Search::Thorough, Some(star)) if self.is_next_to_an_edge(&star) => {
-                        let [noise] = noise.at(start % self.width, start / self.width);
-                        let part = part_that_shows(self.strongest(&star) / (weakest * noise));
-                        doubtful.push((star, part));
+                    (Search::Thorough(glow), Some(star)) => {
+                        let (x, y) = (start % self.width, start / self.width);
+                        let ([noise], [glow]) = (noise.at(x, y), glow.at(x, y));
+                        let strongest = self.strongest(&star);
+                        let is_next_to_an_edge = self.is_next_to_an_edge(&star);
+                        if !is_next_to_an_edge {
+                            variances.push((star.star.light, star.variance));
+                        }
+                        if is_next_to_an_edge || strongest < EDGE * glow {
+                            let part = part_that_shows(strongest / (weakest * noise));
+                            doubtful.push((star, part));
+                        } else {
+                            stars.push(star);
+                        }
                     }
-                    (Search::Thorough, Some(star)) => stars.push(star),
                 }
             }
             in_wide_ones
@@ -533,7 +542,7 @@ impl Cells {
                 .for_each(|&cell| stands_out[cell] = true);
             searched = in_wide_ones;
         }
-        let sharp = SHARP * usual_variance(&stars).unwrap_or(0.0);
+        let sharp = SHARP * usual_variance(variances).unwrap_or(0.0);
         let sharp = doubtful
             .into_iter()
             .filter(|(star, part)| star.variance < sharp * part && self.is_dark_around(star));
