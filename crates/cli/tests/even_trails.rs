@@ -1,6 +1,7 @@
 //! Checks that trails stay even and the sky stays dark when the settings change or the night starts at dusk.
 
 use std::fs;
+use std::ops::Range;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -162,6 +163,58 @@ fn brighter_than_drawn(picture: &Picture, drawn: &[[f64; 3]], by: f64) -> usize 
         (0..3).any(|n| drawn[n] < BETWEEN_TRAILS && to_light(pixel[n]) - drawn[n] > by)
     };
     picture.pixels().zip(drawn).filter(is_brighter).count()
+}
+
+/// Checks that hardly any piece of the trails is missing in these rows: less than one pixel in `most`.
+#[track_caller]
+fn assert_all_trails(
+    picture: &Picture,
+    drawn: &[[f64; 3]],
+    rows: Range<u32>,
+    least: f64,
+    most: u32,
+) {
+    let (mut bright, mut missing) = (0, 0);
+    for ((_, y, pixel), drawn) in picture.enumerate_pixels().zip(drawn) {
+        if rows.contains(&y) && drawn[1] > least {
+            bright += 1;
+            missing += u32::from((0..3).any(|n| to_light(pixel[n]) < 0.5 * drawn[n]));
+        }
+    }
+    assert!(bright > 1000, "only {bright} pixels to check");
+    assert!(
+        missing * most < bright,
+        "{missing} of {bright} pixels are missing"
+    );
+}
+
+/// In how many frames a star of at least this brightness is missing although its trail is there before and after them.
+/// Behind the land, a trail ends.
+fn holes(night: &MadeUpSequence, picture: &Picture, faintest: f64) -> usize {
+    let mut holes = 0;
+    for star in (night.stars.iter()).filter(|star| star.colour[1] > faintest) {
+        // The frames since the trail was last there. `None` if it wasn't there yet.
+        let mut missing = None;
+        for frame in 0..night.frames {
+            let (x, y) = night.star_position(star, night.middle(frame));
+            let is_above_land = night.foreground.is_none_or(|land| {
+                let around = (x - 3.0).max(0.0) as u32..(x + 4.0).max(0.0) as u32;
+                around
+                    .into_iter()
+                    .all(|x| y + 3.0 < f64::from(land.top_at(x)))
+            });
+            let Some([_, green, _]) = light(picture, (x, y)).filter(|_| is_above_land) else {
+                missing = None;
+                continue;
+            };
+            if green > 0.5 * star.colour[1] {
+                holes += missing.replace(0).unwrap_or(0);
+            } else if let Some(missing) = &mut missing {
+                *missing += 1;
+            }
+        }
+    }
+    holes
 }
 
 /// The linear light of every pixel that is further from all trails than they are wide.
@@ -579,6 +632,100 @@ fn noise_of_the_first_photos_stays_out_above_the_land() {
     }
 }
 
+/// A night that starts in a very bright dusk above rocks, with photos that are made up to 64 times brighter.
+fn dusk_above_rocks(stars: Vec<Star>) -> MadeUpSequence {
+    MadeUpSequence {
+        frames: 30,
+        exposure_seconds: 118.0,
+        stars,
+        foreground: Some(Foreground {
+            top: 500,
+            light: [0.00055, 0.0005, 0.00045],
+            rocks: 80.0,
+        }),
+        camera: Camera {
+            noise: 3.0,
+            noise_of_light: 3_000.0,
+            ..Default::default()
+        },
+        sensitivity: at(100, 1.0 / 64.0),
+        later_sensitivity: vec![
+            (3, at(400, 1.0 / 16.0)),
+            (6, at(1600, 1.0 / 4.0)),
+            (9, at(6400, 1.0)),
+        ],
+        dusk: Some(Dusk {
+            light: [13.2, 20.0, 30.0],
+            halves_after: 3.0,
+        }),
+        ..MadeUpSequence::of_a_whole_sky()
+    }
+}
+
+/// How many pixels have much more red than green, as a bump of that dusk has.
+fn red_pixels(picture: &Picture, across: Range<u32>, down: Range<u32>) -> usize {
+    let is_red = |(x, y, pixel): &(u32, u32, &Rgb<u16>)| {
+        let [red, green, _] = pixel.0.map(to_light);
+        across.contains(x) && down.contains(y) && red > 1.2 * green
+    };
+    picture.enumerate_pixels().filter(is_red).count()
+}
+
+/// Above one of the rocks, the dusk has a bump that is almost where a star will be, and other frames have one near there
+/// too.
+#[test]
+fn a_bump_near_the_place_of_a_star_is_no_star() {
+    let night = dusk_above_rocks(Star::all_over_the_sky(8_000, 0.04, 4216));
+
+    let stacked = stack(&night, FileType::Raw);
+
+    let red = red_pixels(&stacked.picture, 860..910, 405..435);
+    assert!(red < 20, "{red} pixels above the rock are red");
+}
+
+/// With so few stars nobody knows how the sky turns, so no other frame can say what is a star.
+#[test]
+fn a_bump_that_nobody_can_check_is_no_star() {
+    let night = dusk_above_rocks(Star::all_over_the_sky(100, 0.1, 9));
+
+    let stacked = stack(&night, FileType::Raw);
+
+    assert_eq!(stacked.report["no_sky_model_because"], "too_few_stars");
+    let red = red_pixels(&stacked.picture, 1020..1090, 424..440);
+    assert!(red < 20, "{red} pixels above the rocks are red");
+}
+
+/// Between rocks, moonlight has bumps that are nearly as sharp as stars. If the camera shakes, they are a little beside
+/// the places where stars would be, as real stars are.
+#[test]
+fn moonlight_between_rocks_is_no_star() {
+    let clean = MadeUpSequence {
+        frames: 30,
+        stars: Star::all_over_the_sky(8_000, 0.04, 4),
+        foreground: Some(Foreground {
+            top: 450,
+            light: [0.00055, 0.0005, 0.00045],
+            rocks: 120.0,
+        }),
+        camera: Camera {
+            noise: 6.0,
+            noise_of_light: 10_000.0,
+            ..Default::default()
+        },
+        wind: 3.0,
+        ..MadeUpSequence::of_a_whole_sky()
+    };
+    let night = MadeUpSequence {
+        moon: Some((12, [0.25, 0.26, 0.2875])),
+        ..clean.clone()
+    };
+
+    let stacked = stack(&night, FileType::Raw);
+
+    let shown = brighter_than_drawn(&stacked.picture, &trails_as_drawn(&clean), 0.03);
+    assert!(shown < 80, "{shown} pixels show moonlight");
+}
+
 /// The moon rises over land that is brighter than the sky, such as snow in the light of a town. That land isn't the sky, and
 /// it leaves no glow of its own above it.
 #[test]
@@ -633,17 +780,69 @@ fn a_bright_dusk_hides_no_bright_stars() {
     let stacked = stack(&night, FileType::Raw);
 
     let drawn = trails_as_drawn(&clean);
-    let pieces = stacked.picture.pixels().zip(&drawn);
-    let pieces = pieces.filter(|(_, drawn)| drawn[1] > 0.2);
-    let (mut bright, mut missing) = (0, 0);
-    for (pixel, drawn) in pieces {
-        bright += 1;
-        missing += u32::from((0..3).any(|n| to_light(pixel[n]) < 0.5 * drawn[n]));
-    }
-    assert!(bright > 1000, "only {bright} pixels to check");
+    assert_all_trails(&stacked.picture, &drawn, 0..clean.height, 0.2, 100);
+}
+
+/// The light of the moon is much brighter than most stars, but it isn't as uneven as the dusk. So stars right above the
+/// land count in it.
+#[test]
+fn trails_close_to_the_land_go_on_when_the_moon_is_up() {
+    const TOP: u32 = 650;
+    let clean = MadeUpSequence {
+        frames: 60,
+        stars: Star::all_over_the_sky(8_000, 0.04, 1),
+        foreground: Some(Foreground { top: TOP, ..LAND }),
+        camera: Camera {
+            noise: 4.0,
+            noise_of_light: 5_000.0,
+            ..Default::default()
+        },
+        ..MadeUpSequence::of_a_whole_sky()
+    };
+    let night = MadeUpSequence {
+        moon: Some((30, [0.12, 0.125, 0.14])),
+        ..clean.clone()
+    };
+
+    let stacked = stack(&night, FileType::Raw);
+
+    let drawn = trails_as_drawn(&clean);
+    assert_all_trails(&stacked.picture, &drawn, TOP - 40..TOP - 3, 0.04, 30);
+}
+
+/// Next to rocks, the bumps of the dusk are almost as sharp as stars. Bright trails have no holes because of that.
+#[test]
+fn bright_trails_beside_rocks_have_no_holes_in_the_dusk() {
+    let clean = MadeUpSequence {
+        frames: 80,
+        foreground: Some(Foreground {
+            top: 700,
+            rocks: 120.0,
+            ..LAND
+        }),
+        camera: Camera {
+            noise: 3.0,
+            noise_of_light: 3_000.0,
+            ..Default::default()
+        },
+        ..MadeUpSequence::of_a_whole_sky()
+    };
+    let night = MadeUpSequence {
+        dusk: Some(Dusk {
+            light: [0.16, 0.24, 0.4],
+            halves_after: 20.0,
+        }),
+        ..clean.clone()
+    };
+
+    let stacked = stack(&night, FileType::Raw);
+
+    // Two pieces of one frame, between the rocks, were never there. With a stricter limit for all stars at the land it
+    // was seven.
+    let holes = holes(&clean, &stacked.picture, 0.4);
     assert!(
-        missing * 100 < bright,
-        "{missing} of {bright} pixels are missing"
+        holes < 5,
+        "{holes} pieces of the brightest trails are missing"
     );
 }
 

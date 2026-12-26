@@ -24,6 +24,8 @@ pub(crate) struct Star {
     /// All of its light, for comparing it with the same star in another frame. `None` if the camera couldn't
     /// record all of it, or if it is one of the fainter ones.
     pub whole_light: Option<f32>,
+    /// Whether it can also be a bump of the dusk: it is close to the land, and weak or not quite as sharp as a star.
+    pub can_be_a_bump: bool,
 }
 
 /// What the stars of a frame are measured with, and the noise they stand out from.
@@ -484,15 +486,15 @@ impl Cells {
     /// Light that is too wide for a star, such as the dusk right above the land, can have stars in front of it. A
     /// thorough search looks there again for what is much stronger. But the dusk and clouds also have bumps, most of all
     /// next to the dark land, and what is much weaker than the glow can be a part of it that wasn't taken away. They
-    /// aren't as sharp as stars, or the light around them is almost as bright. What is both so weak and next to the land
-    /// can't be told from them.
+    /// aren't as sharp as stars, or the light around them is almost as bright. A few of them look almost like a star, so
+    /// next to the land, what is so weak or not quite as sharp is marked as a possible bump.
     fn spots(&self, noise: &Coarse<1>, search: Search) -> Vec<Spot> {
         /// How many times as strong the light has to be each time that something wide is searched again.
         const STRONGER: f32 = 4.0;
-        /// How many times as much as usual the light of a doubtful star may be spread. The dusk's bumps next to the land
-        /// had 1.5 to 4 times as much.
-        const SPREAD_IN_THE_SKY: f64 = 2.0;
-        const SPREAD_AT_THE_LAND: f64 = 1.4;
+        /// How many times as much as usual the light of a star may be spread there. Above a real ridge, the dusk's bumps
+        /// had 1.5 to 4 times as much, and stars beside rocks have up to 2 times. Weak bumps can also be as sharp as stars.
+        const SHARP: f64 = 2.0;
+        const SHARPER_THAN_BUMPS: f64 = 1.4;
         let mut stands_out = self.what_stands_out(noise);
         let (mut stars, mut doubtful) = (Vec::new(), Vec::new());
         // How bright the spots in the open sky are, and how much their light would be spread if all of it showed.
@@ -533,12 +535,17 @@ impl Cells {
                         }
                         // The glow is only known to about this part.
                         let is_weak = strongest < EDGE * glow;
-                        match (is_next_to_an_edge, is_weak) {
-                            (true, true) => {}
-                            (true, false) => doubtful.push((star, SPREAD_AT_THE_LAND * part)),
-                            (false, true) => doubtful.push((star, SPREAD_IN_THE_SKY * part)),
-                            (false, false) => stars.push(star),
-                        }
+                        // How much its light may be spread before it can be a bump.
+                        let sure = match (is_next_to_an_edge, is_weak) {
+                            (true, true) => 0.0,
+                            (true, false) => SHARPER_THAN_BUMPS,
+                            (false, true) => SHARP,
+                            (false, false) => {
+                                stars.push(star);
+                                continue;
+                            }
+                        };
+                        doubtful.push((star, part, sure));
                     }
                 }
             }
@@ -548,10 +555,13 @@ impl Cells {
             searched = in_wide_ones;
         }
         let usual = usual_variance(variances).unwrap_or(0.0);
-        let sharp = doubtful
-            .into_iter()
-            .filter(|(star, spread)| star.variance < spread * usual && self.is_dark_around(star));
-        stars.extend(sharp.map(|(star, _)| star));
+        for (mut star, part, sure) in doubtful {
+            let spread = star.variance / part;
+            if spread < SHARP * usual && self.is_dark_around(&star) {
+                star.star.can_be_a_bump = spread >= sure * usual;
+                stars.push(star);
+            }
+        }
         stars
     }
 
@@ -678,6 +688,7 @@ impl Cells {
                 place: centre.map(|cells| cells * points + (points - 1.0) / 2.0),
                 light: light as f32,
                 whole_light: None,
+                can_be_a_bump: false,
             },
             middle: centre,
             half: [half_length * angle.cos(), half_length * angle.sin()],
