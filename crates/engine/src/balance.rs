@@ -232,15 +232,21 @@ impl<'a> Balance<'a> {
             // some faint starlight, which was in the night's frames. It is laid below the trails again just once.
             let night = 1.0 + (1.0 - only_stars) * (brighter.clamp(0.0, NOISY * NOISY) - 1.0);
             // Stars are in the sky. Close to the land, squares are half land, and some of a bright dusk would be left
-            // around the stars there.
-            let of_sky = glows.square_of_the_sky(square, brightness);
-            let changed = |square: usize, colour: usize| {
+            // around the stars there. The sky is what changed the most since the night: snow or a lit house can be
+            // brighter, but they always are.
+            let change = |&square: &usize| {
+                brightness(glows.values[square]) * times - brightness(night_glows.values[square])
+            };
+            let of_sky = (glows.around_an_edge(square, brightness))
+                .max_by(|a, b| change(a).total_cmp(&change(b)))
+                .unwrap_or(square);
+            let taken = |square: usize, colour: usize| {
                 glows.values[square][colour] * times - night * night_glows.values[square][colour]
             };
             let amounts = Amounts {
                 frame: of_trails * times,
                 glow: std::array::from_fn(|colour| {
-                    let [own, of_sky] = [square, of_sky].map(|square| changed(square, colour));
+                    let [own, of_sky] = [square, of_sky].map(|square| taken(square, colour));
                     of_trails * (own + only_stars * (of_sky - own))
                 }),
                 night: of_trails * night,
