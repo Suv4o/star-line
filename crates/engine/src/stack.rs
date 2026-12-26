@@ -271,10 +271,10 @@ fn run(
             Some((balance, night)) => balance.of_frame(number, &glow::measure(&frame), night),
             None => balance::plain(),
         };
-        // Without a sky model nobody knows which spots are stars, so all of them count.
+        // Without a sky model nobody knows which spots are stars, so all count that can hardly be anything else.
         let is_star = |spot: &Star| match &known_stars {
             Some(known_stars) => known_stars.is_star(number, spot),
-            None => true,
+            None => !spot.can_be_a_bump,
         };
         let stars = balance
             .filter(|_| balance::needs_stars(&share))

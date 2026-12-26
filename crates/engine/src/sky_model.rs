@@ -818,6 +818,7 @@ impl Evidence {
                     place,
                     light,
                     whole_light: None,
+                    can_be_a_bump: false,
                 })
                 .collect();
             let moving: Vec<_> = brightest.iter().copied().filter(moves).collect();

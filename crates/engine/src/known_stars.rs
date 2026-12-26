@@ -110,6 +110,7 @@ impl KnownStars<'_> {
         let one = &self.frames[frame];
         let line = (one.seconds.zip(self.model.speed_at(spot.place)))
             .map_or(0.0, |(seconds, speed)| seconds * speed);
+        let can_be_a_bump = spot.can_be_a_bump;
         let spot = Candidate {
             frame,
             place: spot.place,
@@ -133,14 +134,20 @@ impl KnownStars<'_> {
         };
         let is_known = |limits| {
             let chances: Vec<_> = self.look(&spot, limits).into_iter().flatten().collect();
-            if is_leaving && chances.len() < SHOWN {
+            if is_leaving && !can_be_a_bump && chances.len() < SHOWN {
                 return shown(&chances) == chances.len();
             }
             let least = SHOWN.min(chances.len()) as f64;
             shown(&chances) as f64 >= least.max(PART_SHOWN * chances.len() as f64)
                 && !can_be_accidents(&chances)
         };
-        if [very_close, pushed].iter().any(is_known) {
+        // The dusk has bumps all along the land, so most frames can show one that is about where a star would be.
+        let is_star = if can_be_a_bump {
+            is_known(&very_close)
+        } else {
+            [very_close, pushed].iter().any(is_known)
+        };
+        if is_star {
             return true;
         }
         // If the camera was moved, only the frames on one side fit. Those next to it have to fit well.
