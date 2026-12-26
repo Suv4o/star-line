@@ -272,12 +272,24 @@ fn the_comparison_with_the_plain_stack_notices_lost_trails() {
 
     let nothing = without(|_, _| false);
     assert_eq!(nothing.trouble(), None, "{nothing}");
-    let some_pieces = without(|x, y| (500..540).contains(&x) && (300..340).contains(&y));
-    assert!(some_pieces.trouble().is_some(), "{some_pieces}");
-    let half = without(|x, _| x < 600);
-    assert!(half.trouble().is_some(), "{half}");
-    let almost_all = without(|x, _| x < 1000);
-    assert!(almost_all.trouble().is_some(), "{almost_all}");
+    type Part = fn(u32, u32) -> bool;
+    let parts: [(&str, Part); 7] = [
+        ("some pieces", |x, y| {
+            (500..540).contains(&x) && (300..340).contains(&y)
+        }),
+        ("the middle", |x, y| {
+            (472..728).contains(&x) && (272..528).contains(&y)
+        }),
+        ("a corner on the left", |x, y| x < 400 && y < 300),
+        ("a corner on the right", |x, y| x >= 800 && y < 300),
+        ("the lowest rows", |_, y| y >= 672),
+        ("half", |x, _| x < 600),
+        ("almost all", |x, _| x < 1000),
+    ];
+    for (name, is_gone) in parts {
+        let light = without(is_gone);
+        assert!(light.trouble().is_some(), "without {name}: {light}");
+    }
 }
 
 /// Stacks frames from the whole of every sequence, from links with random names. The original names are in the
