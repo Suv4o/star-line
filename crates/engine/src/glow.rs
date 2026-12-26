@@ -9,25 +9,34 @@ use crate::photo::{FinishedFrame, Frame};
 use crate::raw::{RawFrame, colour_at, times};
 
 /// How many points wide and high the squares are.
-const SQUARE: usize = 16;
+pub(crate) const SQUARE: usize = 16;
 
 /// The glow of a frame that has room for a few squares, in linear sRGB light and before the picture is turned
 /// upright.
 pub(crate) fn measure(frame: &Frame) -> Coarse<3> {
-    let squares = match frame {
-        Frame::Raw(frame) => of_raw(frame),
-        Frame::Finished(frame) => of_finished(frame),
-    };
-    squares.without_stars()
+    light_in_squares::<SQUARE>(frame).without_stars()
+}
+
+/// The average light in squares that are `SIZE` points wide and high, an even number. It is linear sRGB light, before
+/// the picture is turned upright.
+pub(crate) fn light_in_squares<const SIZE: usize>(frame: &Frame) -> Coarse<3> {
+    match frame {
+        Frame::Raw(frame) => of_raw::<SIZE>(frame),
+        Frame::Finished(frame) => of_finished::<SIZE>(frame),
+    }
 }
 
 /// The squares that a frame of this size is measured in, still without values.
-pub(crate) fn squares((width, height): (usize, usize)) -> Coarse<0> {
-    let (across, down) = (width / SQUARE, height / SQUARE);
+pub(crate) fn squares(size: (usize, usize)) -> Coarse<0> {
+    squares_of::<SQUARE>(size)
+}
+
+fn squares_of<const SIZE: usize>((width, height): (usize, usize)) -> Coarse<0> {
+    let (across, down) = (width / SIZE, height / SIZE);
     Coarse {
         across,
         down,
-        size: SQUARE,
+        size: SIZE,
         values: vec![[]; across * down],
     }
 }
@@ -38,8 +47,8 @@ struct Row {
     counts: Vec<[f32; 3]>,
 }
 
-fn of_raw(frame: &RawFrame) -> Coarse<3> {
-    let (across, down) = (frame.crop.width / SQUARE, frame.crop.height / SQUARE);
+fn of_raw<const SIZE: usize>(frame: &RawFrame) -> Coarse<3> {
+    let (across, down) = (frame.crop.width / SIZE, frame.crop.height / SIZE);
     let levels = &frame.levels;
     let is_simple = matches!(frame.layout, Layout::Bayer(_)) && 2 % levels.columns == 0;
     let mut values = Vec::with_capacity(across * down);
@@ -48,12 +57,12 @@ fn of_raw(frame: &RawFrame) -> Coarse<3> {
             sums: vec![[0.0; 3]; across],
             counts: vec![[0.0; 3]; across],
         };
-        let top = frame.crop.top + square_down * SQUARE;
-        for row in top..top + SQUARE {
+        let top = frame.crop.top + square_down * SIZE;
+        for row in top..top + SIZE {
             if is_simple {
-                found.add_bayer(frame, row);
+                found.add_bayer::<SIZE>(frame, row);
             } else {
-                found.add_any(frame, row);
+                found.add_any::<SIZE>(frame, row);
             }
         }
         values.extend(found.sums.iter().zip(&found.counts).map(|(sum, count)| {
@@ -64,7 +73,7 @@ fn of_raw(frame: &RawFrame) -> Coarse<3> {
     Coarse {
         across,
         down,
-        size: SQUARE,
+        size: SIZE,
         values,
     }
 }
@@ -72,9 +81,9 @@ fn of_raw(frame: &RawFrame) -> Coarse<3> {
 impl Row {
     /// Adds a row of a sensor on which two colours take turns, as on most. All photosites of a colour in the row have
     /// the same level, so their numbers can be added up before they become light, which is much faster.
-    fn add_bayer(&mut self, frame: &RawFrame, row: usize) {
+    fn add_bayer<const SIZE: usize>(&mut self, frame: &RawFrame, row: usize) {
         let (left, levels) = (frame.crop.left, &frame.levels);
-        let recorded = &frame.values[row * frame.width + left..][..self.sums.len() * SQUARE];
+        let recorded = &frame.values[row * frame.width + left..][..self.sums.len() * SIZE];
         // For the first photosite of each two, and for the second.
         let sides: [_; 2] = std::array::from_fn(|side| {
             let column = left + side;
@@ -85,7 +94,7 @@ impl Row {
             (colour, black, strength, brightest)
         });
         let brightest = sides.map(|(.., brightest)| brightest);
-        for (square, recorded) in recorded.as_chunks::<SQUARE>().0.iter().enumerate() {
+        for (square, recorded) in recorded.as_chunks::<SIZE>().0.iter().enumerate() {
             let (mut sums, mut zeros) = ([0_u32; 2], [0_u32; 2]);
             for pair in recorded.as_chunks::<2>().0 {
                 for side in 0..2 {
@@ -94,20 +103,20 @@ impl Row {
                 }
             }
             for (side, (colour, black, strength, _)) in sides.into_iter().enumerate() {
-                const COUNT: f32 = (SQUARE / 2) as f32;
-                let mut light = (sums[side] as f32 - COUNT * black) * strength;
+                let count = (SIZE / 2) as f32;
+                let mut light = (sums[side] as f32 - count * black) * strength;
                 if let Some(cut_off) = frame.cut_off.as_ref().filter(|_| zeros[side] > 0) {
-                    let column = left + square * SQUARE + SQUARE / 2 + side;
+                    let column = left + square * SIZE + SIZE / 2 + side;
                     light += zeros[side] as f32 * cut_off.light_of_zero(row, column);
                 }
                 self.sums[square][colour] += light;
-                self.counts[square][colour] += COUNT;
+                self.counts[square][colour] += count;
             }
         }
     }
 
     /// Adds a row of any sensor. The cut-off at black is only undone for those above.
-    fn add_any(&mut self, frame: &RawFrame, row: usize) {
+    fn add_any<const SIZE: usize>(&mut self, frame: &RawFrame, row: usize) {
         let has_all_colours = matches!(frame.layout, Layout::AllColours);
         let colours = if has_all_colours { 3 } else { 1 };
         let per_row = frame.width * frame.values_per_point;
@@ -119,10 +128,10 @@ impl Row {
             Layout::AllColours => column % 3,
             layout => colour_at(layout, row, frame.crop.left + column),
         });
-        let light = light[frame.crop.left * colours..].chunks_exact(SQUARE * colours);
+        let light = light[frame.crop.left * colours..].chunks_exact(SIZE * colours);
         for (square, light) in light.take(self.sums.len()).enumerate() {
             for (place, light) in light.iter().enumerate() {
-                let colour = pattern[(square * SQUARE * colours + place) % 6];
+                let colour = pattern[(square * SIZE * colours + place) % 6];
                 self.sums[square][colour] += light;
                 self.counts[square][colour] += 1.0;
             }
@@ -130,16 +139,16 @@ impl Row {
     }
 }
 
-fn of_finished(frame: &FinishedFrame) -> Coarse<3> {
-    squares((frame.width, frame.height)).map_places(|_, x, y| {
-        let [left, top] = [x, y].map(|middle| middle - SQUARE / 2);
+fn of_finished<const SIZE: usize>(frame: &FinishedFrame) -> Coarse<3> {
+    squares_of::<SIZE>((frame.width, frame.height)).map_places(|_, x, y| {
+        let [left, top] = [x, y].map(|middle| middle - SIZE / 2);
         let mut sum = [0.0_f32; 3];
-        for y in top..top + SQUARE {
-            for x in left..left + SQUARE {
+        for y in top..top + SIZE {
+            for x in left..left + SIZE {
                 let light = frame.light(x, y);
                 (0..3).for_each(|colour| sum[colour] += light[colour]);
             }
         }
-        sum.map(|sum| sum / (SQUARE * SQUARE) as f32)
+        sum.map(|sum| sum / (SIZE * SIZE) as f32)
     })
 }

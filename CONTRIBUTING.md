@@ -94,6 +94,8 @@ After changing how it is worked out, compare it with `main` on random nights wit
 scripts/random-nights.sh all 10 main
 ```
 
+Where the sky ends, the [skyline](GLOSSARY.md#picture) separates it from the foreground, which is an average of all dark frames. To check it by eye, add `--draw-skyline`. `skyline.tif` is then the same picture with the foreground tinted red.
+
 No photos at hand? Draw a made-up night first and stack that:
 
 ```bash

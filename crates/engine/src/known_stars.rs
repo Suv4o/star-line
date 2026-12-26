@@ -22,6 +22,11 @@ impl Spots {
         Self { spots }
     }
 
+    /// All of them, the place and the light of each.
+    pub fn all(&self) -> impl Iterator<Item = ([f64; 2], f32)> {
+        (self.spots.iter()).map(|&(place, light)| (place.map(f64::from), light))
+    }
+
     /// Those that are less than `reach` above or below a place, and maybe much further to its sides.
     fn around(&self, place: [f64; 2], reach: f64) -> impl Iterator<Item = ([f64; 2], f32)> {
         let from = |row: f64| {
@@ -158,6 +163,22 @@ impl KnownStars<'_> {
         };
         (self.look(&spot, &near).iter()).any(|side| {
             shown(side) >= SHOWN && shown(side) + 1 >= side.len() && !can_be_accidents(side)
+        })
+    }
+
+    /// The lines that the stars of a frame draw in the upright picture while the shutter is open. Spots that can be
+    /// anything else are left out, even if they are at the right place.
+    pub fn lines(&self, frame: usize) -> impl Iterator<Item = [[f64; 2]; 2]> {
+        let one = &self.frames[frame];
+        one.spots.all().filter_map(move |(place, light)| {
+            let spot = Star {
+                place,
+                light,
+                whole_light: None,
+                can_be_a_bump: true,
+            };
+            let is_star = self.is_star(frame, &spot);
+            (is_star.then(|| self.model.line_at(place, one.seconds.unwrap_or(0.0)))).flatten()
         })
     }
 

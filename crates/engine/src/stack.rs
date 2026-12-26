@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use serde::Serialize;
 
-use crate::balance::{self, Balance, Look, Share};
+use crate::balance::{self, Balance, ForegroundShare, Look, Share};
 use crate::coarse::Coarse;
 use crate::graphics_card::GraphicsCard;
 use crate::names::file_name;
@@ -13,8 +13,9 @@ use crate::processor::Processor;
 use crate::read_ahead::{Reading, read_ahead};
 use crate::report::StepSeconds;
 use crate::sequence::Sequence;
+use crate::skyline::{Evidence, Glimpse};
 use crate::stars::{self, Star, StarPlaces};
-use crate::{Error, Picture, Project, Report, exposure, finish, glow, photo, sky_model};
+use crate::{Error, Picture, Project, Report, Skyline, exposure, finish, glow, photo, sky_model};
 
 /// What does the work. The picture is the same either way, give or take the last digits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +33,9 @@ pub(crate) trait Stacker {
     /// Adds a share of the frame developed last to the night sky.
     fn add_to_night(&mut self, share: &Share) -> Result<(), Trouble>;
 
+    /// Adds a share of the frame developed last to the average for the foreground. The night sky is there already.
+    fn add_to_foreground(&mut self, share: &ForegroundShare) -> Result<(), Trouble>;
+
     /// Keeps whichever is brighter at each point: the trails so far or a share of the frame developed last, from
     /// which the night sky is taken away if there is one. The choice is made by brightness and takes all three
     /// colours together, because choosing per colour tints faint trails. Of two that are as bright as each other,
@@ -44,10 +48,12 @@ pub(crate) trait Stacker {
     fn finish(self: Box<Self>) -> Result<Layers, Trouble>;
 }
 
-/// The two parts of a stack.
+/// The parts of a stack.
 pub(crate) struct Layers {
     /// `None` in a plain stack.
     pub night: Option<Picture>,
+    /// The average for the foreground, if any frame was added to it.
+    pub foreground: Option<Picture>,
     pub trails: Picture,
 }
 
@@ -147,8 +153,8 @@ pub fn stack(
         }
         Err(trouble) => Some(Err(trouble)),
     };
-    let (picture, trouble) = match on_card {
-        Some(Ok(picture)) => (picture, None),
+    let ((picture, skyline), trouble) = match on_card {
+        Some(Ok(done)) => (done, None),
         on_card => {
             let trouble = on_card.and_then(Result::err).map(|Trouble(reason)| reason);
             if on == Some(Hardware::GraphicsCard) {
@@ -174,6 +180,7 @@ pub fn stack(
         night_sky_from,
         sky_model,
         no_sky_model_because,
+        skyline,
         graphics_card,
         graphics_card_trouble: trouble,
         stacking_seconds: started.elapsed().as_secs_f64(),
@@ -228,7 +235,7 @@ fn run(
     balance: Option<&Balance>,
     seconds: &mut StepSeconds,
     progress: &mut impl FnMut(Progress),
-) -> Result<Result<Picture, Trouble>, Error> {
+) -> Result<Result<(Picture, Option<Skyline>), Trouble>, Error> {
     let mut done = steps(Step::Stacking, files.len(), progress);
     let mut night_glow = None;
     if let Some(balance) = balance {
@@ -267,8 +274,9 @@ fn run(
     }
     let known_stars = balance.and_then(Balance::known_stars);
     let measured = |number, frame: Frame| {
-        let share = match balance.zip(night_glow.as_ref()) {
-            Some((balance, night)) => balance.of_frame(number, &glow::measure(&frame), night),
+        let glow = balance.map(|_| glow::measure(&frame));
+        let share = match balance.zip(glow.as_ref()).zip(night_glow.as_ref()) {
+            Some(((balance, glow), night)) => balance.of_frame(number, glow, night),
             None => balance::plain(),
         };
         // Without a sky model nobody knows which spots are stars, so all count that can hardly be anything else.
@@ -279,22 +287,37 @@ fn run(
         let stars = balance
             .filter(|_| balance::needs_stars(&share))
             .map(|_| stars::places(&frame, reader.turn(), is_star));
-        (frame, share, stars)
+        let foreground = balance.zip(glow).zip(night_glow.as_ref());
+        let foreground = foreground.zip(known_stars.as_ref());
+        let foreground = foreground.map(|(((balance, glow), night), known_stars)| {
+            let share = balance.of_foreground(number, &glow, night);
+            let lines = known_stars.lines(number);
+            let glimpse = Glimpse::of(&frame, &glow, &share, lines, reader.turn());
+            (share, glimpse)
+        });
+        (frame, share, stars, foreground)
     };
+    let mut evidence: Option<Evidence> = None;
     let stacked = read_ahead(
         reader,
         &files.iter().collect::<Vec<_>>(),
         measured,
         |readings| {
             for _ in files {
-                let (frame, share, stars) = next(readings, seconds)?;
-                let kept =
-                    measure(&mut seconds.developing, || stacker.develop(&frame)).and_then(|()| {
-                        measure(&mut seconds.keeping_the_brightest, || {
-                            stacker.keep_brightest(&share, stars.as_ref())
-                        })
-                    });
-                if let Err(trouble) = kept {
+                let (frame, share, stars, foreground) = next(readings, seconds)?;
+                let mut add = || {
+                    measure(&mut seconds.developing, || stacker.develop(&frame))?;
+                    if let Some((share, glimpse)) = &foreground {
+                        measure(&mut seconds.averaging_the_foreground, || {
+                            (evidence.get_or_insert_with(|| Evidence::new(glimpse))).add(glimpse);
+                            stacker.add_to_foreground(share)
+                        })?;
+                    }
+                    measure(&mut seconds.keeping_the_brightest, || {
+                        stacker.keep_brightest(&share, stars.as_ref())
+                    })
+                };
+                if let Err(trouble) = add() {
                     return Ok(Err(trouble));
                 }
                 done();
@@ -304,12 +327,20 @@ fn run(
     )?;
     Ok(stacked.and_then(|()| {
         measure(&mut seconds.finishing, || {
-            let Layers { night, trails } = stacker.finish()?;
+            let Layers {
+                night,
+                foreground,
+                trails,
+            } = stacker.finish()?;
+            let found = evidence.zip(foreground).and_then(|(evidence, foreground)| {
+                Some((evidence.skyline(&foreground, reader.turn())?, foreground))
+            });
+            let (skyline, foreground) = found.unzip();
             let picture = match night {
-                Some(night) => finish::lay_over(night, trails),
+                Some(night) => finish::lay_over(night, trails, skyline.as_ref().zip(foreground)),
                 None => trails,
             };
-            Ok(picture.turned(reader.turn()))
+            Ok((picture.turned(reader.turn()), skyline))
         })
     }))
 }
