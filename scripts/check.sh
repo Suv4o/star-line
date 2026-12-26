@@ -6,7 +6,8 @@ set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 
 output=$(mktemp)
-trap 'rm -f "$output"' EXIT
+real=$(mktemp) # what all tests on real sequences said
+trap 'rm -f "$output" "$real"' EXIT
 failed=0
 skipped=""
 
@@ -31,12 +32,17 @@ in_page() { # an npm command
   (cd crates/app/page && npm "$@")
 }
 
-real_sequences() {
-  cargo test --locked -p star-line-cli --test real_sequences -- --nocapture || return 1
-  grep -q '^tested ' "$output" || {
-    echo "there are no sequences in $STAR_LINE_TEST_DATA"
+real_sequences() { # which tests
+  cargo test --locked -p star-line-cli --test real_sequences -- --nocapture "$@" || return 1
+  if grep -q '^running 0 tests' "$output"; then
+    echo "there is no test like $*"
     return 1
-  }
+  fi
+}
+
+check_real_sequences() { # a name for them, then which tests
+  check "$1" real_sequences "${@:2}"
+  cat "$output" >>"$real"
 }
 
 check "formatting" cargo fmt --check
@@ -53,9 +59,18 @@ if grep -q '^skipped: the window' "$output"; then
   skip "window" "there is no screen to open it on"
 fi
 if [[ -n ${STAR_LINE_TEST_DATA:-} ]]; then
-  check "real sequences" real_sequences
-  if missing=$(grep -m 1 '^skipped: ' "$output"); then
+  # The quickest first: it finds a lot.
+  quick=no_light_is_lost_from_real_raw_sequences
+  trails=no_trail_of_the_plain_stack_is_missing
+  check_real_sequences "real sequences, a few frames" --exact $quick
+  check_real_sequences "real sequences, all trails" --exact $trails
+  check_real_sequences "real sequences, the rest" --skip $quick --skip $trails
+  if missing=$(grep -m 1 '^skipped: ' "$real"); then
     skip "some real sequences" "${missing#skipped: }"
+  fi
+  if ! grep -q '^tested ' "$real"; then
+    echo "FAILED   real sequences: there are none in $STAR_LINE_TEST_DATA"
+    failed=$((failed + 1))
   fi
 else
   skip "real sequences" "STAR_LINE_TEST_DATA isn't set"
