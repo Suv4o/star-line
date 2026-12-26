@@ -2,9 +2,14 @@
 //!
 //! A plain stack also has headlights, torches, lit clouds and a bright dusk, and those are meant to go. So only light
 //! that runs along the path of a star counts, as the report's sky model has it, and only in the sky: where the other
-//! stack has trails too, all around. A meteor can look like a trail, but it hardly ever goes the same way.
+//! stack has trails all around. A meteor or a satellite can look like a trail, but it hardly ever goes the same way for
+//! long.
+//!
+//! If the other stack has no trails at all in a part of the sky, that part doesn't look like sky any more. So the light in
+//! parts where only the plain stack has trails is measured too. Some of that can be land in the light of a torch.
 
 use std::array::from_fn;
+use std::fmt::{self, Display, Formatter};
 
 use serde_json::Value;
 
@@ -22,10 +27,48 @@ struct Light {
 pub struct TrailLight {
     pub all: f64,
     pub missing: f64,
+    /// How much of it is where the other stack has no trails at all.
+    pub in_empty_parts: f64,
     /// Which part of the picture is sky with trails.
     pub sky: f64,
     /// Where the most of it is missing, for whoever has to look for the reason.
     pub worst: Option<(usize, usize)>,
+}
+
+impl TrailLight {
+    /// What is wrong with the stack, if anything is.
+    pub fn trouble(&self) -> Option<String> {
+        /// The most light of bright trails that may be missing.
+        const MOST: f64 = 0.0005;
+        /// The most that may be in empty parts. People with torches who walk over the land for hours make up a
+        /// twentieth.
+        const MOST_IN_EMPTY_PARTS: f64 = 0.1;
+        if self.sky < 0.05 || self.all < 1000.0 {
+            Some(format!("hardly any trails to compare: {self}"))
+        } else if self.missing > MOST * self.all {
+            Some(format!(
+                "trails are missing, most of all at {:?}: {self}",
+                self.worst
+            ))
+        } else if self.in_empty_parts > MOST_IN_EMPTY_PARTS * self.all {
+            Some(format!("a part of the sky has no trails: {self}"))
+        } else {
+            None
+        }
+    }
+}
+
+impl Display for TrailLight {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        let percent = |light: f64| 100.0 * light / self.all;
+        write!(
+            f,
+            "{:.4}% of the trails' light is missing, {:.2}% is in empty parts, and {:.0}% of the picture is sky",
+            percent(self.missing),
+            percent(self.in_empty_parts),
+            100.0 * self.sky
+        )
+    }
 }
 
 /// Stars draw their lines at most about this many pixels wide.
@@ -51,12 +94,18 @@ pub fn compare(plain: &Picture, stack: &Picture, sky_model: &Value) -> TrailLigh
     let (width, height) = (plain.width, plain.height);
 
     let (across, down) = (width.div_ceil(SQUARE), height.div_ceil(SQUARE));
-    let mut trails = vec![0.0; across * down];
-    stack.for_each_trail(&paths, FAINT, EVERY, |x, y, _| {
-        trails[y / SQUARE * across + x / SQUARE] +=
-            (EVERY * EVERY) as f32 / (SQUARE * SQUARE) as f32;
-    });
-    let has_trails = |x: usize, y: usize| trails[y * across + x] > TRAILS;
+    let has_trails = |light: &Light, is_trail: &dyn Fn(usize, usize) -> bool| -> Vec<bool> {
+        let mut trails = vec![0.0; across * down];
+        light.for_each_trail(&paths, FAINT, EVERY, |x, y, _| {
+            if is_trail(x, y) {
+                trails[y / SQUARE * across + x / SQUARE] +=
+                    (EVERY * EVERY) as f32 / (SQUARE * SQUARE) as f32;
+            }
+        });
+        trails.into_iter().map(|part| part > TRAILS).collect()
+    };
+    let has_plain_trails = has_trails(&plain, &|x, y| plain.goes_along(&paths, x, y));
+    let has_trails = has_trails(&stack, &|_, _| true);
     // The land can begin within a square, so its neighbours have to be sky too.
     let is_sky: Vec<_> = (0..across * down)
         .map(|square| {
@@ -64,25 +113,35 @@ pub fn compare(plain: &Picture, stack: &Picture, sky_model: &Value) -> TrailLigh
                 place.saturating_sub(1)..=(place + 1).min(squares - 1)
             };
             let mut rows = near(square / across, down);
-            rows.all(|y| near(square % across, across).all(|x| has_trails(x, y)))
+            rows.all(|y| near(square % across, across).all(|x| has_trails[y * across + x]))
         })
         .collect();
 
     let mut found = TrailLight {
         all: 0.0,
         missing: 0.0,
+        in_empty_parts: 0.0,
         sky: is_sky.iter().filter(|&&is_sky| is_sky).count() as f64 / is_sky.len() as f64,
         worst: None,
     };
     let mut brightest = 0.0;
     plain.for_each_trail(&paths, BRIGHT, 1, |x, y, light| {
-        if !is_sky[y / SQUARE * across + x / SQUARE] || !plain.goes_along(&paths, x, y) {
+        let square = y / SQUARE * across + x / SQUARE;
+        let is_empty = has_plain_trails[square] && !has_trails[square];
+        if !(is_sky[square] || is_empty) || !plain.goes_along(&paths, x, y) {
+            return;
+        }
+        if is_empty {
+            if plain.goes_far_along(&paths, x, y) {
+                found.in_empty_parts += f64::from(light);
+            }
             return;
         }
         found.all += f64::from(light);
         let around = |place: usize| place - 2..=place + 2;
         let mut rows = around(y);
-        if rows.all(|y| around(x).all(|x| stack.at(x, y) < LEAST)) {
+        let is_gone = rows.all(|y| around(x).all(|x| stack.at(x, y) < LEAST));
+        if is_gone && plain.goes_far_along(&paths, x, y) {
             found.missing += f64::from(light);
             if light > brightest {
                 (brightest, found.worst) = (light, Some((x, y)));
@@ -170,6 +229,30 @@ impl Light {
         let across = 0.5 * (2.0 * changes[2]).atan2(changes[0] - changes[1]);
         let [right, down] = paths.direction(x as f64, y as f64);
         (across.cos() * right + across.sin() * down).abs() < MOST_DEGREES.to_radians().sin()
+    }
+
+    /// Whether the light at a point goes on along the path of a star, which is curved, in one of its two directions.
+    fn goes_far_along(&self, paths: &Paths, x: usize, y: usize) -> bool {
+        const FAR: usize = 100;
+        /// There may be gaps between the frames, and stars that are behind a cloud for a while.
+        const MOST_OF_IT: usize = 70;
+        const GOES_ON: f32 = 0.3;
+        let least = GOES_ON * self.at(x, y).min(1.0);
+        [1.0, -1.0].into_iter().any(|way| {
+            let (mut x, mut y) = (x as f64, y as f64);
+            let mut shown = 0;
+            for _ in 0..FAR {
+                let [right, down] = paths.direction(x, y);
+                (x, y) = (x + way * right, y + way * down);
+                let is_inside =
+                    |place: f64, size: usize| place >= 0.0 && place.round() < size as f64;
+                if !is_inside(x, self.width) || !is_inside(y, self.height) {
+                    break;
+                }
+                shown += usize::from(self.at(x.round() as usize, y.round() as usize) > least);
+            }
+            shown >= MOST_OF_IT
+        })
     }
 
     /// Calls `found` with the place and the light of each pixel, one in `every` each way, that is brighter than
