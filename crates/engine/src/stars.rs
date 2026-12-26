@@ -484,7 +484,8 @@ impl Cells {
     /// Light that is too wide for a star, such as the dusk right above the land, can have stars in front of it. A
     /// thorough search looks there again for what is much stronger. But the dusk and clouds also have bumps, most of all
     /// next to the dark land, and what is much weaker than the glow can be a part of it that wasn't taken away. They
-    /// aren't as sharp as stars, or the light around them is almost as bright.
+    /// aren't as sharp as stars, or the light around them is almost as bright. What is both so weak and next to the land
+    /// can't be told from them.
     fn spots(&self, noise: &Coarse<1>, search: Search) -> Vec<Spot> {
         /// How many times as strong the light has to be each time that something wide is searched again.
         const STRONGER: f32 = 4.0;
@@ -530,12 +531,13 @@ impl Cells {
                         if !is_next_to_an_edge {
                             variances.push((star.star.light, star.variance / part));
                         }
-                        if is_next_to_an_edge {
-                            doubtful.push((star, SPREAD_AT_THE_LAND * part));
-                        } else if strongest < EDGE * glow {
-                            doubtful.push((star, SPREAD_IN_THE_SKY * part));
-                        } else {
-                            stars.push(star);
+                        // The glow is only known to about this part.
+                        let is_weak = strongest < EDGE * glow;
+                        match (is_next_to_an_edge, is_weak) {
+                            (true, true) => {}
+                            (true, false) => doubtful.push((star, SPREAD_AT_THE_LAND * part)),
+                            (false, true) => doubtful.push((star, SPREAD_IN_THE_SKY * part)),
+                            (false, false) => stars.push(star),
                         }
                     }
                 }
