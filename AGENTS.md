@@ -27,6 +27,8 @@ Star Line is a free, open-source desktop app for macOS, Windows and Linux that t
 - Before that review, run `scripts/red-first.sh main`. Sharpen each test that it lists until it fails there, or say in the PR what it guards.
 - In that review, have the spec reviewer run the command and try to break each acceptance criterion. Then have it plant one mistake for each criterion in a copy of the repo, and report every mistake that `scripts/check.sh` doesn't catch. For the engine, `scripts/plant-mistakes.sh` does most of this by itself: run it on the files that the ticket changes.
 - When fixing the review's findings changes what the app does, have a reviewer try to break those fixes too: `git diff <last reviewed commit>`. Have it plant again the mistakes that went unnoticed.
+- The round ends when a review finds nothing new. If commits come after the last review, the PR names them and says that nobody reviewed them.
+- After a change to how stars are found or how the sky is measured, stack every real night with the version before it too, and look at the places that differ the most. Some faults show only there.
 - When a review finds a second fault of the same kind, write down the rule that both break. Test that rule with random made-up input before you fix single cases: for the sky model with `scripts/random-nights.sh`, to which you add a kind of night that has the fault, and for anything else as `a_wrong_order_is_never_called_certain` does.
 - Agent instructions live in `AGENTS.md`; `CLAUDE.md` only imports it. Edit `AGENTS.md`.
 
