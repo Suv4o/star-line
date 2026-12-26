@@ -204,6 +204,8 @@ impl<'a> Balance<'a> {
         const FAINT: f32 = 1e-4;
         /// A frame counts everywhere if it is at most so many times as noisy as the night.
         const CALM: f32 = 1.2;
+        /// Noise that is a smaller part of the night's light than this can't be seen in it.
+        const SEEN: f32 = 0.02;
         /// From here on, only its stars count.
         const NOISY: f32 = 1.6;
         let (times, noise) = (&self.times[frame], &self.looks[frame].noise);
@@ -214,8 +216,10 @@ impl<'a> Balance<'a> {
             let night_glow = night_glow.values[square];
             let brighter = (brightness(glow) + FAINT) / (brightness(night_glow) + FAINT);
             let ([noise], [night_noise]) = (noise.at(x, y), self.night_noise.at(x, y));
+            // Noise can only be seen if it isn't much weaker than the sky. Photos without any are never noisy.
+            let unseen = UNSEEN_NOISE.max(SEEN * brightness(night_glow));
+            let noisier = (noise * times + unseen) / (night_noise + unseen);
             // The noise of light grows with its square root.
-            let noisier = (noise * times + UNSEEN_NOISE) / (night_noise + UNSEEN_NOISE);
             let noisier = of_trails * noisier.max(brighter.max(0.0).sqrt());
             let only_stars = ((noisier - CALM) / (NOISY - CALM)).clamp(0.0, 1.0);
             // On land, all details are as many times as bright as their surroundings. In the sky there is nothing but
@@ -311,11 +315,12 @@ mod night {
         const PART: usize = 5;
         /// At least a quarter of the stretch is used, and whatever isn't so many times worse than that.
         const WORSE: f32 = 1.5;
+        /// However bad one frame is, a good stretch may have some that aren't used. A usual frame has about 1.
+        const WORST: f32 = 3.0;
         let scores = scores(looks, times);
         let long = (looks.len() / PART).max(MOST).min(looks.len());
-        let stretches = scores
-            .windows(long)
-            .map(|scores| scores.iter().sum::<f32>());
+        let sum = |scores: &[f32]| scores.iter().map(|score| score.min(WORST)).sum::<f32>();
+        let stretches = scores.windows(long).map(sum);
         let (first, _) = (stretches.enumerate())
             .min_by(|(_, a), (_, b)| a.total_cmp(b))
             .expect("the stretch is as long as the sequence at most");
@@ -337,6 +342,9 @@ mod night {
     fn scores(looks: &[Look], times: &[f32]) -> Vec<f32> {
         /// So many stars are more than enough to tell whether there are clouds.
         const STARS: usize = 100;
+        /// What counts for a frame without any stars, so that being dark never makes up for it: with the lens cap on, it
+        /// is darker than any sky.
+        const HARDLY_ANY: f32 = 1e-3;
         /// No black level is more exact than this. In a frame that has to be made much brighter, that is a lot.
         const BLACK_IS_OFF: f32 = 1e-4;
         let frames = || looks.iter().zip(times);
@@ -370,9 +378,14 @@ mod night {
         let counts: Vec<_> = (lights.iter())
             .map(|lights| lights.iter().take_while(|&&light| light >= enough).count() as f32)
             .collect();
-        let most = counts.iter().copied().fold(1.0, f32::max);
+        // A quarter of the frames show as many as a clear one. A single frame can show many more spots, such as a lit
+        // cloud's.
+        let mut most_first = counts.clone();
+        most_first.sort_unstable_by(|a, b| b.total_cmp(a));
+        let many = most_first[(counts.len() - 1) / 4].max(1.0);
+        let clear = |count: f32| (count / many).clamp(HARDLY_ANY, 1.0);
         (glows.iter().zip(noises).zip(counts))
-            .map(|((glow, noise), count)| glow * noise * most / count.max(0.1 * most))
+            .map(|((glow, noise), count)| glow * noise / clear(count).powi(2))
             .collect()
     }
 

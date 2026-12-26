@@ -394,6 +394,7 @@ fn ordinary(night: &mut RandomNight, random: &mut Random) {
         night.sequence.foreground = Some(Foreground {
             top: night.sequence.height * 7 / 10,
             light: [0.004, 0.004, 0.006],
+            rocks: 0.0,
         });
         let first = random.below(frames);
         night.sequence.lit_frames = (first..first + random.below(5)).collect();
@@ -414,6 +415,7 @@ fn raw(night: &mut RandomNight, random: &mut Random) {
     night.sequence.foreground = Some(Foreground {
         top: top as u32,
         light: [0.004, 0.004, 0.006],
+        rocks: 0.0,
     });
     night.sequence.lit_frames = (0..frames).filter(|_| random.happens(0.2)).collect();
     if random.happens(0.4) {

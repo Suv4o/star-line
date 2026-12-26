@@ -334,6 +334,7 @@ fn dark_foreground_stays_neutral_when_the_camera_cuts_off_at_black() {
     let foreground = Foreground {
         top: 120,
         light: [0.0010; 3],
+        rocks: 0.0,
     };
     let foreground_with = |black_level| {
         let photos = tempfile::tempdir().unwrap();
@@ -1132,6 +1133,7 @@ fn the_graphics_card_and_the_processor_give_the_same_picture() {
     let foreground = Foreground {
         top: 700,
         light: [0.001; 3],
+        rocks: 0.0,
     };
     // Tall enough that the graphics card has to work on it piece by piece.
     let night = MadeUpSequence {

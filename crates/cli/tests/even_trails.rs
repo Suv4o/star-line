@@ -6,8 +6,7 @@ use std::process::{Command, Output};
 
 use image::{ImageBuffer, Rgb};
 use made_up_sequences::{
-    Camera, Clouds, Details, Dusk, FileType, Lens, MadeUpSequence, Projection, Sensitivity, Star,
-    View,
+    Camera, Clouds, Details, Dusk, FileType, Foreground, Lamp, MadeUpSequence, Sensitivity, Star,
 };
 use serde_json::{Value, json};
 
@@ -17,6 +16,12 @@ mod srgb;
 use srgb::to_light;
 
 type Picture = ImageBuffer<Rgb<u16>, Vec<u16>>;
+
+const LAND: Foreground = Foreground {
+    top: 180,
+    light: [0.006, 0.005, 0.004],
+    rocks: 0.0,
+};
 
 /// What the command made of a night.
 struct Stacked {
@@ -85,7 +90,7 @@ fn light(picture: &Picture, (x, y): (f64, f64)) -> Option<[f64; 3]> {
 }
 
 /// How much light a star's trail has in the middle of the piece that it drew in a frame, added up across the trail.
-/// `None` if a part of that isn't in the picture.
+/// `None` if a part of that isn't in the picture or is land.
 fn trail_light(
     night: &MadeUpSequence,
     star: &Star,
@@ -95,6 +100,10 @@ fn trail_light(
     const STEP: f64 = 0.25;
     let (x, y) = night.star_position(star, night.middle(frame));
     let outwards = [x - night.pole.0, y - night.pole.1].map(|side| side / star.distance);
+    let land = night.foreground.map(|land| f64::from(land.top));
+    if land.is_some_and(|top| y + 5.0 > top) {
+        return None;
+    }
     let mut sum = [0.0; 3];
     for step in -12..=12 {
         let away = f64::from(step) * STEP;
@@ -165,12 +174,46 @@ fn assert_sky_between_trails(night: &MadeUpSequence, stacked: &Stacked, toleranc
     assert!(checked > 1000, "only {checked} pixels to check");
 }
 
+/// How bright most of the land is, as a part of what it should be.
+fn land_light(land: Foreground, picture: &Picture) -> f64 {
+    let rows = picture.rows().skip(land.top as usize);
+    let mut light: Vec<_> = rows.flatten().map(|pixel| to_light(pixel[1])).collect();
+    light.sort_by(f64::total_cmp);
+    light[light.len() / 2] / land.light[1]
+}
+
 fn at(iso: u32, strength: f64) -> Sensitivity {
     Sensitivity {
         iso: Some(iso),
         aperture: Some(2.8),
         strength,
     }
+}
+
+/// Where nothing has to be evened out, bright trails are as bright as in the plain stack, up to the edge of the picture.
+/// So many stars are close to each other there that their light could be mistaken for noise.
+#[test]
+fn a_night_without_any_trouble_stays_as_it_is() {
+    let night = MadeUpSequence {
+        frames: 60,
+        ..MadeUpSequence::of_a_whole_sky()
+    };
+
+    let stacked = stack(&night, FileType::Tiff16);
+    let plain = stack_with(&["--plain"], &night, FileType::Tiff16, |_, _| {});
+
+    let mut checked = 0;
+    for ((x, y, pixel), plain) in (stacked.picture.enumerate_pixels()).zip(plain.picture.pixels()) {
+        let [light, plain] = [pixel, plain].map(|pixel| to_light(pixel[1]));
+        if plain > 0.2 {
+            assert!(
+                light > 0.8 * plain,
+                "({x}, {y}) is {light:.3} and not {plain:.3}"
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 10_000, "only {checked} pixels to check");
 }
 
 /// The settings say 4 times as sensitive, and the camera really is 4.5 times.
@@ -187,6 +230,115 @@ fn a_change_of_the_iso_leaves_no_step_in_the_trails() {
 
     assert_trails_as_in(&easy_night, &stacked, 0..24, 0.02);
     assert_sky_between_trails(&night, &stacked, 0.001);
+}
+
+/// The aperture alone is changed, by a stop: f/4 is a circle with half the area of f/2.8.
+#[test]
+fn a_change_of_the_aperture_leaves_no_step_in_the_trails() {
+    let easy_night = MadeUpSequence::default();
+    let closed = Sensitivity {
+        aperture: Some(4.0),
+        ..at(1600, 0.45)
+    };
+    let night = MadeUpSequence {
+        sensitivity: closed,
+        later_sensitivity: vec![(12, at(1600, 1.0))],
+        ..easy_night.clone()
+    };
+
+    let stacked = stack(&night, FileType::Tiff16);
+
+    assert_trails_as_in(&easy_night, &stacked, 0..24, 0.02);
+    let by_settings = stacked.report["settings_changes"][0]["by_settings"].as_f64();
+    assert!(
+        (by_settings.unwrap() - 2.04).abs() < 0.01,
+        "{by_settings:?}"
+    );
+}
+
+/// The lens slowly fogs up. How much fainter that makes the stars from frame to frame isn't due to the new settings.
+#[test]
+fn a_slow_change_goes_on_across_a_change_of_the_iso() {
+    const CHANGE: u32 = 12;
+    const FOG: f64 = 0.97;
+    let strength = |frame: u32| FOG.powi(frame as i32) * if frame < CHANGE { 0.25 } else { 1.0 };
+    let iso = |frame: u32| if frame < CHANGE { 400 } else { 1600 };
+    let night = MadeUpSequence {
+        sensitivity: at(400, 0.25),
+        later_sensitivity: (1..24)
+            .map(|frame| (frame, at(iso(frame), strength(frame))))
+            .collect(),
+        ..Default::default()
+    };
+
+    let stacked = stack(&night, FileType::Tiff16);
+
+    let change = &stacked.report["settings_changes"][0];
+    for kind in ["by_stars", "used"] {
+        let times = change[kind].as_f64().unwrap();
+        assert!((times / 4.0 - 1.0).abs() < 0.01, "{change}");
+    }
+}
+
+/// Whoever changes the settings touches the camera.
+#[test]
+fn the_stars_are_compared_although_the_camera_was_pushed_at_the_change() {
+    let night = MadeUpSequence {
+        sensitivity: at(400, 1.0 / 4.5),
+        later_sensitivity: vec![(12, at(1600, 1.0))],
+        moved: Some((12, (14.0, -9.0))),
+        ..MadeUpSequence::of_a_whole_sky()
+    };
+
+    let stacked = stack(&night, FileType::Tiff16);
+
+    let change = &stacked.report["settings_changes"][0];
+    let by_stars = change["by_stars"].as_f64().unwrap();
+    assert!((by_stars / 4.5 - 1.0).abs() < 0.02, "{change}");
+}
+
+/// Two frames without any stars, with settings that nothing else has, are no reason to believe the settings of the
+/// frames on both sides of them.
+#[test]
+fn the_stars_are_compared_across_frames_without_any() {
+    let easy_night = MadeUpSequence::default();
+    let night = MadeUpSequence {
+        sensitivity: at(400, 1.0 / 4.5),
+        later_sensitivity: vec![(11, at(100, 1.0 / 16.0)), (13, at(1600, 1.0))],
+        clouds: vec![Clouds {
+            frames: 11..13,
+            cover: 1.0,
+            light: [0.01; 3],
+        }],
+        ..easy_night.clone()
+    };
+
+    let stacked = stack(&night, FileType::Tiff16);
+
+    let changes = &stacked.report["settings_changes"];
+    assert_eq!(changes[0]["by_stars"], Value::Null, "{changes}");
+    assert_trails_as_in(&easy_night, &stacked, (0..10).chain(14..24), 0.02);
+}
+
+/// Three test shots with eight times the ISO don't make the other 57 frames eight times as bright.
+#[test]
+fn a_few_test_shots_leave_the_sky_dark() {
+    let easy_night = MadeUpSequence {
+        frames: 60,
+        exposure_seconds: 118.0,
+        ..Default::default()
+    };
+    let night = MadeUpSequence {
+        sensitivity: at(6400, 8.0),
+        later_sensitivity: vec![(3, at(800, 1.0))],
+        ..easy_night.clone()
+    };
+
+    let stacked = stack(&night, FileType::Tiff16);
+
+    assert_sky_between_trails(&night, &stacked, 0.001);
+    // Close to the pole, the stars are still in the same places for a while.
+    assert_trails_as_in(&easy_night, &stacked, 20..60, 0.02);
 }
 
 /// A dusk that is ten times as bright as the night at first, and gone after half of it.
@@ -209,6 +361,180 @@ fn frames_from_dusk_add_their_stars_and_not_their_bright_sky() {
 
     assert_trails_as_in(&easy_night, &stacked, 0..24, 0.04);
     assert_sky_between_trails(&night, &stacked, 0.001);
+}
+
+/// A JPEG has so few steps of brightness that a smooth dusk becomes bands. They are no noise that hides stars, and no
+/// stars either.
+#[test]
+fn trails_have_no_breaks_in_the_dusk_of_jpeg_photos() {
+    let easy_night = MadeUpSequence::default();
+    let night = MadeUpSequence {
+        dusk: Some(dusk()),
+        ..easy_night.clone()
+    };
+
+    let stacked = stack(&night, FileType::Jpeg);
+
+    assert_trails_as_in(&easy_night, &stacked, 0..24, 0.3);
+}
+
+/// The dusk is the brightest right above the dark land.
+#[test]
+fn trails_close_to_the_land_reach_into_the_dusk() {
+    const TIMES: f64 = 3.0;
+    let small = MadeUpSequence::default();
+    let further_out = |star: &Star| Star {
+        distance: TIMES * star.distance,
+        ..star.clone()
+    };
+    let easy_night = MadeUpSequence {
+        width: 960,
+        height: 720,
+        pole: (TIMES * small.pole.0, TIMES * small.pole.1),
+        stars: small.stars.iter().map(further_out).collect(),
+        exposure_seconds: 98.0,
+        foreground: Some(Foreground { top: 540, ..LAND }),
+        ..small
+    };
+    let night = MadeUpSequence {
+        dusk: Some(dusk()),
+        ..easy_night.clone()
+    };
+
+    let stacked = stack(&night, FileType::Tiff16);
+
+    assert_trails_as_in(&easy_night, &stacked, 0..24, 0.06);
+}
+
+/// The same in noisy photos, where the edge between the bright dusk and the dark land mustn't count as noise.
+#[test]
+fn noise_hides_few_trails_close_to_the_land_in_the_dusk() {
+    const TOP: u32 = 650;
+    let easy_night = MadeUpSequence {
+        frames: 40,
+        foreground: Some(Foreground { top: TOP, ..LAND }),
+        ..MadeUpSequence::of_a_whole_sky()
+    };
+    let night = MadeUpSequence {
+        dusk: Some(Dusk {
+            halves_after: 4.0,
+            ..dusk()
+        }),
+        camera: Camera {
+            noise: 12.0,
+            noise_of_light: 30_000.0,
+            ..Default::default()
+        },
+        ..easy_night.clone()
+    };
+
+    let stacked = stack(&night, FileType::Raw);
+    let expected = stack_with(&["--plain"], &easy_night, FileType::Raw, |_, _| {});
+
+    let (mut bright, mut missing) = (0, 0);
+    for y in TOP - 40..TOP - 3 {
+        for x in 0..night.width {
+            let green = |stacked: &Stacked| to_light(stacked.picture.get_pixel(x, y)[1]);
+            let expected = green(&expected);
+            if expected > 0.08 {
+                bright += 1;
+                missing += u32::from(green(&stacked) < 0.5 * expected);
+            }
+        }
+    }
+    assert!(bright > 1000, "only {bright} pixels to check");
+    // A few pieces are as faint as the noise of the dusk, or can't be told from its bumps next to the land.
+    assert!(
+        missing * 30 < bright,
+        "{missing} of {bright} pixels are missing"
+    );
+}
+
+/// Right above the rocks the dusk is the brightest, so it looks like a row of bright spots there. In a sky full of stars,
+/// one is close to each of them.
+#[test]
+fn the_dusk_between_rocks_is_no_star() {
+    let land = Foreground {
+        top: 700,
+        rocks: 120.0,
+        ..LAND
+    };
+    let clean = MadeUpSequence {
+        frames: 40,
+        foreground: Some(land),
+        camera: Camera {
+            noise: 12.0,
+            noise_of_light: 30_000.0,
+            ..Default::default()
+        },
+        ..MadeUpSequence::of_a_whole_sky()
+    };
+    let night = MadeUpSequence {
+        dusk: Some(Dusk {
+            light: [0.25, 0.4, 0.6],
+            halves_after: 4.0,
+        }),
+        ..clean.clone()
+    };
+
+    let [clean, night] = [clean, night].map(|night| stack(&night, FileType::Raw));
+
+    let pairs = clean.picture.pixels().zip(night.picture.pixels());
+    let light = pairs.map(|(clean, with_dusk)| [clean, with_dusk].map(|pixel| to_light(pixel[1])));
+    let dusk = light.filter(|[clean, with_dusk]| *clean < 0.03 && with_dusk - clean > 0.03);
+    // Some are at the edges of trails that the noise made wider.
+    let dusk = dusk.count();
+    assert!(dusk < 100, "{dusk} pixels show the dusk");
+}
+
+/// Between the districts of a town, the land is dark. Its lamps aren't noise, and don't hide the noise of frames that
+/// have to be brightened a lot.
+#[test]
+fn noise_stays_out_between_the_lights_of_a_town() {
+    const DISTRICT: u32 = 96;
+    const NEXT_ONE: u32 = 144;
+    let land = Foreground { top: 440, ..LAND };
+    let in_district = |place: u32| place % NEXT_ONE < DISTRICT;
+    let lamps = (320..896).step_by(6).flat_map(|x| {
+        let down = (480..720).step_by(6).map(move |y| (x, y));
+        down.filter(|&(x, y)| in_district(x) && in_district(y))
+    });
+    let lamps = lamps.map(|(x, y)| Lamp {
+        place: (f64::from(x), f64::from(y)),
+        light: [0.3, 0.25, 0.15],
+    });
+    let clean = MadeUpSequence {
+        frames: 40,
+        foreground: Some(land),
+        lamps: lamps.collect(),
+        camera: Camera {
+            noise: 40.0,
+            noise_of_light: 30_000.0,
+            ..Default::default()
+        },
+        ..MadeUpSequence::of_a_whole_sky()
+    };
+    let changed = MadeUpSequence {
+        sensitivity: at(250, 0.25),
+        later_sensitivity: vec![(24, at(1000, 1.0))],
+        ..clean.clone()
+    };
+
+    let [clean, changed] = [clean, changed].map(|night| stack(&night, FileType::Raw).picture);
+
+    let speckles = clean.enumerate_pixels().zip(changed.pixels());
+    let speckles = speckles.filter(|((x, y, clean), changed)| {
+        // 8 pixels away from the lamps, their light is gone.
+        let is_dark = |place: u32| (DISTRICT + 8..NEXT_ONE - 8).contains(&(place % NEXT_ONE));
+        let is_between = (320..896).contains(x) && (480..720).contains(y);
+        let is_noisy = (0..3).any(|n| to_light(changed[n]) - to_light(clean[n]) > 0.02);
+        is_between && (is_dark(*x) || is_dark(*y)) && is_noisy
+    });
+    let speckles = speckles.count();
+    assert!(
+        speckles < 300,
+        "{speckles} pixels between the lights show noise"
+    );
 }
 
 /// Pressing the shutter pushes many cameras a little, and then they settle. A bright star that is a few pixels away
@@ -267,29 +593,15 @@ fn stars_in_the_dusk_count_although_the_camera_was_moved() {
 fn scraps_of_cloud_hours_later_are_no_stars() {
     const LAST: u32 = 24;
     const SCRAPS: u32 = 300;
-    let view = View {
-        north_pole: [0.2, -0.35, 0.9],
-        lens: Lens {
-            projection: Projection::Rectilinear,
-            focal_length: 570.0,
-            centre: (603.0, 398.0),
-            distortion: [0.0; 2],
-        },
-    };
     let clean = MadeUpSequence {
-        width: 1200,
-        height: 800,
-        view: Some(view),
-        stars: Star::all_over_the_sky(20_000, 0.02, 1),
         frames: LAST + 1,
-        exposure_seconds: 58.0,
         pauses: vec![(LAST, 35_000.0)],
         clouds: vec![Clouds {
             frames: LAST..LAST + 1,
             cover: 1.0,
             light: [0.2, 0.25, 0.3],
         }],
-        ..Default::default()
+        ..MadeUpSequence::of_a_whole_sky()
     };
     let night = MadeUpSequence {
         glitter: Some((LAST..LAST + 1, SCRAPS)),
@@ -342,6 +654,143 @@ fn the_trails_lie_over_the_sky_of_the_darkest_and_clearest_stretch() {
     );
     assert!(stacked.said.contains(&expected), "{}", stacked.said);
     assert_trails_as_in(&easy_night, &stacked, 0..34, 0.04);
+}
+
+/// The moon makes the sky a little brighter, and hides none of the stars.
+#[test]
+fn the_night_sky_is_from_before_the_moon_rises() {
+    let night = MadeUpSequence {
+        frames: 60,
+        exposure_seconds: 118.0,
+        moon: Some((28, [0.003, 0.003, 0.004])),
+        ..Default::default()
+    };
+
+    let stacked = stack(&night, FileType::Tiff16);
+
+    let from = &stacked.report["night_sky_from"];
+    assert!(from[1].as_str().unwrap() < "frame-0029", "{from}");
+    assert_sky_between_trails(&night, &stacked, 0.001);
+}
+
+/// Somebody stands in front of the camera late at night. That frame isn't used, but the ones around it are still darker
+/// than those from the dusk.
+#[test]
+fn one_bad_frame_doesnt_spoil_the_darkest_stretch() {
+    let night = MadeUpSequence {
+        frames: 40,
+        exposure_seconds: 118.0,
+        dusk: Some(Dusk {
+            halves_after: 5.0,
+            ..dusk()
+        }),
+        clouds: vec![Clouds {
+            frames: 27..28,
+            cover: 2.0,
+            light: [0.0; 3],
+        }],
+        ..Default::default()
+    };
+
+    let stacked = stack(&night, FileType::Tiff16);
+
+    let from = &stacked.report["night_sky_from"];
+    assert!(from[1].as_str().unwrap() > "frame-0036", "{from}");
+}
+
+/// One frame shows far more spots of light than there are stars. The others are still clear, and those from the dusk aren't
+/// the night sky.
+#[test]
+fn one_frame_full_of_lights_doesnt_make_the_others_cloudy() {
+    let lamp = |number: u32| Lamp {
+        place: (
+            f64::from(25 * (number % 12) + 20),
+            f64::from(25 * (number / 12) + 20),
+        ),
+        light: [0.9; 3],
+    };
+    let night = MadeUpSequence {
+        frames: 60,
+        exposure_seconds: 118.0,
+        dusk: Some(Dusk {
+            halves_after: 5.0,
+            ..dusk()
+        }),
+        lamps: (0..100).map(lamp).collect(),
+        lamps_lit: 8..9,
+        ..Default::default()
+    };
+
+    let stacked = stack(&night, FileType::Tiff16);
+
+    let from = &stacked.report["night_sky_from"];
+    assert!(from[0].as_str().unwrap() > "frame-0030", "{from}");
+}
+
+/// Some photographers put the lens cap on after the last frame, and take dark frames for another program. Those are
+/// darker than any sky.
+#[test]
+fn dark_frames_are_not_the_night_sky() {
+    let night = MadeUpSequence {
+        frames: 29,
+        foreground: Some(LAND),
+        later_sensitivity: vec![(24, at(1600, 0.0))],
+        sensitivity: at(1600, 1.0),
+        ..Default::default()
+    };
+
+    let stacked = stack(&night, FileType::Tiff16);
+
+    let from = &stacked.report["night_sky_from"];
+    assert!(from[1].as_str().unwrap() < "frame-0025", "{from}");
+    let land = land_light(LAND, &stacked.picture);
+    assert!(
+        (land - 1.0).abs() < 0.02,
+        "the land is {land:.2} times as bright"
+    );
+}
+
+/// Somebody walks through the darkest hour with a torch. It lights up the land in two of the frames that the night sky
+/// comes from.
+#[test]
+fn torches_dont_light_up_the_land_of_the_night_sky() {
+    let night = MadeUpSequence {
+        foreground: Some(LAND),
+        lit_frames: vec![10, 14],
+        ..Default::default()
+    };
+
+    let stacked = stack(&night, FileType::Tiff16);
+
+    let land = land_light(LAND, &stacked.picture);
+    assert!(
+        (land - 1.0).abs() < 0.02,
+        "the land is {land:.2} times as bright"
+    );
+}
+
+/// Dark clouds hide most of the sky, so there is less light in those frames than in the clear ones.
+#[test]
+fn dark_clouds_are_not_the_night_sky() {
+    let night = MadeUpSequence {
+        frames: 60,
+        exposure_seconds: 118.0,
+        clouds: vec![Clouds {
+            frames: 30..60,
+            cover: 0.7,
+            light: [0.001; 3],
+        }],
+        ..Default::default()
+    };
+
+    let stacked = stack(&night, FileType::Tiff16);
+
+    let from = &stacked.report["night_sky_from"];
+    assert!(from[1].as_str().unwrap() < "frame-0032", "{from}");
+    let sky = sky_between_trails(&night, &stacked.picture);
+    for (light, expected) in sky.into_iter().zip(night.sky) {
+        assert!((light / expected - 1.0).abs() < 0.1, "the sky is {sky:.4?}");
+    }
 }
 
 /// Before the ISO was raised, the sky was a little darker. But those frames collected so little light that it drowns in

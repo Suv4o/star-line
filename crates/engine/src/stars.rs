@@ -4,6 +4,8 @@
 //! graphics card. Much of what is found isn't a star: lamps, hot pixels, waves, edges of clouds. What moves like the
 //! sky is only known once several frames are compared, so when a frame is stacked, its stars are found again.
 
+use std::ops::Range;
+
 use libraw::{Layout, Turn};
 
 use crate::coarse::Coarse;
@@ -28,7 +30,7 @@ pub(crate) struct Star {
 pub(crate) struct Found {
     /// The brightest first.
     pub stars: Vec<Star>,
-    /// These and all that are fainter.
+    /// All the spots that could be stars, also fainter ones and those close to the land.
     pub spots: Spots,
     /// The sigma of the noise in the smoothed green light, for squares of the picture before it is turned upright.
     pub noise: Coarse<1>,
@@ -66,6 +68,15 @@ struct Cells {
     /// How many points wide a cell is.
     points: usize,
     light: Vec<f32>,
+}
+
+/// How carefully stars are looked for.
+#[derive(Clone, Copy, PartialEq)]
+enum Search {
+    /// The sky model needs only some of the stars, and copes with other spots.
+    Simple,
+    /// For the picture, every star counts, and nothing else does.
+    Thorough,
 }
 
 /// A star and the piece of trail that it drew, in cells.
@@ -111,16 +122,15 @@ pub(crate) fn find(frame: &Frame, turn: Turn) -> Found {
     /// The variance that smoothing adds.
     const SMOOTHED: f64 = 1.0;
     let (width, height) = frame.size();
-    let (cells, glow) = Cells::with_stars_only(frame);
+    let (mut cells, glow) = Cells::with_stars_only(frame);
     let noise = cells.noise();
-    let mut spots = cells.spots(&at_least_unseen(&noise));
+    let least_noise = at_least_unseen(&noise);
+    let mut spots = cells.spots(&least_noise, Search::Simple);
     spots.sort_by(|a, b| {
         let by_place = a.star.place[1].total_cmp(&b.star.place[1]);
         b.star.light.total_cmp(&a.star.light).then(by_place)
     });
     let upright = |place| upright(place, (width as f64, height as f64), turn);
-    let all = (spots.iter()).map(|Spot { star, .. }| (upright(star.place), star.light));
-    let all = Spots::new(all);
     spots.truncate(MOST);
     for spot in spots.iter_mut().take(COMPARED) {
         spot.star.whole_light = cells.whole_light(spot, &glow);
@@ -132,6 +142,11 @@ pub(crate) fn find(frame: &Frame, turn: Turn) -> Found {
         .collect();
     variances.sort_unstable_by(f64::total_cmp);
     let spread = variances.get(variances.len() / 2);
+    // A star next to the land counts in the picture if others confirm it, so none of those may be hidden.
+    cells.correct_edges(&glow);
+    let all = cells.spots(&least_noise, Search::Simple).into_iter();
+    let all = all.map(|Spot { star, .. }| (upright(star.place), star.light));
+    let all = Spots::new(all);
     let stars = spots.into_iter().map(|Spot { star, .. }| Star {
         place: upright(star.place),
         ..star
@@ -161,10 +176,12 @@ pub(crate) fn places(frame: &Frame, turn: Turn, is_star: impl Fn(&Star) -> bool)
     /// How strong the first of these are, as parts of the strongest light of the star.
     const PARTS: [f32; 2] = [0.25, 0.75];
     let (width, height) = frame.size();
-    let (cells, _) = Cells::with_stars_only(frame);
+    let (mut cells, glow) = Cells::with_stars_only(frame);
     let noise = at_least_unseen(&cells.noise());
+    cells.correct_edges(&glow);
     let mut shares = vec![0; cells.light.len()];
-    let spots = cells.spots(&noise).into_iter().filter(|spot| {
+    let spots = cells.spots(&noise, Search::Thorough);
+    let spots = spots.into_iter().filter(|spot| {
         let place = upright(spot.star.place, (width as f64, height as f64), turn);
         is_star(&Star { place, ..spot.star })
     });
@@ -195,6 +212,28 @@ pub(crate) fn places(frame: &Frame, turn: Turn, is_star: impl Fn(&Star) -> bool)
         points: cells.points,
         shares,
     }
+}
+
+/// How much the light of the brightest spots is spread, as a variance. `None` if there are none.
+fn usual_variance(spots: &[Spot]) -> Option<f64> {
+    const BRIGHTEST: usize = 50;
+    let mut brightest: Vec<_> = (spots.iter())
+        .map(|spot| (spot.star.light, spot.variance))
+        .collect();
+    brightest.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+    brightest.truncate(BRIGHTEST);
+    brightest.sort_unstable_by(|a, b| a.1.total_cmp(&b.1));
+    brightest
+        .get(brightest.len() / 2)
+        .map(|(_, variance)| *variance)
+}
+
+/// Which part of the variance of a star's light is seen, if its strongest light is so many `times` as strong as the
+/// weakest that counts. Of a faint one, only the tip stands out.
+fn part_that_shows(times: f32) -> f64 {
+    // For a Gaussian that is cut off there.
+    let times = f64::from(times).max(1.001);
+    1.0 - times.ln() / (times - 1.0)
 }
 
 fn at_least_unseen(noise: &Coarse<1>) -> Coarse<1> {
@@ -320,6 +359,19 @@ impl Cells {
         (cells, glow)
     }
 
+    /// Next to where the glow ends all of a sudden, too little of it was taken away, and that hides stars. The noise has
+    /// to be measured before this: next to a bright place, a dark one would look like noise.
+    fn correct_edges(&mut self, glow: &Coarse<1>) {
+        let (mut taken, mut right) = (vec![[0.0]; self.width], vec![[0.0]; self.width]);
+        for (y, row) in self.light.chunks_exact_mut(self.width).enumerate() {
+            glow.row(y, &mut taken);
+            glow.row_with_edges(y, &mut right);
+            for ((light, [taken]), [right]) in row.iter_mut().zip(&taken).zip(&right) {
+                *light += taken - right;
+            }
+        }
+    }
+
     /// Takes away the light of the empty sky, and whatever else changes slowly from place to place.
     fn take_away_the_glow(&mut self) -> Coarse<1> {
         let (across, down) = (self.width / BLOCK, self.height / BLOCK);
@@ -418,55 +470,152 @@ impl Cells {
         }
     }
 
-    /// Finds the spots that stand out from the noise.
-    fn spots(&self, noise: &Coarse<1>) -> Vec<Spot> {
-        let mut stands_out = vec![false; self.light.len()];
+    /// For each cell, whether its light stands out from the noise.
+    fn what_stands_out(&self, noise: &Coarse<1>) -> Vec<bool> {
+        let mut stands_out = Vec::with_capacity(self.light.len());
         let mut row_of_noise = vec![[0.0]; self.width];
-        let rows = self.light.chunks_exact(self.width);
-        for (y, (light, stands_out)) in rows
-            .zip(stands_out.chunks_exact_mut(self.width))
-            .enumerate()
-        {
+        for (y, light) in self.light.chunks_exact(self.width).enumerate() {
             noise.row(y, &mut row_of_noise);
-            for ((stands_out, light), [noise]) in
-                stands_out.iter_mut().zip(light).zip(&row_of_noise)
-            {
-                *stands_out = *light > LEAST_STRENGTH * noise;
+            let strong = light.iter().zip(&row_of_noise);
+            stands_out.extend(strong.map(|(light, [noise])| *light > LEAST_STRENGTH * noise));
+        }
+        stands_out
+    }
+
+    /// Finds the spots that stand out from the noise.
+    ///
+    /// Light that is too wide for a star, such as the dusk right above the land, can have stars in front of it. A
+    /// thorough search looks there again for what is much stronger. But the dusk and clouds also have bumps, most of all
+    /// next to the dark land. They aren't as sharp as stars, or the light around them is almost as bright.
+    fn spots(&self, noise: &Coarse<1>, search: Search) -> Vec<Spot> {
+        /// How many times as strong the light has to be each time that something wide is searched again.
+        const STRONGER: f32 = 4.0;
+        /// How many times as much as usual the light of a star may be spread there. The dusk's bumps had 2 to 4 times as
+        /// much.
+        const SHARP: f64 = 2.0;
+        let mut stands_out = self.what_stands_out(noise);
+        let (mut stars, mut doubtful) = (Vec::new(), Vec::new());
+        let mut least = LEAST_STRENGTH;
+        let mut searched: Vec<_> = (0..stands_out.len())
+            .filter(|&cell| stands_out[cell])
+            .collect();
+        while !searched.is_empty() {
+            let weakest = least;
+            least *= STRONGER;
+            let is_strong = |cell: &usize| {
+                let [noise] = noise.at(cell % self.width, cell / self.width);
+                self.light[*cell] > least * noise
+            };
+            let mut in_wide_ones = Vec::new();
+            for start in searched {
+                if !stands_out[start] {
+                    continue; // it belongs to a spot that was found already
+                }
+                let (spot, is_cut_off) = self.around(start, &mut stands_out);
+                if is_cut_off {
+                    continue; // nobody knows what the rest of it looks like
+                }
+                match (search, self.star(&spot)) {
+                    (Search::Simple, star) => stars.extend(star),
+                    (Search::Thorough, None) => {
+                        in_wide_ones.extend(spot.into_iter().filter(is_strong));
+                    }
+                    (Search::Thorough, Some(star)) if self.is_next_to_an_edge(&star) => {
+                        let [noise] = noise.at(start % self.width, start / self.width);
+                        let part = part_that_shows(self.strongest(&star) / (weakest * noise));
+                        doubtful.push((star, part));
+                    }
+                    (Search::Thorough, Some(star)) => stars.push(star),
+                }
+            }
+            in_wide_ones
+                .iter()
+                .for_each(|&cell| stands_out[cell] = true);
+            searched = in_wide_ones;
+        }
+        let sharp = SHARP * usual_variance(&stars).unwrap_or(0.0);
+        let sharp = doubtful
+            .into_iter()
+            .filter(|(star, part)| star.variance < sharp * part && self.is_dark_around(star));
+        stars.extend(sharp.map(|(star, _)| star));
+        stars
+    }
+
+    /// Whether a place close to a spot is darker than the sky by more than the spot is brighter.
+    fn is_next_to_an_edge(&self, spot: &Spot) -> bool {
+        const CLOSE: usize = 4;
+        let strongest = self.strongest(spot);
+        spot.cells.iter().any(|cell| {
+            let (x, y) = (cell % self.width, cell / self.width);
+            let columns = x.saturating_sub(CLOSE)..(x + CLOSE + 1).min(self.width);
+            let mut rows = y.saturating_sub(CLOSE)..(y + CLOSE + 1).min(self.height);
+            rows.any(|y| {
+                let around = &self.light[y * self.width..][columns.clone()];
+                around.iter().any(|&light| light < -strongest)
+            })
+        })
+    }
+
+    /// Whether most of the light a few cells away from a spot is much weaker than the spot, as it is around a star.
+    fn is_dark_around(&self, spot: &Spot) -> bool {
+        const AWAY: Range<f64> = 3.0..6.0;
+        /// As a part of the spot's strongest light. It was 0.25 to 0.43 around bumps, and below 0.2 around most stars.
+        const MOST: f32 = 0.25;
+        let most = MOST * self.strongest(spot);
+        let ([x, y], [right, down]) = (spot.middle, spot.half);
+        let near = |middle: f64, half: f64, size: usize| {
+            let reach = half.abs() + AWAY.end;
+            (middle - reach).max(0.0) as usize..((middle + reach) as usize + 1).min(size)
+        };
+        let half_length = right.hypot(down).max(f64::EPSILON);
+        let (mut weak, mut strong) = (0, 0);
+        for row in near(y, down, self.height) {
+            for column in near(x, right, self.width) {
+                // How far it is from the nearest point of the piece of trail.
+                let away = [column as f64 - x, row as f64 - y];
+                let along = (away[0] * right + away[1] * down) / half_length.powi(2);
+                let along = along.clamp(-1.0, 1.0);
+                let away = (away[0] - along * right).hypot(away[1] - along * down);
+                let light = self.light[row * self.width + column];
+                let is_land = light < -most;
+                if AWAY.contains(&away) && !is_land {
+                    *(if light < most { &mut weak } else { &mut strong }) += 1;
+                }
             }
         }
-        let mut stars = Vec::new();
-        let (mut open, mut spot) = (Vec::new(), Vec::new());
-        for start in 0..stands_out.len() {
-            if !stands_out[start] {
+        weak >= strong
+    }
+
+    fn strongest(&self, spot: &Spot) -> f32 {
+        let light = spot.cells.iter().map(|&cell| self.light[cell]);
+        light.fold(0.0, f32::max)
+    }
+
+    /// All the cells that stand out and touch each other, from one of them on, and whether they reach the edge of the
+    /// picture. None of them stands out any more after that.
+    fn around(&self, start: usize, stands_out: &mut [bool]) -> (Vec<usize>, bool) {
+        let mut spot = Vec::new();
+        let mut is_cut_off = false;
+        let mut open = vec![start];
+        stands_out[start] = false;
+        while let Some(cell) = open.pop() {
+            spot.push(cell);
+            let (x, y) = (cell % self.width, cell / self.width);
+            if x == 0 || y == 0 || x == self.width - 1 || y == self.height - 1 {
+                is_cut_off = true;
                 continue;
             }
-            // Collect the cells that touch each other.
-            stands_out[start] = false;
-            spot.clear();
-            open.push(start);
-            let mut is_cut_off = false;
-            while let Some(cell) = open.pop() {
-                spot.push(cell);
-                let (x, y) = (cell % self.width, cell / self.width);
-                if x == 0 || y == 0 || x == self.width - 1 || y == self.height - 1 {
-                    is_cut_off = true;
-                    continue;
-                }
-                for row in y - 1..=y + 1 {
-                    let first = row * self.width + x - 1;
-                    for (next, stands_out) in (first..).zip(&mut stands_out[first..first + 3]) {
-                        if *stands_out {
-                            *stands_out = false;
-                            open.push(next);
-                        }
+            for row in y - 1..=y + 1 {
+                let first = row * self.width + x - 1;
+                for (next, stands_out) in (first..).zip(&mut stands_out[first..first + 3]) {
+                    if *stands_out {
+                        *stands_out = false;
+                        open.push(next);
                     }
                 }
             }
-            if !is_cut_off {
-                stars.extend(self.star(&spot));
-            }
         }
-        stars
+        (spot, is_cut_off)
     }
 
     /// Measures a spot. `None` if it is too small, or too wide for a star.
