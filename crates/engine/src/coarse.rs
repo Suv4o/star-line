@@ -62,24 +62,18 @@ impl<const N: usize> Coarse<N> {
         }
     }
 
-    /// The square that shows how bright the sky is in another one: that one itself or, if something ends there all of a
-    /// sudden, the brightest of those around it.
-    pub fn square_of_the_sky(&self, square: usize, brightness: impl Fn([f32; N]) -> f32) -> usize {
-        let light = |square: usize| brightness(self.values[square]);
+    /// If something ends all of a sudden in a square or next to it, the squares around that. Some can come up twice.
+    pub fn around_an_edge(
+        &self,
+        square: usize,
+        brightness: impl Fn([f32; N]) -> f32,
+    ) -> impl Iterator<Item = usize> {
         let (column, row) = (square % self.across, square / self.across);
-        let mut corners = [[0, 0], [1, 0], [0, 1], [1, 1]]
+        [[0, 0], [1, 0], [0, 1], [1, 1]]
             .into_iter()
-            .map(|[right, below]| [column + right, row + below])
-            .filter(|&corner| self.is_edge(corner, light))
-            .flat_map(|corner| self.around_corner(corner, 2));
-        let first = corners.next().unwrap_or(square);
-        corners.fold(first, |brightest, other| {
-            if light(other) > light(brightest) {
-                other
-            } else {
-                brightest
-            }
-        })
+            .map(move |[right, below]| [column + right, row + below])
+            .filter(move |&corner| self.is_edge(corner, |square| brightness(self.values[square])))
+            .flat_map(|corner| self.around_corner(corner, 2))
     }
 
     /// Whether something ends all of a sudden between the four squares around a corner.

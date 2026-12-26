@@ -579,6 +579,74 @@ fn noise_of_the_first_photos_stays_out_above_the_land() {
     }
 }
 
+/// The moon rises over land that is brighter than the sky, such as snow in the light of a town. That land isn't the sky, and
+/// it leaves no glow of its own above it.
+#[test]
+fn bright_land_leaves_no_glow_in_the_sky() {
+    let clean = MadeUpSequence {
+        frames: 60,
+        foreground: Some(Foreground {
+            top: 650,
+            light: [0.6, 0.5, 0.3],
+            rocks: 0.0,
+        }),
+        camera: Camera {
+            noise: 12.0,
+            noise_of_light: 30_000.0,
+            ..Default::default()
+        },
+        ..MadeUpSequence::of_a_whole_sky()
+    };
+    let night = MadeUpSequence {
+        moon: Some((30, [0.010, 0.012, 0.016])),
+        ..clean.clone()
+    };
+
+    let stacked = stack(&night, FileType::Raw);
+
+    let glow = brighter_than_drawn(&stacked.picture, &trails_as_drawn(&clean), 0.02);
+    // The last row above the land gets some of its light when a RAW photo is developed.
+    assert!(glow < 500, "{glow} pixels show a glow");
+}
+
+/// Only a few stars are bright enough for a very bright dusk. All of them are there from the first photo on.
+#[test]
+fn a_bright_dusk_hides_no_bright_stars() {
+    let clean = MadeUpSequence {
+        frames: 60,
+        stars: Star::all_over_the_sky(3_000, 0.03, 1),
+        camera: Camera {
+            noise: 12.0,
+            noise_of_light: 30_000.0,
+            ..Default::default()
+        },
+        ..MadeUpSequence::of_a_whole_sky()
+    };
+    let night = MadeUpSequence {
+        dusk: Some(Dusk {
+            light: [0.48, 0.72, 1.2],
+            halves_after: 10.0,
+        }),
+        ..clean.clone()
+    };
+
+    let stacked = stack(&night, FileType::Raw);
+
+    let drawn = trails_as_drawn(&clean);
+    let pieces = stacked.picture.pixels().zip(&drawn);
+    let pieces = pieces.filter(|(_, drawn)| drawn[1] > 0.2);
+    let (mut bright, mut missing) = (0, 0);
+    for (pixel, drawn) in pieces {
+        bright += 1;
+        missing += u32::from((0..3).any(|n| to_light(pixel[n]) < 0.5 * drawn[n]));
+    }
+    assert!(bright > 1000, "only {bright} pixels to check");
+    assert!(
+        missing * 100 < bright,
+        "{missing} of {bright} pixels are missing"
+    );
+}
+
 /// Between the districts of a town, the land is dark. Its lamps aren't noise, and don't hide the noise of frames that
 /// have to be brightened a lot.
 #[test]

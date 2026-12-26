@@ -488,12 +488,13 @@ impl Cells {
     fn spots(&self, noise: &Coarse<1>, search: Search) -> Vec<Spot> {
         /// How many times as strong the light has to be each time that something wide is searched again.
         const STRONGER: f32 = 4.0;
-        /// How many times as much as usual the light of a star may be spread there. The dusk's bumps had 2 to 4 times as
-        /// much.
-        const SHARP: f64 = 2.0;
+        /// How many times as much as usual the light of a doubtful star may be spread. The dusk's bumps next to the land
+        /// had 1.5 to 4 times as much.
+        const SPREAD_IN_THE_SKY: f64 = 2.0;
+        const SPREAD_AT_THE_LAND: f64 = 1.4;
         let mut stands_out = self.what_stands_out(noise);
         let (mut stars, mut doubtful) = (Vec::new(), Vec::new());
-        // How bright the spots in the open sky are, and how much their light is spread.
+        // How bright the spots in the open sky are, and how much their light would be spread if all of it showed.
         let mut variances = Vec::new();
         let mut least = LEAST_STRENGTH;
         let mut searched: Vec<_> = (0..stands_out.len())
@@ -524,13 +525,15 @@ impl Cells {
                         let (x, y) = (start % self.width, start / self.width);
                         let ([noise], [glow]) = (noise.at(x, y), glow.at(x, y));
                         let strongest = self.strongest(&star);
+                        let part = part_that_shows(strongest / (weakest * noise));
                         let is_next_to_an_edge = self.is_next_to_an_edge(&star);
                         if !is_next_to_an_edge {
-                            variances.push((star.star.light, star.variance));
+                            variances.push((star.star.light, star.variance / part));
                         }
-                        if is_next_to_an_edge || strongest < EDGE * glow {
-                            let part = part_that_shows(strongest / (weakest * noise));
-                            doubtful.push((star, part));
+                        if is_next_to_an_edge {
+                            doubtful.push((star, SPREAD_AT_THE_LAND * part));
+                        } else if strongest < EDGE * glow {
+                            doubtful.push((star, SPREAD_IN_THE_SKY * part));
                         } else {
                             stars.push(star);
                         }
@@ -542,10 +545,10 @@ impl Cells {
                 .for_each(|&cell| stands_out[cell] = true);
             searched = in_wide_ones;
         }
-        let sharp = SHARP * usual_variance(variances).unwrap_or(0.0);
+        let usual = usual_variance(variances).unwrap_or(0.0);
         let sharp = doubtful
             .into_iter()
-            .filter(|(star, part)| star.variance < sharp * part && self.is_dark_around(star));
+            .filter(|(star, spread)| star.variance < spread * usual && self.is_dark_around(star));
         stars.extend(sharp.map(|(star, _)| star));
         stars
     }
