@@ -11,6 +11,7 @@ use std::sync::{Mutex, PoisonError};
 use std::thread;
 
 use image::{ImageBuffer, Rgb};
+use made_up_sequences::{FileType, MadeUpSequence, Star};
 
 mod command;
 #[path = "real_sequences/lost_light.rs"]
@@ -225,42 +226,58 @@ fn no_light_is_lost_from_real_raw_sequences() {
 /// Evening out the frames must not lose a star. The plain stack has them all, next to everything that isn't one.
 #[test]
 fn no_trail_of_the_plain_stack_is_missing() {
-    /// The most light of bright trails that may be missing.
-    const MOST: f64 = 0.0005;
     for types in [&RAW[..], &FINISHED] {
         for_each_sequence(types, |folder, _| {
             let name = folder.display();
             let (stack, report) = stack(folder);
             let (plain, _) = stack_with(&["--plain"], folder);
             if report["sky_model"].is_null() {
-                println!("no sky model to know the trails by: {name}");
+                println!(
+                    "skipped: the trails of {name}, because no sky model tells them from other lights"
+                );
                 return;
             }
 
             let light = lost_light::compare(&plain, &stack, &report["sky_model"]);
 
-            let missing = light.missing / light.all;
             println!(
-                "compared {name}: {:.4}% of the trails' light is missing, sky {:.0}% of the picture, in {} and {}",
-                100.0 * missing,
-                100.0 * light.sky,
-                report["stacking_seconds"],
-                report["night_sky_from"],
+                "compared {name}: {light}, in {} s and {}",
+                report["stacking_seconds"], report["night_sky_from"]
             );
-            assert!(
-                light.sky > 0.05 && light.all > 1000.0,
-                "{name}: hardly any trails to compare, {} in {:.0}% of the picture",
-                light.all,
-                100.0 * light.sky
-            );
-            assert!(
-                missing <= MOST,
-                "{name}: {:.3}% of the trails' light is missing, most of it at {:?}",
-                100.0 * missing,
-                light.worst
-            );
+            assert_eq!(light.trouble(), None, "{name}");
         });
     }
+}
+
+/// The comparison above is only worth something if it notices trails that are gone.
+#[test]
+fn the_comparison_with_the_plain_stack_notices_lost_trails() {
+    let night = MadeUpSequence {
+        stars: Star::all_over_the_sky(20_000, 0.05, 1),
+        frames: 60,
+        ..MadeUpSequence::of_a_whole_sky()
+    };
+    let photos = tempfile::tempdir().unwrap();
+    night.write(photos.path(), FileType::Tiff16).unwrap();
+    let (plain, report) = stack_with(&["--plain"], photos.path());
+    let without = |is_gone: fn(u32, u32) -> bool| {
+        let mut stack = plain.clone();
+        for (x, y, pixel) in stack.enumerate_pixels_mut() {
+            if is_gone(x, y) {
+                *pixel = Rgb([6500, 7300, 9800]); // about as dark as the sky
+            }
+        }
+        lost_light::compare(&plain, &stack, &report["sky_model"])
+    };
+
+    let nothing = without(|_, _| false);
+    assert_eq!(nothing.trouble(), None, "{nothing}");
+    let some_pieces = without(|x, y| (500..540).contains(&x) && (300..340).contains(&y));
+    assert!(some_pieces.trouble().is_some(), "{some_pieces}");
+    let half = without(|x, _| x < 600);
+    assert!(half.trouble().is_some(), "{half}");
+    let almost_all = without(|x, _| x < 1000);
+    assert!(almost_all.trouble().is_some(), "{almost_all}");
 }
 
 /// Stacks frames from the whole of every sequence, from links with random names. The original names are in the
