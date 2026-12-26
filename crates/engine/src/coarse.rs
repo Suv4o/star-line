@@ -1,5 +1,9 @@
 //! Values that change slowly over a picture, such as the light of the empty sky.
 
+/// By what part of its brightness the sky never changes from one square to the next. So its glow is known to about that
+/// part.
+pub(crate) const EDGE: f32 = 0.2;
+
 /// `N` values for each square of a picture. In between, they are blended evenly from the middle of a square to
 /// the middle of the next. `stacking.wgsl` does the same.
 #[derive(Clone, Debug)]
@@ -36,8 +40,6 @@ impl<const N: usize> Coarse<N> {
     /// The same, but where something ends all of a sudden, as the sky does at the land, the brightest value of the
     /// squares around counts. Blended, it would be too dark next to the land, and in squares that are half land too.
     pub fn row_with_edges(&self, y: usize, row: &mut [[f32; N]]) {
-        /// By what part of its brightness the sky never changes from one square to the next.
-        const EDGE: f32 = 0.2;
         self.row(y, row);
         let below = (y + self.size / 2) / self.size;
         for right in 0..=self.across {
@@ -47,29 +49,61 @@ impl<const N: usize> Coarse<N> {
             } else {
                 (right * self.size + self.size / 2).min(row.len())
             };
-            // The squares within so many of the point between the four that are blended there.
-            let near = |away: usize| {
-                let around = |place: usize, squares: usize| {
-                    place.saturating_sub(away).min(squares - 1)..(place + away).min(squares)
-                };
-                let columns = around(right, self.across);
-                let rows = around(below, self.down);
-                rows.flat_map(move |down| {
-                    let row = &self.values[down * self.across..][..self.across];
-                    &row[columns.clone()]
-                })
-            };
             for n in 0..N {
-                let brightest = |away| near(away).map(|value| value[n]).fold(f32::MIN, f32::max);
-                let darkest = near(1).map(|value| value[n]).fold(f32::MAX, f32::min);
-                if brightest(1) - darkest > EDGE * brightest(1).abs() {
-                    let brightest = brightest(2);
-                    for value in &mut row[from..to] {
-                        value[n] = brightest;
-                    }
+                let light = |square: usize| self.values[square][n];
+                if self.is_edge([right, below], light) {
+                    let around = self.around_corner([right, below], 2).map(light);
+                    let brightest = around.fold(f32::MIN, f32::max);
+                    row[from..to]
+                        .iter_mut()
+                        .for_each(|value| value[n] = brightest);
                 }
             }
         }
+    }
+
+    /// The square that shows how bright the sky is in another one: that one itself or, if something ends there all of a
+    /// sudden, the brightest of those around it.
+    pub fn square_of_the_sky(&self, square: usize, brightness: impl Fn([f32; N]) -> f32) -> usize {
+        let light = |square: usize| brightness(self.values[square]);
+        let (column, row) = (square % self.across, square / self.across);
+        let mut corners = [[0, 0], [1, 0], [0, 1], [1, 1]]
+            .into_iter()
+            .map(|[right, below]| [column + right, row + below])
+            .filter(|&corner| self.is_edge(corner, light))
+            .flat_map(|corner| self.around_corner(corner, 2));
+        let first = corners.next().unwrap_or(square);
+        corners.fold(first, |brightest, other| {
+            if light(other) > light(brightest) {
+                other
+            } else {
+                brightest
+            }
+        })
+    }
+
+    /// Whether something ends all of a sudden between the four squares around a corner.
+    fn is_edge(&self, corner: [usize; 2], light: impl Fn(usize) -> f32) -> bool {
+        let (darkest, brightest) = (self.around_corner(corner, 1).map(light))
+            .fold((f32::MAX, f32::MIN), |(darkest, brightest), light| {
+                (darkest.min(light), brightest.max(light))
+            });
+        brightest - darkest > EDGE * brightest.abs()
+    }
+
+    /// The squares that are at most so many away from a corner, which is given by the square to its right and below.
+    fn around_corner(
+        &self,
+        [right, below]: [usize; 2],
+        away: usize,
+    ) -> impl Iterator<Item = usize> + use<N> {
+        let around = |place: usize, squares: usize| {
+            place.saturating_sub(away).min(squares - 1)..(place + away).min(squares)
+        };
+        let across = self.across;
+        let columns = around(right, across);
+        around(below, self.down)
+            .flat_map(move |row| columns.clone().map(move |column| row * across + column))
     }
 
     /// The value at a point.

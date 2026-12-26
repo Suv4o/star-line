@@ -164,6 +164,9 @@ pub struct MadeUpSequence {
     pub scatter: f64,
     /// Spots that are somewhere else in each frame, like glitter on water: in which frames, and how many.
     pub glitter: Option<(Range<u32>, u32)>,
+    /// How many single points of the sensor always look bright, and how bright the brightest are. Light and settings don't
+    /// change them.
+    pub hot_pixels: Option<(u32, f64)>,
     /// What takes the photos.
     pub camera: Camera,
 }
@@ -212,6 +215,7 @@ impl Default for MadeUpSequence {
             wind: 0.0,
             scatter: 0.0,
             glitter: None,
+            hot_pixels: None,
             camera: Camera::default(),
         }
     }
@@ -339,7 +343,7 @@ impl MadeUpSequence {
     }
 
     /// The linear light one frame collects, row by row from the top left.
-    fn light(&self, frame: u32) -> Vec<[f64; 3]> {
+    pub fn light(&self, frame: u32) -> Vec<[f64; 3]> {
         let mut light = vec![self.sky; self.width as usize * self.height as usize];
         for (number, star) in self.stars.iter().enumerate() {
             self.add_star(star, number as u32, frame, &mut light);
@@ -390,6 +394,15 @@ impl MadeUpSequence {
         light
             .iter_mut()
             .for_each(|pixel| *pixel = pixel.map(|value| strength * value));
+        if let Some((count, brightest)) = self.hot_pixels {
+            let mut random = Random::new(77);
+            for _ in 0..count {
+                let place = (light.len() as f64 * random.uniform()) as usize;
+                // Most are faint.
+                let hot = brightest * random.uniform().powi(2);
+                light[place].iter_mut().for_each(|value| *value += hot);
+            }
+        }
         light
     }
 
