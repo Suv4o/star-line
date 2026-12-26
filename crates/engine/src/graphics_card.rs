@@ -10,9 +10,11 @@ use bytemuck::{Pod, Zeroable};
 use libraw::Layout;
 use wgpu::util::DeviceExt;
 
-use crate::balance::Share;
+use crate::balance::{ForegroundShare, Share};
+use crate::coarse::Coarse;
 use crate::cut_off::{BLOCK, DEPTHS};
 use crate::photo::Frame;
+use crate::processor;
 use crate::raw::{RawFrame, colour_at};
 use crate::stack::{Layers, Stacker, Trouble};
 use crate::stars::StarPlaces;
@@ -55,6 +57,8 @@ pub(crate) struct GraphicsCard {
     height: usize,
     /// Whether there is a night sky yet.
     has_night: bool,
+    /// Whether anything was added to the foreground yet.
+    has_foreground: bool,
     /// Whether there are any trails yet.
     has_trails: bool,
 }
@@ -66,6 +70,7 @@ struct Strip {
     developed: wgpu::Buffer,
     night: wgpu::Buffer,
     trails: wgpu::Buffer,
+    foreground: wgpu::Buffer,
 }
 
 /// What `stacking.wgsl` has to know about a strip. It has the same `Settings` and says what each of them is.
@@ -114,6 +119,7 @@ struct Programs {
     bayer: [wgpu::ComputePipeline; 6],
     x_trans: [wgpu::ComputePipeline; 4],
     add_to_night: wgpu::ComputePipeline,
+    add_to_foreground: wgpu::ComputePipeline,
     keep_brightest: wgpu::ComputePipeline,
 }
 
@@ -175,7 +181,7 @@ impl GraphicsCard {
         let write = wgpu::BufferBindingType::Storage { read_only: false };
         // The most that every card can take is eight of these.
         let layout = layout(&device, &[read, read, read, read, write, write]);
-        let stacking_layout = self::layout(&device, &[read, read, read, write, write]);
+        let stacking_layout = self::layout(&device, &[read, read, read, write, write, write]);
         let card = Self {
             name: about.name,
             programs: Programs::new(&device, &layout, &stacking_layout),
@@ -199,6 +205,7 @@ impl GraphicsCard {
             width: 0,
             height: 0,
             has_night: false,
+            has_foreground: false,
             has_trails: false,
             device,
             queue,
@@ -228,23 +235,28 @@ impl GraphicsCard {
         (self.width, self.height) = (width, height);
         let strip = |top: usize| {
             let rows = ROWS.min(height - top);
-            let buffer = |label| {
-                self.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some(label),
-                    size: (width * rows * 3 * FLOAT) as u64,
-                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-                    mapped_at_creation: false,
-                })
-            };
+            let buffer = |label| self.part_of_picture(label, width * rows * 3);
             Strip {
                 top,
                 rows,
                 developed: buffer("developed"),
                 night: buffer("night"),
                 trails: buffer("trails"),
+                // It gets its size when something is added to it, which plain stacks never do.
+                foreground: self.part_of_picture("foreground", 4),
             }
         };
         self.strips = (0..height).step_by(ROWS).map(strip).collect();
+    }
+
+    /// Memory for so many numbers of a strip, all 0 at first.
+    fn part_of_picture(&self, label: &str, numbers: usize) -> wgpu::Buffer {
+        self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size: (numbers * FLOAT) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        })
     }
 
     /// Runs programs on every strip, one after the other, and waits until they are done. In the order of the
@@ -278,11 +290,11 @@ impl GraphicsCard {
         self.submit(commands)
     }
 
-    /// Adds a share of the developed frame to the night sky or to the trails.
-    fn add(
+    /// Adds a share of the developed frame to the night sky, to the foreground or to the trails.
+    fn add<const N: usize>(
         &mut self,
         program: fn(&Programs) -> &wgpu::ComputePipeline,
-        share: &Share,
+        share: &Coarse<N>,
         stars: Option<&StarPlaces>,
     ) -> Result<(), Trouble> {
         let cells = stars.map_or([0; 3], |stars| {
@@ -321,13 +333,33 @@ impl GraphicsCard {
             size_of::<StackSettings>(),
             0,
             &shared.map(|room| &room.buffer),
-            |strip| vec![&strip.developed, &strip.night, &strip.trails],
+            |strip| {
+                vec![
+                    &strip.developed,
+                    &strip.night,
+                    &strip.trails,
+                    &strip.foreground,
+                ]
+            },
         )
     }
 
     /// Fetches a picture from the card, of which each strip has a part.
     fn fetch(&self, part: fn(&Strip) -> &wgpu::Buffer) -> Result<Picture, Trouble> {
         let mut picture = Picture::black(self.width as u32, self.height as u32);
+        self.fetch_strips(part, |first, light| {
+            let light = bytemuck::cast_slice(light);
+            picture.light[first..][..light.len()].copy_from_slice(light);
+        })?;
+        Ok(picture)
+    }
+
+    /// Fetches the numbers of each strip from the card. `take` gets them with the number of the strip's first point.
+    fn fetch_strips(
+        &self,
+        part: fn(&Strip) -> &wgpu::Buffer,
+        mut take: impl FnMut(usize, &[f32]),
+    ) -> Result<(), Trouble> {
         for strip in &self.strips {
             let part = part(strip);
             let copy = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -343,10 +375,9 @@ impl GraphicsCard {
             let light = copy.get_mapped_range(..).map_err(|reason| {
                 Trouble(format!("the picture can't be fetched from it ({reason})"))
             })?;
-            picture.light[strip.top * self.width..][..strip.rows * self.width]
-                .copy_from_slice(bytemuck::cast_slice(&light));
+            take(strip.top * self.width, bytemuck::cast_slice(&light));
         }
-        Ok(picture)
+        Ok(())
     }
 
     fn submit(&self, commands: wgpu::CommandEncoder) -> Result<(), Trouble> {
@@ -450,6 +481,19 @@ impl Stacker for GraphicsCard {
         self.add(|programs| &programs.add_to_night, share, None)
     }
 
+    fn add_to_foreground(&mut self, share: &ForegroundShare) -> Result<(), Trouble> {
+        if !self.has_foreground {
+            let size = |strip: &Strip| self.width * strip.rows * 4;
+            let buffer = |strip| self.part_of_picture("foreground", size(strip));
+            let buffers: Vec<_> = self.strips.iter().map(buffer).collect();
+            for (strip, buffer) in self.strips.iter_mut().zip(buffers) {
+                strip.foreground = buffer;
+            }
+            self.has_foreground = true;
+        }
+        self.add(|programs| &programs.add_to_foreground, share, None)
+    }
+
     fn keep_brightest(&mut self, share: &Share, stars: Option<&StarPlaces>) -> Result<(), Trouble> {
         self.add(|programs| &programs.keep_brightest, share, stars)?;
         self.has_trails = true;
@@ -457,12 +501,29 @@ impl Stacker for GraphicsCard {
     }
 
     fn finish(self: Box<Self>) -> Result<Layers, Trouble> {
+        let night = if self.has_night {
+            Some(self.fetch(|strip| &strip.night)?)
+        } else {
+            None
+        };
+        let foreground = match night.clone().filter(|_| self.has_foreground) {
+            Some(mut picture) => {
+                self.fetch_strips(
+                    |strip| &strip.foreground,
+                    |first, sums| {
+                        let (sums, _) = sums.as_chunks();
+                        for (light, sums) in picture.light[first..].iter_mut().zip(sums) {
+                            *light = processor::average(*sums, *light);
+                        }
+                    },
+                )?;
+                Some(picture)
+            }
+            None => None,
+        };
         Ok(Layers {
-            night: if self.has_night {
-                Some(self.fetch(|strip| &strip.night)?)
-            } else {
-                None
-            },
+            night,
+            foreground,
             trails: self.fetch(|strip| &strip.trails)?,
         })
     }
@@ -651,6 +712,7 @@ impl Programs {
             ]
             .map(&develop),
             add_to_night: stack("add_to_night"),
+            add_to_foreground: stack("add_to_foreground"),
             keep_brightest: stack("keep_brightest"),
         }
     }

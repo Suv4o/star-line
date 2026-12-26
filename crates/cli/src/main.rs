@@ -26,8 +26,8 @@ enum Command {
     Stack {
         /// The folder with the photos, or a project file. Nothing in the photo folder is changed
         input: PathBuf,
-        /// The folder for the results: stack.tif and report.json, and paths.tif if you ask for it. Earlier
-        /// results in it are replaced
+        /// The folder for the results: stack.tif and report.json, and paths.tif and skyline.tif if you ask
+        /// for them. Earlier results in it are replaced
         #[arg(long, value_name = "FOLDER")]
         out: PathBuf,
         /// What has to do the work. Without this, the graphics card does it if there is one, and
@@ -39,6 +39,9 @@ enum Command {
         /// stars went. If it is right, they lie on the trails
         #[arg(long)]
         draw_paths: bool,
+        /// Also write skyline.tif: the picture with everything tinted red that was found to be foreground
+        #[arg(long)]
+        draw_skyline: bool,
         /// Make a plain stack, to compare with: the brightest light at each point, with nothing evened out
         /// or taken away
         #[arg(long)]
@@ -67,6 +70,7 @@ fn main() -> anyhow::Result<()> {
         out,
         on,
         draw_paths,
+        draw_skyline,
         plain,
     } = Arguments::parse().command;
 
@@ -85,13 +89,15 @@ fn main() -> anyhow::Result<()> {
     }
     picture.write_tiff(&out.join("stack.tif"))?;
     report.write(&out.join("report.json"))?;
-    // Paths from an earlier stack don't belong to this one.
-    let paths = out.join("paths.tif");
-    match fs::remove_file(&paths) {
-        Err(reason) if reason.kind() != ErrorKind::NotFound => {
-            return Err(reason).with_context(|| format!("can't replace {}", paths.display()));
+    // Drawings from an earlier stack don't belong to this one.
+    let [paths, skyline] = ["paths.tif", "skyline.tif"].map(|name| out.join(name));
+    for drawing in [&paths, &skyline] {
+        match fs::remove_file(drawing) {
+            Err(reason) if reason.kind() != ErrorKind::NotFound => {
+                return Err(reason).with_context(|| format!("can't replace {}", drawing.display()));
+            }
+            _ => {}
         }
-        _ => {}
     }
 
     println!(
@@ -135,6 +141,20 @@ fn main() -> anyhow::Result<()> {
             println!("{changes}. The report lists what was found");
         }
         println!("The night sky below the trails comes from the frames {first} to {last}");
+    }
+    match &report.skyline {
+        Some(found) if draw_skyline => {
+            let mut picture = picture.clone();
+            found.draw(&mut picture);
+            picture.write_tiff(&skyline)?;
+            println!("The foreground is tinted in skyline.tif");
+        }
+        None if draw_skyline => {
+            println!(
+                "There is no skyline.tif, because there are too few stars to tell where the sky ends"
+            );
+        }
+        _ => {}
     }
     if let Some(model) = &report.sky_model {
         println!(

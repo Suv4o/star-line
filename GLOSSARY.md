@@ -75,7 +75,7 @@ What the photographer sees of the app. It shows the picture and what the engine 
 _Avoid_: GUI, frontend
 
 **Report**:
-What the engine found and did for one stack: the frames used, how their order was found and how sure it is, the breaks, clock changes and settings changes between them, the frames that the night sky comes from, the sky model or why there is none, the frames it left out, the cameras, the white balance, the files it ignored, what did the work and the time each step took. It is written next to the picture.
+What the engine found and did for one stack: the frames used, how their order was found and how sure it is, the breaks, clock changes and settings changes between them, the frames that the night sky comes from, the sky model or why there is none, how much of the picture is sky, the frames it left out, the cameras, the white balance, the files it ignored, what did the work and the time each step took. It is written next to the picture.
 _Avoid_: Log, summary
 
 ### Trails
@@ -141,12 +141,20 @@ The light of the empty sky in a frame: dusk, moonlight, town lights and haze. It
 _Avoid_: Background, gradient, sky level
 
 **Night sky**:
-What the trails are laid over: the average of some frames from the darkest and clearest stretch of the sequence that collected enough light to show it. It covers the whole picture, so the foreground comes from the same frames.
+What the trails are laid over: the average of some frames from the darkest and clearest stretch of the sequence that collected enough light to show it. Without a skyline it covers the whole picture, the foreground included.
 _Avoid_: Background, base
 
 **Foreground**:
-Everything in the picture that isn't sky, water included.
+Everything in the picture that isn't sky, water included. In the finished picture it is the average of all dark frames, without what lit it up in some of them.
 _Avoid_: Ground, landscape
+
+**Dark frame**:
+A frame in which the land is about as bright as in the night sky's frames: not from the dusk, and not lit up by headlights or a torch. A frame can be dark in one part of the picture and lit in another.
+_Avoid_: Using it for photos taken with the lens cap on
+
+**Skyline**:
+The line between the sky and the foreground. It is found from where stars were seen, how steady each part of the picture is, and edges. There is none without a sky model.
+_Avoid_: Mask, horizon (that's only where the land or the sea ends in the distance)
 
 **Foreground frame**:
 A frame the photographer picks to supply the foreground, in place of the usual average of the dark frames.

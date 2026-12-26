@@ -249,6 +249,16 @@ pub(crate) fn upright([x, y]: [f64; 2], (width, height): (f64, f64), turn: Turn)
     }
 }
 
+/// Where a place in the upright picture was before that was turned. The size is that from before too.
+pub(crate) fn as_taken([x, y]: [f64; 2], (width, height): (f64, f64), turn: Turn) -> [f64; 2] {
+    match turn {
+        Turn::None => [x, y],
+        Turn::Half => [width - 1.0 - x, height - 1.0 - y],
+        Turn::Left => [width - 1.0 - y, x],
+        Turn::Right => [y, height - 1.0 - x],
+    }
+}
+
 /// The sky's own light is measured in blocks of this many cells across and down.
 const BLOCK: usize = 8;
 

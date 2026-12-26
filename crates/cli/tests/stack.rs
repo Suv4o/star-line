@@ -10,7 +10,7 @@ use std::time::{Instant, SystemTime};
 
 use image::{DynamicImage, ImageBuffer, Rgb, Rgba, imageops};
 use made_up_sequences::{
-    Camera, Dusk, FileType, Foreground, MadeUpSequence, Mosaic, Sensitivity, Star, Turned,
+    Camera, Dusk, FileType, Foreground, Lamp, MadeUpSequence, Mosaic, Sensitivity, Star, Turned,
 };
 use serde_json::json;
 
@@ -1197,6 +1197,55 @@ fn the_graphics_card_and_the_processor_even_out_a_night_the_same_way() {
         ..Default::default()
     };
     for file_type in [FileType::Raw, FileType::Tiff16] {
+        assert_same_picture_everywhere(&night, file_type);
+    }
+}
+
+/// The foreground is an average of the dark frames only. The first ones were taken with less light, and in some something
+/// lit up the land.
+#[test]
+fn the_graphics_card_and_the_processor_average_the_same_foreground() {
+    if !has_graphics_card() {
+        return;
+    }
+    let sensitivity = |iso, strength| Sensitivity {
+        iso: Some(iso),
+        aperture: Some(4.0),
+        strength,
+    };
+    let lamp = |y, light| Lamp {
+        place: (150.0, y),
+        light: [light; 3],
+    };
+    let night = MadeUpSequence {
+        width: 321,
+        height: 1203,
+        exposure_seconds: 58.0,
+        foreground: Some(Foreground {
+            top: 700,
+            light: [0.006, 0.005, 0.004],
+            rocks: 60.0,
+        }),
+        sensitivity: sensitivity(400, 0.25),
+        later_sensitivity: vec![(6, sensitivity(1600, 1.0))],
+        lit_frames: vec![9, 15],
+        lamps: vec![lamp(800.0, 0.6), lamp(1030.0, 0.2)],
+        lamps_lit: 11..14,
+        camera: Camera {
+            noise: 15.0,
+            noise_of_light: 90_000.0,
+            turned: vec![Turned::Right],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    for file_type in [FileType::Raw, FileType::Tiff16] {
+        let photos = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        night.write(photos.path(), file_type).unwrap();
+        assert_worked(&stack(photos.path(), out.path()));
+        assert!(report(out.path())["skyline"].is_object(), "{file_type:?}");
+
         assert_same_picture_everywhere(&night, file_type);
     }
 }

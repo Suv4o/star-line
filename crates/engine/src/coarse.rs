@@ -6,7 +6,7 @@ pub(crate) const EDGE: f32 = 0.2;
 
 /// `N` values for each square of a picture. In between, they are blended evenly from the middle of a square to
 /// the middle of the next. `stacking.wgsl` does the same.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Coarse<const N: usize> {
     pub across: usize,
     pub down: usize,
@@ -83,6 +83,15 @@ impl<const N: usize> Coarse<N> {
                 (darkest.min(light), brightest.max(light))
             });
         brightest - darkest > EDGE * brightest.abs()
+    }
+
+    /// A square and those that touch it.
+    pub fn around(&self, square: usize) -> impl Iterator<Item = usize> + use<N> {
+        let across = self.across;
+        let near = |place: usize, squares: usize| place.saturating_sub(1)..(place + 2).min(squares);
+        let columns = near(square % across, across);
+        near(square / across, self.down)
+            .flat_map(move |row| columns.clone().map(move |column| row * across + column))
     }
 
     /// The squares that are at most so many away from a corner, which is given by the square to its right and below.

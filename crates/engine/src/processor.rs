@@ -3,7 +3,7 @@
 use rayon::prelude::*;
 
 use crate::Picture;
-use crate::balance::Share;
+use crate::balance::{ForegroundShare, Share};
 use crate::photo::Frame;
 use crate::stack::{Layers, Stacker, Trouble};
 use crate::stars::StarPlaces;
@@ -12,6 +12,8 @@ use crate::stars::StarPlaces;
 pub(crate) struct Processor {
     developed: Option<Picture>,
     night: Option<Picture>,
+    /// The sum of the light of all frames at each point, and how much they count together.
+    foreground: Vec<[f32; 4]>,
     trails: Option<Picture>,
 }
 
@@ -38,6 +40,33 @@ impl Stacker for Processor {
                     })
             }
         }
+        Ok(())
+    }
+
+    fn add_to_foreground(&mut self, share: &ForegroundShare) -> Result<(), Trouble> {
+        let developed = self.developed.as_ref().expect("a frame was developed");
+        let width = developed.width as usize;
+        let night = self.night.as_ref().expect("the night sky comes first");
+        self.foreground.resize(developed.light.len(), [0.0; 4]);
+        let rows = (self.foreground.par_chunks_exact_mut(width))
+            .zip(developed.light.par_chunks_exact(width))
+            .zip(night.light.par_chunks_exact(width));
+        rows.enumerate().for_each_init(
+            || vec![[0.0; 3]; width],
+            |shares, (y, ((sums, light), night))| {
+                share.row(y, shares);
+                let points = sums.iter_mut().zip(light).zip(night).zip(shares);
+                for (((sums, light), night), [weight, times, most]) in points {
+                    let light = light.map(|light| *times * light);
+                    if brightness(light) > 1.5 * brightness(*night).max(0.0) + *most {
+                        continue;
+                    }
+                    let [red, green, blue] = light;
+                    let more = [red, green, blue, 1.0].map(|more| *weight * more);
+                    *sums = std::array::from_fn(|n| sums[n] + more[n]);
+                }
+            },
+        );
         Ok(())
     }
 
@@ -73,8 +102,17 @@ impl Stacker for Processor {
     }
 
     fn finish(self: Box<Self>) -> Result<Layers, Trouble> {
+        let foreground = self.night.as_ref().filter(|_| !self.foreground.is_empty());
+        let foreground = foreground.map(|night| {
+            let sums = self.foreground.par_iter().zip(&night.light);
+            Picture {
+                light: sums.map(|(sums, night)| average(*sums, *night)).collect(),
+                ..*night
+            }
+        });
         Ok(Layers {
             night: self.night,
+            foreground,
             trails: self.trails.expect("there is at least one frame"),
         })
     }
@@ -103,6 +141,15 @@ fn of_share(share: &[f32; 6], light: [f32; 3], night: [f32; 3]) -> [f32; 3] {
     let [times, red, green, blue, nights, _] = *share;
     let glow = [red, green, blue];
     std::array::from_fn(|colour| times * light[colour] - glow[colour] - nights * night[colour])
+}
+
+/// The light of the foreground at one point, or that of the night where hardly any frame counts.
+pub(crate) fn average([red, green, blue, weight]: [f32; 4], night: [f32; 3]) -> [f32; 3] {
+    const HARDLY: f32 = 1e-3;
+    if weight < HARDLY {
+        return night;
+    }
+    [red, green, blue].map(|sum| sum / weight)
 }
 
 /// How bright linear sRGB light looks (the Rec. 709 weights).

@@ -1,11 +1,11 @@
-//! Lays the trails over the night sky.
+//! Joins the sky and the foreground, and lays the trails over the night sky.
 
 use rayon::prelude::*;
 
-use crate::Picture;
 use crate::coarse::Coarse;
 use crate::processor::brightness;
 use crate::stars::UNSEEN_NOISE;
+use crate::{Picture, Skyline};
 
 /// How many points wide and high the squares are in which the noise is measured.
 const SQUARE: usize = 32;
@@ -13,7 +13,13 @@ const SQUARE: usize = 32;
 /// Lays the trails over the night sky. What is no trail is noise: of hundreds of frames, the brightest noise was
 /// kept at each point, which would make the sky brighter and give it a tint. So the light that is everywhere is taken
 /// away, and what hardly stands out from it fades.
-pub(crate) fn lay_over(mut night: Picture, trails: Picture) -> Picture {
+///
+/// If the skyline is known, everything below it comes from the picture of the foreground, and no trail is laid there.
+pub(crate) fn lay_over(
+    mut night: Picture,
+    trails: Picture,
+    foreground: Option<(&Skyline, Picture)>,
+) -> Picture {
     /// From how many times the noise on light starts to count, and from how many times on all of it does.
     const FADED: f32 = 0.6;
     const WHOLE: f32 = 2.8;
@@ -23,15 +29,26 @@ pub(crate) fn lay_over(mut night: Picture, trails: Picture) -> Picture {
     let width = night.width as usize;
     let rows = (night.light.par_chunks_exact_mut(width)).zip(trails.light.par_chunks_exact(width));
     rows.enumerate().for_each_init(
-        || vec![[0.0; 4]; width],
-        |floors, (y, (night, trails))| {
+        || (vec![[0.0; 4]; width], vec![[1.0]; width]),
+        |(floors, skies), (y, (night, trails))| {
             floor.row(y, floors);
-            for ((night, trail), floor) in night.iter_mut().zip(trails).zip(floors) {
+            if let Some((skyline, foreground)) = &foreground {
+                skyline.sky.row(y, skies);
+                let foreground = &foreground.light[y * width..][..width];
+                for ((night, foreground), [sky]) in night.iter_mut().zip(foreground).zip(&*skies) {
+                    *night =
+                        std::array::from_fn(|n| foreground[n] + sky * (night[n] - foreground[n]));
+                }
+            }
+            for (((night, trail), floor), [sky]) in
+                night.iter_mut().zip(trails).zip(floors).zip(skies)
+            {
                 let [red, green, blue, noise] = *floor;
                 let floor = [red, green, blue];
                 let above = (brightness(*trail) - brightness(floor)) / noise;
                 let share = ((above - FADED) / (WHOLE - FADED)).clamp(0.0, 1.0);
-                let share = share * share * (3.0 - 2.0 * share);
+                // A trail ends where the foreground starts, so nothing may be missing right before it.
+                let share = share * share * (3.0 - 2.0 * share) * (2.0 * *sky).min(1.0);
                 let under = 1.0 - (above / STRONG).clamp(0.0, 1.0);
                 for colour in 0..3 {
                     night[colour] += share * (trail[colour] - under * floor[colour]);

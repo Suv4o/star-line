@@ -94,6 +94,54 @@ impl Foreground {
     }
 }
 
+/// The sea in front of the sky. It has the sky's light, so only its waves tell the two apart.
+#[derive(Clone, Copy, Debug)]
+pub struct Sea {
+    /// The first row of the picture that belongs to it.
+    pub top: u32,
+    /// The waves make it brighter or darker by up to this part of its light, in each frame at other places.
+    pub waves: f64,
+}
+
+impl Sea {
+    fn draw_over(&self, light: &mut [[f64; 3]], width: u32, sky: [f64; 3], frame: u32) {
+        /// How wide and high one wave is, in pixels.
+        const WAVE: u32 = 6;
+        let mut random = Random::new(1000 + frame);
+        let across = width.div_ceil(WAVE) as usize;
+        let mut waves = Vec::new();
+        for (place, pixel) in light.iter_mut().enumerate() {
+            let (x, y) = (place as u32 % width, place as u32 / width);
+            if let Some(below) = y.checked_sub(self.top) {
+                let wave = (below / WAVE) as usize * across + (x / WAVE) as usize;
+                while waves.len() <= wave {
+                    waves.push(1.0 + random.between(-self.waves, self.waves));
+                }
+                *pixel = sky.map(|sky| sky * waves[wave]);
+            }
+        }
+    }
+}
+
+/// Something with straight sides that stands on the land, such as a wall or a mast. It has the light of the land.
+#[derive(Clone, Debug)]
+pub struct Wall {
+    pub columns: Range<u32>,
+    pub rows: Range<u32>,
+    /// The columns and rows through which the sky can be seen.
+    pub hole: Option<(Range<u32>, Range<u32>)>,
+}
+
+impl Wall {
+    /// Whether it hides the sky at a point.
+    pub fn is_at(&self, x: u32, y: u32) -> bool {
+        let is_in =
+            |(columns, rows): (&Range<u32>, &Range<u32>)| columns.contains(&x) && rows.contains(&y);
+        let hole = self.hole.as_ref().map(|(columns, rows)| (columns, rows));
+        is_in((&self.columns, &self.rows)) && !hole.is_some_and(is_in)
+    }
+}
+
 /// A spot of light that stays where it is, such as a street lamp far away.
 #[derive(Clone, Copy, Debug)]
 pub struct Lamp {
@@ -129,7 +177,13 @@ pub struct MadeUpSequence {
     /// The first frame after the moon rises, and the linear light that it adds to the whole sky.
     pub moon: Option<(u32, [f64; 3])>,
     pub clouds: Vec<Clouds>,
+    /// How much darker than the rest the sky is right above the land, as a part of its light. It fades slowly from
+    /// 60 pixels above.
+    pub haze: f64,
+    pub sea: Option<Sea>,
     pub foreground: Option<Foreground>,
+    /// What stands on the foreground.
+    pub walls: Vec<Wall>,
     /// The frames in which a torch or a car lights up the foreground, with all its leaves and stones.
     pub lit_frames: Vec<u32>,
     pub lamps: Vec<Lamp>,
@@ -193,7 +247,10 @@ impl Default for MadeUpSequence {
             dusk: None,
             moon: None,
             clouds: Vec::new(),
+            haze: 0.0,
+            sea: None,
             foreground: None,
+            walls: Vec::new(),
             lit_frames: Vec::new(),
             lamps: Vec::new(),
             lamps_lit: 0..0,
@@ -364,10 +421,21 @@ impl MadeUpSequence {
                 clouds.draw_over(&mut light, self.width, frame);
             }
         }
+        if let Some(land) = self.foreground.filter(|_| self.haze > 0.0) {
+            for (place, pixel) in light.iter_mut().enumerate() {
+                let above = f64::from(land.top) - (place / self.width as usize) as f64;
+                let part = 1.0 - self.haze * (1.0 - above / 60.0).clamp(0.0, 1.0);
+                *pixel = pixel.map(|light| part * light);
+            }
+        }
+        if let Some(sea) = &self.sea {
+            sea.draw_over(&mut light, self.width, self.sky, frame);
+        }
         if let Some(foreground) = self.foreground {
             for (place, pixel) in light.iter_mut().enumerate() {
-                let (x, y) = (place % self.width as usize, place / self.width as usize);
-                if y >= foreground.top_at(x as u32) as usize {
+                let (x, y) = (place as u32 % self.width, place as u32 / self.width);
+                let is_wall = || self.walls.iter().any(|wall| wall.is_at(x, y));
+                if y >= foreground.top_at(x) || is_wall() {
                     *pixel = foreground.light;
                 }
             }

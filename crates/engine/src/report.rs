@@ -3,7 +3,9 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use crate::{Break, ClockChange, Error, NoSkyModel, Order, SettingsChange, SkyModel, results};
+use crate::{
+    Break, ClockChange, Error, NoSkyModel, Order, SettingsChange, SkyModel, Skyline, results,
+};
 
 /// What the engine found and did, for people and for the app to read.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -37,6 +39,8 @@ pub struct Report {
     pub sky_model: Option<SkyModel>,
     /// Why there is no sky model.
     pub no_sky_model_because: Option<NoSkyModel>,
+    /// The line between the sky and the foreground. `None` without a sky model, because only moving stars tell what is sky.
+    pub skyline: Option<Skyline>,
     /// The graphics card that did the work. `None` if the processor did it.
     pub graphics_card: Option<String>,
     /// Why the processor did the work although there is a graphics card.
@@ -65,9 +69,11 @@ pub struct StepSeconds {
     pub developing: f64,
     /// Averaging some frames from the darkest and clearest stretch, for the night sky below the trails.
     pub making_the_night_sky: f64,
+    /// Averaging the dark frames for the foreground.
+    pub averaging_the_foreground: f64,
     /// Keeping the brightest light at each point.
     pub keeping_the_brightest: f64,
-    /// Fetching the trails from the graphics card, laying them over the night sky and turning the picture upright.
+    /// Fetching the trails from the graphics card, finding the skyline, laying them over the night sky and turning the picture upright.
     pub finishing: f64,
     /// Finding out from the stars how the sky turned, and how much light each frame collected.
     pub following_the_stars: f64,

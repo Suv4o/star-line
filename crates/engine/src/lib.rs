@@ -3,6 +3,7 @@
 
 mod balance;
 mod coarse;
+mod cut;
 mod cut_off;
 mod demosaic;
 mod details;
@@ -28,6 +29,7 @@ mod report;
 mod results;
 mod sequence;
 mod sky_model;
+mod skyline;
 mod srgb;
 mod stack;
 mod stars;
@@ -42,6 +44,7 @@ pub use picture::Picture;
 pub use project::Project;
 pub use report::{Camera, LeftOutFrame, Reason, Report, StepSeconds};
 pub use sky_model::{Assumed, NoSkyModel, SkyModel, UnconfirmedStep};
+pub use skyline::Skyline;
 pub use stack::{Hardware, Progress, Step, stack};
 pub use steps::{Break, ClockChange};
 pub use tiles::Tiles;

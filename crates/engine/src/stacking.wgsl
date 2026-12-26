@@ -21,7 +21,7 @@ struct Settings {
 }
 
 @group(0) @binding(0) var<uniform> strip: Settings;
-// `Share` in `balance.rs`: six numbers for each square.
+// `Share` in `balance.rs`: six numbers for each square. Or `ForegroundShare`: three.
 @group(0) @binding(1) var<storage, read> shares: array<f32>;
 // Four cells in each number.
 @group(0) @binding(2) var<storage, read> stars: array<u32>;
@@ -29,6 +29,8 @@ struct Settings {
 @group(0) @binding(3) var<storage, read> developed: array<f32>;
 @group(0) @binding(4) var<storage, read_write> night: array<f32>;
 @group(0) @binding(5) var<storage, read_write> trails: array<f32>;
+// The sum of the light of all frames, and how much they count together.
+@group(0) @binding(6) var<storage, read_write> foreground: array<vec4<f32>>;
 
 struct Share {
     frame: f32,
@@ -52,15 +54,46 @@ fn blend(a: Share, b: Share, share: f32) -> Share {
     );
 }
 
-fn share_at(place: vec2<u32>) -> Share {
+// The four squares around a place, and how far it is from the first ones to the second ones.
+struct Around {
+    first: vec2<u32>,
+    second: vec2<u32>,
+    between: vec2<f32>,
+}
+
+fn squares_around(place: vec2<u32>) -> Around {
     let last = vec2(strip.squares_across, strip.squares_down) - 1;
     let at = clamp((vec2<f32>(place) + 0.5) / f32(strip.square) - 0.5, vec2(0.0), vec2<f32>(last));
     let first = vec2<u32>(at);
-    let second = min(first + 1, last);
-    let between = at - vec2<f32>(first);
-    let above = blend(one_share(first), one_share(vec2(second.x, first.y)), between.x);
-    let below = blend(one_share(vec2(first.x, second.y)), one_share(second), between.x);
-    return blend(above, below, between.y);
+    return Around(first, min(first + 1, last), at - vec2<f32>(first));
+}
+
+fn share_at(place: vec2<u32>) -> Share {
+    let around = squares_around(place);
+    let first = around.first;
+    let second = around.second;
+    let above = blend(one_share(first), one_share(vec2(second.x, first.y)), around.between.x);
+    let below = blend(one_share(vec2(first.x, second.y)), one_share(second), around.between.x);
+    return blend(above, below, around.between.y);
+}
+
+fn one_foreground_share(square: vec2<u32>) -> vec3<f32> {
+    let at = (square.y * strip.squares_across + square.x) * 3;
+    return vec3(shares[at], shares[at + 1], shares[at + 2]);
+}
+
+fn foreground_share_at(place: vec2<u32>) -> vec3<f32> {
+    let around = squares_around(place);
+    let first = around.first;
+    let second = around.second;
+    let above = mix_in_order(one_foreground_share(first), one_foreground_share(vec2(second.x, first.y)), around.between.x);
+    let below = mix_in_order(one_foreground_share(vec2(first.x, second.y)), one_foreground_share(second), around.between.x);
+    return mix_in_order(above, below, around.between.y);
+}
+
+// The same sum as `blend` in `coarse.rs`.
+fn mix_in_order(a: vec3<f32>, b: vec3<f32>, share: f32) -> vec3<f32> {
+    return a + (b - a) * share;
 }
 
 // How much of the light at a place belongs to a star.
@@ -92,6 +125,21 @@ fn add_to_night(@builtin(global_invocation_id) id: vec3<u32>) {
     night[at] += light.r;
     night[at + 1] += light.g;
     night[at + 2] += light.b;
+}
+
+@compute @workgroup_size(8, 8)
+fn add_to_foreground(@builtin(global_invocation_id) id: vec3<u32>) {
+    if !is_in_strip(id.xy) {
+        return;
+    }
+    let point = id.y * strip.columns + id.x;
+    let at = point * 3;
+    let share = foreground_share_at(vec2(id.x, id.y + strip.top));
+    let light = share.y * vec3(developed[at], developed[at + 1], developed[at + 2]);
+    let of_night = brightness(vec3(night[at], night[at + 1], night[at + 2]));
+    if brightness(light) <= 1.5 * max(of_night, 0) + share.z {
+        foreground[point] += share.x * vec4(light, 1);
+    }
 }
 
 @compute @workgroup_size(8, 8)

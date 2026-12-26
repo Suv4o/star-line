@@ -8,6 +8,8 @@
 //!    left is the light of the stars, and of whatever else wasn't there all the time.
 //! 4. Of that, the brightest is kept. Where a frame is noisier than the night, as at dusk, only spots that look
 //!    like stars count, because its noise would win everywhere else.
+//!
+//! The foreground is the average of all frames, each only where the land is as dark as in the night.
 
 use libraw::Turn;
 
@@ -25,6 +27,11 @@ use crate::{SkyModel, glow};
 /// that is `frame` × its light − `glow` − `night` × the night sky, and the share `only_stars` of it counts just
 /// where a star may be.
 pub(crate) type Share = Coarse<6>;
+
+/// How much of a frame goes into the average for the foreground, for squares of the picture before it is turned upright:
+/// how much the frame counts, how many times its light is taken, and how bright a point may be at most, on top of 1.5
+/// times the light of the night. Anything brighter is a light that moves, such as a car's.
+pub(crate) type ForegroundShare = Coarse<3>;
 
 /// One square of a [`Share`].
 #[derive(Clone, Copy, Debug)]
@@ -206,8 +213,6 @@ impl<'a> Balance<'a> {
 
     /// What a frame adds to the trails. `glows` are its own, and `night_glows` those of the night sky.
     pub fn of_frame(&self, frame: usize, glows: &Coarse<3>, night_glows: &Coarse<3>) -> Share {
-        /// How many times as bright something is can't be told from less light than this.
-        const FAINT: f32 = 1e-4;
         /// A frame counts everywhere if it is at most so many times as noisy as the night.
         const CALM: f32 = 1.2;
         /// Noise that is a smaller part of the night's light than this can't be seen in it.
@@ -218,9 +223,8 @@ impl<'a> Balance<'a> {
         glows.map_places(|square, x, y| {
             let of_trails =
                 (self.trails_times[frame].as_ref()).map_or(1.0, |times| times.at(x, y)[0]);
-            let glow = glows.values[square].map(|glow| glow * times);
             let night_glow = night_glows.values[square];
-            let brighter = (brightness(glow) + FAINT) / (brightness(night_glow) + FAINT);
+            let brighter = times_as_bright(glows.values[square], *times, night_glow);
             let ([noise], [night_noise]) = (noise.at(x, y), self.night_noise.at(x, y));
             // Noise can only be seen if it isn't much weaker than the sky. Photos without any are never noisy.
             let unseen = UNSEEN_NOISE.max(SEEN * brightness(night_glow));
@@ -256,6 +260,38 @@ impl<'a> Balance<'a> {
         })
     }
 
+    /// What a frame adds to the foreground, for the squares of its glow.
+    pub fn of_foreground(
+        &self,
+        frame: usize,
+        glows: &Coarse<3>,
+        night_glows: &Coarse<3>,
+    ) -> ForegroundShare {
+        /// A frame counts where it is at most so many times as bright as the night, and from the second number on it
+        /// doesn't: something lit up the land, or it was dusk.
+        const DARK: f32 = 1.15;
+        const LIT: f32 = 1.3;
+        /// The same for a frame that is darker than the night: the lens was covered.
+        const DARKER: f32 = 0.75;
+        const COVERED: f32 = 0.6;
+        /// Noise is never so many times as strong as usual.
+        const NO_NOISE: f32 = 20.0;
+        let (times, noise) = (self.times[frame], &self.looks[frame].noise);
+        glows.map_places(|square, x, y| {
+            // The light doesn't end where a square does.
+            let brighter = (glows.around(square))
+                .map(|near| times_as_bright(glows.values[near], times, night_glows.values[near]))
+                .fold(0.0, f32::max);
+            let [noise] = noise.at(x, y).map(|noise| noise * times + UNSEEN_NOISE);
+            let [night_noise] = (self.night_noise.at(x, y)).map(|noise| noise + UNSEEN_NOISE);
+            let dark = ((LIT - brighter) / (LIT - DARK)).clamp(0.0, 1.0);
+            let open = ((brighter - COVERED) / (DARKER - COVERED)).clamp(0.0, 1.0);
+            // With such weights, an average has the least noise.
+            let calm = (night_noise / noise).powi(2);
+            [dark * open * calm, times, NO_NOISE * noise]
+        })
+    }
+
     /// What tells the stars in a frame from everything else. `None` without a sky model: then nobody knows.
     pub fn known_stars(&self) -> Option<KnownStars<'_>> {
         (self.model)
@@ -282,6 +318,13 @@ fn known_stars<'a>(
             })
             .collect(),
     }
+}
+
+/// How many times as bright a frame's glow is as the night's.
+fn times_as_bright(glow: [f32; 3], times: f32, night_glow: [f32; 3]) -> f32 {
+    /// It can't be told from less light than this.
+    const FAINT: f32 = 1e-4;
+    (brightness(glow.map(|glow| glow * times)) + FAINT) / (brightness(night_glow) + FAINT)
 }
 
 /// The stars that move while the shutter is open.

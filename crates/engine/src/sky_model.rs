@@ -234,6 +234,13 @@ impl SkyModel {
         Some(distance(place, later) / SECONDS)
     }
 
+    /// The two ends of the line that a star at `place` draws while the shutter is open for so many seconds.
+    pub(crate) fn line_at(&self, place: [f64; 2], seconds: f64) -> Option<[[f64; 2]; 2]> {
+        let angle = seconds / 2.0 * RADIANS_PER_SECOND;
+        let sky = self.sky();
+        Some([sky.moved(place, -angle)?, sky.moved(place, angle)?])
+    }
+
     fn sky(&self) -> Sky {
         Sky {
             lens: self.lens,
