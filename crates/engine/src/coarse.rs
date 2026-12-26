@@ -120,6 +120,12 @@ impl<const N: usize> Coarse<N> {
     /// The middle one of the 25 squares around each, for each value on its own. A star in some of them doesn't
     /// move it.
     pub fn without_stars(&self) -> Self {
+        self.middle_ones::<0>()
+    }
+
+    /// The average of the middle one of the 25 squares around each and of so many before and after it, for each value
+    /// on its own.
+    pub fn middle_ones<const BESIDE: usize>(&self) -> Self {
         let mut values = Vec::with_capacity(self.values.len());
         for y in 0..self.down {
             for x in 0..self.across {
@@ -131,7 +137,14 @@ impl<const N: usize> Coarse<N> {
                 }
                 values.push(std::array::from_fn(|n| {
                     let mut near = near.map(|values| values[n]);
-                    *near.select_nth_unstable_by(12, f32::total_cmp).1
+                    let (lower, last, _) = near.select_nth_unstable_by(12 + BESIDE, f32::total_cmp);
+                    let last = *last;
+                    if BESIDE == 0 {
+                        return last;
+                    }
+                    lower.select_nth_unstable_by(12 - BESIDE, f32::total_cmp);
+                    let sum = lower[12 - BESIDE..].iter().sum::<f32>() + last;
+                    sum / (2 * BESIDE + 1) as f32
                 }));
             }
         }

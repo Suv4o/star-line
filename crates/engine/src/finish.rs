@@ -71,5 +71,7 @@ fn floor(trails: &Picture) -> Coarse<4> {
         size: SQUARE,
         values: (0..across * down).into_par_iter().map(of_square).collect(),
     };
-    squares.without_stars()
+    // If two frames are equally bright at a point, either may be kept, and their colours differ. That can move all of a
+    // square a little. As one of nine it can't be seen any more.
+    squares.middle_ones::<4>()
 }
