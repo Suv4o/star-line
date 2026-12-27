@@ -2,12 +2,14 @@
 //!
 //! 1. Stars move only in the sky. Over a night they pass nearly every place in it, and none on land.
 //! 2. Where the light, its colour or how much it changes from frame to frame is different all of a sudden, there may be
-//!    an edge. Waves make the sea less steady than the sky, even where both are as bright as each other.
+//!    an edge. Smooth light, such as the glow of a town or the Milky Way, has none. Waves make the sea less steady than
+//!    the sky, even where both are as bright as each other.
 //! 3. A large part of the picture that no star ever passes is hardly sky.
 //!
 //! First, the cheapest line through squares of 8 x 8 points is found, then a more exact one close to it through cells
-//! of 2 x 2 points. Last come the thin things: masts and twigs. Holes need no step of their own, because a square that
-//! stars pass is always sky.
+//! of 2 x 2 points. Last come the details that are too small for a line: masts and twigs, and the holes between them.
+
+use std::ops::RangeInclusive;
 
 use libraw::Turn;
 use rayon::prelude::*;
@@ -28,7 +30,7 @@ const CELLS: usize = 4;
 const SQUARE: usize = CELLS * CELL;
 
 /// An edge has to be so many times as strong as what usually changes from one place to the next in the sky.
-const STRONGER: f32 = 5.0;
+const STRONGER: f32 = 6.0;
 
 /// The line between the sky and the foreground.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -73,9 +75,11 @@ pub(crate) struct Glimpse {
 
 /// What all frames show together.
 pub(crate) struct Evidence {
-    /// The sums of all that count: how much they do, their light, and how many times as bright as the glow they
-    /// are, as it is and squared.
+    /// The sums of all that count: how much they do, their light, how many times as bright as the glow they are, and by
+    /// how much that changes from one to the next, squared.
     squares: Coarse<6>,
+    /// How many times as bright as the glow each square was the last time it counted.
+    last: Vec<Option<f32>>,
     /// Whether a star passed each cell.
     starry: Vec<bool>,
 }
@@ -129,14 +133,20 @@ impl Evidence {
         let squares = first.squares.map(|_| [0.0; 6]);
         Self {
             starry: vec![false; squares.values.len() * CELLS * CELLS],
+            last: vec![None; squares.values.len()],
             squares,
         }
     }
 
     pub fn add(&mut self, glimpse: &Glimpse) {
-        let squares = self.squares.values.iter_mut().zip(&glimpse.squares.values);
-        for (sums, &[weight, red, green, blue, brighter]) in squares {
-            let more = [1.0, red, green, blue, brighter, brighter * brighter];
+        let squares = self.squares.values.iter_mut().zip(&mut self.last);
+        for ((sums, last), values) in squares.zip(&glimpse.squares.values) {
+            let &[weight, red, green, blue, brighter] = values;
+            if weight <= 0.0 {
+                continue;
+            }
+            let change = brighter - last.replace(brighter).unwrap_or(brighter);
+            let more = [1.0, red, green, blue, brighter, change * change];
             for (sum, more) in sums.iter_mut().zip(more) {
                 *sum += weight * more;
             }
@@ -152,9 +162,12 @@ impl Evidence {
         let is_sky = self.coarse_line(&squares)?;
         let cells = Grid::of_cells(&self.squares);
         let light = cells_of(foreground, &cells);
-        let sky_light = sky_light(&light, &cells, &is_sky, &squares);
+        let open_sky = OpenSky::new(&light, &cells, &is_sky, &squares);
         let is_sky = fine_line(&light, &cells, &is_sky, &squares, &self.starry);
-        let is_sky = without_thin_things(is_sky, &light, &cells, &sky_light, &squares);
+        let calm = calm(&light, &cells);
+        let is_sky = without_thin_things(is_sky, &light, &calm, &cells, &open_sky);
+        let is_sky = with_small_holes(is_sky, &light, &calm, &cells, &open_sky);
+        let is_sky = without_specks(is_sky, &cells);
         let count = is_sky.iter().filter(|is_sky| **is_sky).count();
         let sky = (0..cells.places()).into_par_iter().map(|cell| {
             let (x, y) = cells.place(cell);
@@ -187,7 +200,7 @@ impl Evidence {
     fn coarse_line(&self, grid: &Grid) -> Option<Vec<bool>> {
         /// What it costs to call the whole picture sky although no star passed most of it, if stars passed at least a
         /// tenth. That is as much as a line that crosses it so many times where there is no edge.
-        const NO_STARS: f32 = 3.0;
+        const NO_STARS: f32 = 4.0;
         const MANY: f32 = 0.1;
         /// At least so many of the 49 squares around have to have stars too, or half as many as usual if stars are
         /// rare. A single one can be a mistake.
@@ -233,9 +246,10 @@ impl Evidence {
         let of_sky = (0..grid.places()).filter(|&square| starry[square]);
         let usual = median(of_sky.map(|square| f64::from(light(square))))? as f32;
         let logarithm = logarithm(usual);
+        // Waves change from one frame to the next. The Milky Way and the light of the moon move too, but slowly.
         let [brighter, squared] = [average(4), average(5)];
         let steadiness = |square: usize| {
-            let change = (squared[square] - brighter[square].powi(2)).max(0.0).sqrt();
+            let change = (squared[square] / 2.0).sqrt();
             (change / brighter[square].abs().max(1e-3) + STEADY).ln()
         };
         let plane = |value: &(dyn Fn(usize) -> f32 + Sync)| -> Vec<f32> {
@@ -255,7 +269,12 @@ impl Evidence {
             (smooth::<25>(grid, &blue), COLOUR),
             (smooth::<25>(grid, &plane(&steadiness)), STEADINESS),
         ];
-        let edges = Edges::new(planes, grid, |square| starry[square]);
+        let edges = Edges::new(
+            planes,
+            grid,
+            |square| starry[square],
+            |plane, a, b| grid.sudden_change(plane, a, b),
+        );
         let no_star = NO_STARS / (grid.places() as f32).sqrt() * (part / MANY).min(1.0);
         let is_sky = Costs {
             across: grid.across,
@@ -276,14 +295,19 @@ fn without_bright_islands(
     grid: &Grid,
     light: impl Fn(usize) -> f32,
 ) -> Vec<bool> {
-    /// Something that covers a larger part of the picture is no star.
-    const LARGEST: f64 = 0.001;
     const AS_BRIGHT: f64 = 0.8;
+    /// Something at the border of the picture that is larger than this part of it is land.
+    const LARGEST: f64 = 0.001;
+    let is_at_border = |square: usize| {
+        let (x, y) = grid.place(square);
+        x == 0 || y == 0 || x + 1 == grid.across || y + 1 == grid.down
+    };
     let mut islands = Vec::new();
     grid.groups(
         |square| !is_sky[square],
         |group| {
-            if group.len() as f64 > LARGEST * grid.places() as f64 {
+            let is_large = group.len() as f64 > LARGEST * grid.places() as f64;
+            if is_large && group.iter().any(|&square| is_at_border(square)) {
                 return;
             }
             let of = |square: usize| f64::from(light(square));
@@ -332,50 +356,94 @@ fn cells_of(picture: &Picture, cells: &Grid) -> Vec<[f32; 3]> {
         .collect()
 }
 
-/// How bright the open sky is around each square.
-///
-/// Stars shine through trees too, so many of the squares in the sky are full of leaves. The brighter ones aren't. The
-/// sky can also be darker here than there, such as right above the horizon, but only little by little.
-fn sky_light(light: &[[f32; 3]], cells: &Grid, is_sky: &[bool], squares: &Grid) -> Vec<f32> {
-    /// The open sky is looked for so many squares away. One in so many of them shows it well enough.
-    const AWAY: usize = 20;
-    const STEP: usize = 3;
-    /// The part of its light that the sky loses at most from one square to the next.
-    const FADES: f32 = 0.015;
-    let of_square = |square: usize| {
-        let (x, y) = squares.place(square);
-        let rows = (0..CELLS).map(|down| (y * CELLS + down) * cells.across + x * CELLS);
-        let cells = rows.flat_map(|row| &light[row..][..CELLS]);
-        let mut all: Vec<_> = cells.map(|light| brightness(*light)).collect();
-        // What stars left in the average makes the other cells brighter.
-        let (_, dark, _) = all.select_nth_unstable_by(CELLS * CELLS / 4, f32::total_cmp);
-        *dark
-    };
-    let of_squares: Vec<_> = (0..squares.places())
-        .into_par_iter()
-        .map(|square| is_sky[square].then(|| of_square(square)))
-        .collect();
-    let around = |square: usize| {
-        let (x, y) = squares.place(square);
-        let near = |place: usize, places: usize| {
-            let first = place - place.min(AWAY) / STEP * STEP;
-            (first..places.min(place + AWAY + 1)).step_by(STEP)
+/// What the open sky looks like around each square, from the picture's own light.
+struct OpenSky<'a> {
+    squares: &'a Grid,
+    /// How bright it is at least behind whatever stands there: on both sides of it, or as close as possible.
+    behind: Vec<f32>,
+    /// Its light as close as possible. `None` far away from any sky.
+    closest: Vec<Option<[f32; 3]>>,
+}
+
+impl<'a> OpenSky<'a> {
+    fn new(light: &[[f32; 3]], cells: &Grid, is_sky: &[bool], squares: &'a Grid) -> Self {
+        let of_square = |square: usize| {
+            let (x, y) = squares.place(square);
+            let rows = (0..CELLS).map(|down| (y * CELLS + down) * cells.across + x * CELLS);
+            let mut all: Vec<_> = rows
+                .flat_map(|row| light[row..][..CELLS].to_vec())
+                .collect();
+            // What stars left in the average makes the other cells brighter.
+            one_of(&mut all, CELLS * CELLS / 4)
         };
-        let mut some: Vec<_> = near(y, squares.down)
-            .flat_map(|row| near(x, squares.across).map(move |column| (column, row)))
-            .filter_map(|(column, row)| {
-                let far = (column.abs_diff(x) as f32).hypot(row.abs_diff(y) as f32);
-                Some(of_squares[row * squares.across + column]? * (-FADES * far).exp())
-            })
+        let of_squares: Vec<_> = (0..squares.places())
+            .into_par_iter()
+            .map(|square| is_sky[square].then(|| of_square(square)))
             .collect();
-        // Far from the sky there is none, and nobody asks.
-        if some.is_empty() {
-            return 0.0;
+        let places = || (0..squares.places()).into_par_iter();
+        /// Haze makes the sky darker towards the horizon, so only this much of the closest sky's light is sure to be
+        /// behind a place.
+        const CLOSE: f32 = 0.9;
+        let closest: Vec<_> = places()
+            .map(|square| closest(square, &of_squares, squares))
+            .collect();
+        let on_both_sides: Vec<_> = places()
+            .map(|square| on_both_sides(square, &of_squares, squares))
+            .collect();
+        let behind = places().map(|square| {
+            let (x, y) = squares.place(square);
+            // Where a mast stands on the land, there is no sky beside it any more, but right above there is.
+            let near = squares.around(x, y, 1).map(|near| on_both_sides[near]);
+            near.fold(CLOSE * closest[square].map_or(0.0, brightness), f32::max)
+        });
+        Self {
+            squares,
+            behind: behind.collect(),
+            closest,
         }
+    }
+}
+
+/// How bright the sky is on two opposite sides of a square, whichever of them is darker.
+///
+/// Whatever stands in front of the sky is darker than both. The sky itself can be much darker than on one side of it, such
+/// as beside the Milky Way or right above the horizon, but not than on both.
+fn on_both_sides(square: usize, of_squares: &[Option<[f32; 3]>], squares: &Grid) -> f32 {
+    /// How many squares away it is looked for. Stars shine through trees too, so many squares close by are full of
+    /// leaves.
+    const AWAY: isize = 20;
+    let bright = |right: isize, down: isize| {
+        let mut some: Vec<_> = (1..=AWAY)
+            .map_while(|steps| squares.step(square, steps * right, steps * down))
+            .filter_map(|near| of_squares[near])
+            .collect();
         let bright = 3 * some.len() / 4;
-        *some.select_nth_unstable_by(bright, f32::total_cmp).1
+        (!some.is_empty()).then(|| brightness(one_of(&mut some, bright)))
     };
-    (0..squares.places()).into_par_iter().map(around).collect()
+    [(1, 0), (0, 1), (1, 1), (1, -1)]
+        .into_iter()
+        .filter_map(|(right, down)| Some(bright(right, down)?.min(bright(-right, -down)?)))
+        .fold(0.0, f32::max)
+}
+
+/// The light of the sky closest to a square.
+fn closest(square: usize, of_squares: &[Option<[f32; 3]>], squares: &Grid) -> Option<[f32; 3]> {
+    /// The sky right at the line is partly land. So many rows of it aren't.
+    const ROWS: usize = 3;
+    let (x, y) = squares.place(square);
+    [2, 5, 10, 20].into_iter().find_map(|away| {
+        let near = squares.around(x, y, away);
+        let mut some: Vec<_> = near.filter_map(|near| of_squares[near]).collect();
+        // Many of them can be full of leaves. The brighter ones aren't.
+        let bright = 3 * some.len() / 4;
+        (some.len() >= ROWS * (2 * away + 1)).then(|| one_of(&mut some, bright))
+    })
+}
+
+/// The light that so many of all are darker than.
+fn one_of(all: &mut [[f32; 3]], number: usize) -> [f32; 3] {
+    let darker = |a: &[f32; 3], b: &[f32; 3]| brightness(*a).total_cmp(&brightness(*b));
+    *all.select_nth_unstable_by(number, darker).1
 }
 
 /// Finds which cells are sky, close to the line between the squares.
@@ -436,7 +504,9 @@ fn fine_line(
             LEAST,
         ),
     ];
-    let edges = Edges::new(planes, cells, |cell| is_sky[cell]);
+    // This close to the line, soft edges count too, such as those of a rock out of focus.
+    let change = |plane: &[f32], a: usize, b: usize| (plane[b] - plane[a]).abs();
+    let edges = Edges::new(planes, cells, |cell| is_sky[cell], change);
     Costs {
         across: cells.across,
         down: cells.down,
@@ -453,22 +523,9 @@ fn fine_line(
     .cheapest()
 }
 
-/// Takes masts and twigs out of the sky that are too thin for the line to follow. They are much darker.
-fn without_thin_things(
-    mut is_sky: Vec<bool>,
-    light: &[[f32; 3]],
-    cells: &Grid,
-    sky_light: &[f32],
-    squares: &Grid,
-) -> Vec<bool> {
-    /// How much darker than the sky something has to be, as a part of its light, and at least so many times the noise.
-    const DARKER: f64 = 0.25;
-    const NOISE: f64 = 5.0;
-    /// How much darker it is than the sky right around it, as a part of the sky's light.
-    const EDGE: f32 = 0.05;
-    /// Fewer cells are a speck of noise.
-    const SPECK: usize = 16;
-    let compared = |cell: usize| {
+/// How bright the picture is around each cell, with less noise than a single one has.
+fn calm(light: &[[f32; 3]], cells: &Grid) -> Vec<f32> {
+    let calm = |cell: usize| {
         let (x, y) = cells.place(cell);
         let (mut sum, mut all) = (0.0, 0.0);
         for near in cells.around(x, y, 1) {
@@ -477,67 +534,148 @@ fn without_thin_things(
             sum += share * brightness(light[near]);
             all += share;
         }
-        let of_sky = sky_light[squares.of_cell(x, y)];
-        sum / all / of_sky.max(1e-9)
+        sum / all
     };
-    let compared: Vec<_> = (0..cells.places()).into_par_iter().map(compared).collect();
+    (0..cells.places()).into_par_iter().map(calm).collect()
+}
+
+/// Takes masts and twigs out of the sky that are too thin for the line to follow. They are much darker than the sky
+/// behind them.
+fn without_thin_things(
+    mut is_sky: Vec<bool>,
+    light: &[[f32; 3]],
+    calm: &[f32],
+    cells: &Grid,
+    open_sky: &OpenSky,
+) -> Vec<bool> {
+    /// How much darker than the sky something has to be, as a part of its light.
+    const DARKER: f32 = 0.25;
+    /// How much darker its border is than the sky right beside it, as a part of the sky's light. Clouds are softer.
+    const EDGE: f32 = 0.1;
+    let of_sky = |cell: usize| {
+        let (x, y) = cells.place(cell);
+        open_sky.behind[open_sky.squares.of_cell(x, y)].max(1e-9)
+    };
+    let compared: Vec<_> = (0..cells.places())
+        .map(|cell| calm[cell] / of_sky(cell))
+        .collect();
     let some = (0..cells.places()).step_by(7).filter(|&cell| is_sky[cell]);
-    let some: Vec<_> = some.map(|cell| f64::from(compared[cell])).collect();
-    let usual = median(some.iter().copied()).unwrap_or(1.0);
-    let noise = 1.48 * median(some.iter().map(|value| (value - usual).abs())).unwrap_or(0.0);
-    let darkest = (usual - (DARKER * usual).max(NOISE * noise)) as f32;
+    let usual = median(some.map(|cell| f64::from(compared[cell]))).unwrap_or(1.0) as f32;
+    let darkest = (1.0 - DARKER) * usual;
     let is_dark = |cell: usize| {
         let (x, y) = cells.place(cell);
-        let of_sky = sky_light[squares.of_cell(x, y)];
-        // A cell beside something dark is brighter than what is around it.
-        let is_darker = || brightness(light[cell]) <= compared[cell] * of_sky.max(1e-9);
-        is_sky[cell] && compared[cell] < darkest && is_darker()
+        // At the border of something dark, a cell can be brighter than what is around it: then most of it is sky.
+        let is_border = || cells.around(x, y, 1).any(|near| compared[near] >= darkest);
+        let is_brighter = || brightness(light[cell]) > calm[cell];
+        is_sky[cell] && compared[cell] < darkest && !(is_brighter() && is_border())
     };
     let dark: Vec<_> = (0..cells.places()).into_par_iter().map(is_dark).collect();
-    let mut changed = Vec::new();
+    let mut thin = Vec::new();
     cells.groups(
         |cell| dark[cell],
         |group| {
-            let around = group.iter().flat_map(|&cell| {
-                let (x, y) = cells.place(cell);
-                cells.around(x, y, 2)
-            });
-            let around = around.filter(|&near| is_sky[near] && !dark[near]);
-            let average = |(sum, count): (f32, f32)| sum / count.max(1.0);
-            let add = |(sum, count): (f32, f32), cell: usize| (sum + compared[cell], count + 1.0);
-            let inside = average(group.iter().copied().fold((0.0, 0.0), add));
-            let (sum, count) = around.fold((0.0, 0.0), add);
-            // Where the sky only fades, such as right above the horizon, there is no edge.
-            if count == 0.0 || average((sum, count)) - inside >= EDGE {
-                changed.extend_from_slice(group);
+            let is_open = |near: &usize| is_sky[*near] && !dark[*near];
+            // Where the sky fades between two rocks, only the rocks make a sharp border.
+            let is_border = |cell: &usize| {
+                let (x, y) = cells.place(*cell);
+                cells.around(x, y, 1).any(|near| is_open(&near))
+            };
+            let border = group.iter().copied().filter(is_border);
+            let own = average(border.map(|cell| compared[cell])).unwrap_or(0.0);
+            let beside = cells.beside(group).filter(is_open);
+            let beside = average(beside.map(|near| compared[near]));
+            if beside.is_none_or(|beside| beside - own >= EDGE) {
+                thin.extend_from_slice(group);
             }
         },
     );
-    for cell in changed.drain(..) {
+    for cell in thin {
         is_sky[cell] = false;
     }
+    is_sky
+}
+
+/// Adds the small holes in the foreground to the sky: between twigs, or in a tower. They look exactly like the sky close
+/// by, and what is around them is darker. Stars are hardly ever recognised in them.
+fn with_small_holes(
+    mut is_sky: Vec<bool>,
+    light: &[[f32; 3]],
+    calm: &[f32],
+    cells: &Grid,
+    open_sky: &OpenSky,
+) -> Vec<bool> {
+    /// How many times the sky's light each colour of a hole has. Stars can leave a lot of light in it.
+    const ALIKE: RangeInclusive<f32> = 0.88..=3.0;
+    /// How many times as bright as the hole its surroundings are at most.
+    const DARKER: f32 = 0.75;
+    /// How many cells a hole has at most. In larger ones, stars are recognised.
+    const LARGEST: usize = 4096;
+    let is_alike = |cell: usize| {
+        let (x, y) = cells.place(cell);
+        let sky = open_sky.closest[open_sky.squares.of_cell(x, y)];
+        let mut colours = light[cell].iter().zip(sky.unwrap_or_default());
+        !is_sky[cell]
+            && sky.is_some()
+            && colours.all(|(light, sky)| ALIKE.contains(&(light / sky.max(1e-9))))
+    };
+    let alike: Vec<_> = (0..cells.places()).into_par_iter().map(is_alike).collect();
+    let mut holes = Vec::new();
     cells.groups(
-        |cell| !is_sky[cell],
+        |cell| alike[cell],
         |group| {
-            if group.len() < SPECK {
-                changed.extend_from_slice(group);
+            let own = average(group.iter().map(|&cell| calm[cell])).unwrap_or(0.0);
+            let beside = cells.beside(group).filter(|&near| !alike[near]);
+            let beside = average(beside.map(|near| calm[near]));
+            if group.len() <= LARGEST && beside.is_some_and(|beside| beside <= DARKER * own) {
+                holes.extend_from_slice(group);
             }
         },
     );
-    for cell in changed {
+    for cell in holes {
         is_sky[cell] = true;
     }
     is_sky
 }
 
-/// What changes from place to place, and by how much it has to change for an edge.
-struct Edges<const N: usize> {
-    planes: [Vec<f32>; N],
+/// Nothing that stands in front of the sky is as small as a speck of noise.
+fn without_specks(mut is_sky: Vec<bool>, cells: &Grid) -> Vec<bool> {
+    const LARGEST: usize = 15;
+    let mut specks = Vec::new();
+    cells.groups(
+        |cell| !is_sky[cell],
+        |group| {
+            if group.len() <= LARGEST {
+                specks.extend_from_slice(group);
+            }
+        },
+    );
+    for cell in specks {
+        is_sky[cell] = true;
+    }
+    is_sky
 }
 
-impl<const N: usize> Edges<N> {
-    /// `planes` come with the least change that counts. What the sky itself usually changes by doesn't.
-    fn new(planes: [(Vec<f32>, f32); N], grid: &Grid, is_sky: impl Fn(usize) -> bool) -> Self {
+/// `None` if there are no values.
+fn average(values: impl Iterator<Item = f32>) -> Option<f32> {
+    let (sum, count) = values.fold((0.0, 0.0), |(sum, count), value| (sum + value, count + 1.0));
+    (count > 0.0).then(|| sum / count)
+}
+
+/// What changes from place to place, and by how much it has to change for an edge.
+struct Edges<const N: usize, C> {
+    planes: [Vec<f32>; N],
+    change: C,
+}
+
+impl<const N: usize, C: Fn(&[f32], usize, usize) -> f32> Edges<N, C> {
+    /// `planes` come with the least change that counts. What the sky itself usually changes by doesn't. `change` tells
+    /// how much a plane changes between two neighbours.
+    fn new(
+        planes: [(Vec<f32>, f32); N],
+        grid: &Grid,
+        is_sky: impl Fn(usize) -> bool,
+        change: C,
+    ) -> Self {
         let pairs = (0..grid.places() - 1)
             .filter(|place| (place + 1) % grid.across != 0)
             .filter(|&place| is_sky(place) && is_sky(place + 1));
@@ -548,22 +686,24 @@ impl<const N: usize> Edges<N> {
             planes: planes.map(|(mut plane, least)| {
                 let changes = pairs
                     .iter()
-                    .map(|&place| f64::from((plane[place + 1] - plane[place]).abs()));
+                    .map(|&place| f64::from(change(&plane, place, place + 1)));
                 let usual = 1.48 * median(changes).unwrap_or(0.0) as f32;
                 let strong = (STRONGER * usual).max(least);
                 plane.iter_mut().for_each(|value| *value /= strong);
                 plane
             }),
+            change,
         }
     }
 
-    /// What it costs if the skyline runs between two places. Along a strong edge that is nearly nothing.
+    /// What it costs if the skyline runs between two neighbours. Along a strong edge, that is nearly nothing.
     fn cost(&self, a: usize, b: usize) -> f32 {
         const NEARLY_NOTHING: f32 = 1e-4;
-        let change: f32 = (self.planes.iter())
-            .map(|plane| (plane[a] - plane[b]).powi(2))
-            .sum();
-        (-change / 2.0).exp() + NEARLY_NOTHING
+        let changes = self
+            .planes
+            .iter()
+            .map(|plane| (self.change)(plane, a, b).powi(2));
+        (-changes.sum::<f32>() / 2.0).exp() + NEARLY_NOTHING
     }
 }
 
@@ -645,6 +785,44 @@ impl Grid {
         let columns = x.saturating_sub(away)..(x + away + 1).min(across);
         let rows = y.saturating_sub(away)..(y + away + 1).min(self.down);
         rows.flat_map(move |row| columns.clone().map(move |column| row * across + column))
+    }
+
+    /// The place so many columns to the right and so many rows down, if it is inside the picture.
+    fn step(&self, place: usize, right: isize, down: isize) -> Option<usize> {
+        let (x, y) = self.place(place);
+        let [x, y] = [x.checked_add_signed(right)?, y.checked_add_signed(down)?];
+        (x < self.across && y < self.down).then(|| y * self.across + x)
+    }
+
+    /// How much a value changes between two neighbours, apart from what it changes by on both sides of them too. Smooth
+    /// light, such as the glow of a town, goes on changing there. Beside an edge, nothing does.
+    fn sudden_change(&self, plane: &[f32], a: usize, b: usize) -> f32 {
+        /// Over how many steps the change on each side is measured.
+        const STEPS: isize = 3;
+        let [from, to] = [a, b].map(|place| self.place(place));
+        let right = to.0 as isize - from.0 as isize;
+        let down = to.1 as isize - from.1 as isize;
+        let at = |steps: isize| Some(plane[self.step(a, steps * right, steps * down)?]);
+        let change = plane[b] - plane[a];
+        // From the first number of steps on, in the direction of the second. Nobody knows what is outside the picture.
+        let beside = |first: isize, way: isize| {
+            let far = |steps: isize| Some((steps, at(first + way * steps)?));
+            let (steps, far) = (1..=STEPS).rev().find_map(far)?;
+            Some((far - at(first)?) * way as f32 * change.signum() / steps as f32)
+        };
+        let goes_on = match (beside(-1, -1), beside(2, 1)) {
+            (Some(before), Some(after)) => before.min(after),
+            (before, after) => before.or(after).unwrap_or(0.0),
+        };
+        (change.abs() - goes_on.max(0.0)).max(0.0)
+    }
+
+    /// Those at most two columns and rows away from any of a group. Many come up more than once.
+    fn beside(&self, group: &[usize]) -> impl Iterator<Item = usize> {
+        group.iter().flat_map(|&place| {
+            let (x, y) = self.place(place);
+            self.around(x, y, 2)
+        })
     }
 
     /// Those that a line between two points passes. Some can come up twice.

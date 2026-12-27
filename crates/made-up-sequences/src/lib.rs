@@ -30,7 +30,7 @@ use photo::Photo;
 pub use random::Random;
 pub use raw::{Camera, Mosaic, Turned};
 pub use view::{Lens, Projection, Rotation, View};
-pub use weather::{Clouds, Dusk};
+pub use weather::{Clouds, Dusk, Glow};
 
 /// The time the sky takes to turn around once.
 const SIDEREAL_DAY_SECONDS: f64 = 86_164.090_5;
@@ -176,6 +176,7 @@ pub struct MadeUpSequence {
     pub dusk: Option<Dusk>,
     /// The first frame after the moon rises, and the linear light that it adds to the whole sky.
     pub moon: Option<(u32, [f64; 3])>,
+    pub glows: Vec<Glow>,
     pub clouds: Vec<Clouds>,
     /// How much darker than the rest the sky is right above the land, as a part of its light. It fades slowly from
     /// 60 pixels above. Without a foreground there is none.
@@ -186,6 +187,8 @@ pub struct MadeUpSequence {
     pub walls: Vec<Wall>,
     /// The frames in which a torch or a car lights up the foreground, with all its leaves and stones.
     pub lit_frames: Vec<u32>,
+    /// How much light the darkest and the brightest leaf send back then.
+    pub lit_by: Range<f64>,
     pub lamps: Vec<Lamp>,
     /// The only frames in which the lamps are lit. If there are none, they are always lit.
     pub lamps_lit: Range<u32>,
@@ -246,12 +249,14 @@ impl Default for MadeUpSequence {
             sky: [0.010, 0.012, 0.020],
             dusk: None,
             moon: None,
+            glows: Vec::new(),
             clouds: Vec::new(),
             haze: 0.0,
             sea: None,
             foreground: None,
             walls: Vec::new(),
             lit_frames: Vec::new(),
+            lit_by: 0.0..0.4,
             lamps: Vec::new(),
             lamps_lit: 0..0,
             frames: 24,
@@ -399,6 +404,17 @@ impl MadeUpSequence {
         )
     }
 
+    /// Where a point of the sky is, a number of seconds after the first frame starts.
+    fn turned(&self, (x, y): (f64, f64), seconds: f64) -> (f64, f64) {
+        let (right, up) = (x - self.pole.0, self.pole.1 - y);
+        let star = Star {
+            distance: right.hypot(up),
+            angle: up.atan2(right).to_degrees(),
+            colour: [0.0; 3],
+        };
+        self.star_position(&star, seconds)
+    }
+
     /// The linear light one frame collects, row by row from the top left.
     pub fn light(&self, frame: u32) -> Vec<[f64; 3]> {
         let mut light = vec![self.sky; self.width as usize * self.height as usize];
@@ -415,6 +431,14 @@ impl MadeUpSequence {
             {
                 *value += moon;
             }
+        }
+        for glow in &self.glows {
+            let place = if glow.turns {
+                self.turned(glow.place, self.middle(frame))
+            } else {
+                glow.place
+            };
+            glow.add_to(&mut light, self.width, place);
         }
         for clouds in &self.clouds {
             if clouds.frames.contains(&frame) {
@@ -477,17 +501,18 @@ impl MadeUpSequence {
     /// Lights up the foreground: every leaf, five pixels wide, sends back its own share of the light.
     fn light_up(&self, foreground: &mut [[f64; 3]]) {
         const LEAF: usize = 5;
-        const LIGHT: f64 = 0.4;
+        let Range {
+            start: darkest,
+            end: brightest,
+        } = self.lit_by;
         let width = self.width as usize;
         let mut random = Random::new(1);
         let leaves: Vec<_> = (0..foreground.len())
-            .map(|_| random.uniform().powi(3))
+            .map(|_| darkest + (brightest - darkest) * random.uniform().powi(3))
             .collect();
         for (place, pixel) in foreground.iter_mut().enumerate() {
             let leaf = place / width / LEAF * width + place % width / LEAF;
-            pixel
-                .iter_mut()
-                .for_each(|value| *value += LIGHT * leaves[leaf]);
+            pixel.iter_mut().for_each(|value| *value += leaves[leaf]);
         }
     }
 
