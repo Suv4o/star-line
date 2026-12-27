@@ -135,7 +135,7 @@ fn the_skyline_is_found_in_pictures_that_were_turned() {
 
         let [last_x, last_y] = [night.width - 1, night.height - 1];
         for (x, y) in (0..=last_x).flat_map(|x| (0..=last_y).map(move |y| (x, y))) {
-            // The land and its rocks are everything from here down.
+            // Everything from here down is land. How far its rocks reach above that differs from place to place.
             let is_land = y > LAND.top + 3;
             if !is_land && y + 63 > LAND.top {
                 continue;
@@ -411,7 +411,7 @@ fn a_sky_that_fades_towards_the_horizon_is_sky() {
 /// The first frames are from the dusk, so the foreground and the night sky don't come from the same ones. The light must
 /// not jump from one row to the next, except where the land begins.
 #[test]
-fn no_seam_shows_along_the_horizon() {
+fn no_seam_shows_along_the_skyline() {
     let land = Foreground { rocks: 0.0, ..LAND };
     let night = MadeUpSequence {
         frames: 60,
@@ -444,26 +444,45 @@ fn no_seam_shows_along_the_horizon() {
     }
 }
 
-/// Without enough stars nobody knows where the sky is, so the picture stays as it was.
+/// Without enough stars nobody knows where the sky is, and a plain stack is only the brightest light. In both, the
+/// picture stays as it was, and the command says why there is no skyline.
 #[test]
-fn without_a_sky_model_there_is_no_skyline() {
-    let night = MadeUpSequence {
+fn without_a_skyline_the_command_says_why() {
+    let starless = MadeUpSequence {
         stars: Vec::new(),
         foreground: Some(LAND),
         ..Default::default()
     };
-    let photos = tempfile::tempdir().unwrap();
-    let out = tempfile::tempdir().unwrap();
-    night.write(photos.path(), FileType::Tiff16).unwrap();
-    // It is from an earlier stack.
-    fs::write(out.path().join("skyline.tif"), "old").unwrap();
+    let starry = MadeUpSequence {
+        foreground: Some(LAND),
+        ..Default::default()
+    };
+    for (night, options, reason) in [
+        (
+            starless,
+            &["--draw-skyline"][..],
+            "because that takes the sky model",
+        ),
+        (
+            starry,
+            &["--draw-skyline", "--plain"],
+            "because a plain stack has no foreground of its own",
+        ),
+    ] {
+        let photos = tempfile::tempdir().unwrap();
+        let out = tempfile::tempdir().unwrap();
+        night.write(photos.path(), FileType::Tiff16).unwrap();
+        // It is from an earlier stack.
+        fs::write(out.path().join("skyline.tif"), "old").unwrap();
 
-    let output = run(&["--draw-skyline"], photos.path(), out.path());
+        let output = run(options, photos.path(), out.path());
 
-    assert!(output.status.success());
-    assert!(!out.path().join("skyline.tif").exists());
-    let said = String::from_utf8(output.stdout).unwrap();
-    assert!(said.contains("no skyline.tif"), "it said: {said}");
+        assert!(output.status.success());
+        assert!(!out.path().join("skyline.tif").exists());
+        let said = String::from_utf8(output.stdout).unwrap();
+        let expected = format!("There is no skyline.tif, {reason}");
+        assert!(said.contains(&expected), "it said: {said}");
+    }
 }
 
 /// They pass so little of it that what a place without stars costs is nearly nothing.

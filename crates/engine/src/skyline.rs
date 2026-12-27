@@ -34,7 +34,7 @@ const STRONGER: f32 = 5.0;
 pub struct Skyline {
     /// How much of the picture is sky, from 0 to 1.
     pub part_of_sky: f64,
-    /// How much of each cell is, before the picture is turned upright.
+    /// How much of each cell is sky, before the picture is turned upright.
     #[serde(skip)]
     pub(crate) sky: Coarse<1>,
     #[serde(skip)]
@@ -188,7 +188,8 @@ impl Evidence {
         /// tenth. That is as much as a line that crosses it so many times where there is no edge.
         const NO_STARS: f32 = 3.0;
         const MANY: f32 = 0.1;
-        /// At least so many of the 49 squares around have to have stars too. A single one can be a mistake.
+        /// At least so many of the 49 squares around have to have stars too, or half as many as usual if stars are
+        /// rare. A single one can be a mistake.
         const STARS_AROUND: f32 = 5.0;
         /// The light of a square is known if so many frames show it without a star.
         const SEEN: f32 = 1.0;
@@ -230,24 +231,20 @@ impl Evidence {
         let light = |square: usize| brightness([0, 1, 2].map(|n| colours[n][square]));
         let of_sky = (0..grid.places()).filter(|&square| starry[square]);
         let usual = median(of_sky.map(|square| f64::from(light(square))))? as f32;
-        // In nearly black places, noise changes the light many times over.
-        let faint = 0.02 * usual.max(1e-6);
-        let logarithm = |light: f32| (light.max(0.0) + faint).ln();
+        let logarithm = logarithm(usual);
         let [brighter, squared] = [average(4), average(5)];
         let steadiness = |square: usize| {
             let change = (squared[square] - brighter[square].powi(2)).max(0.0).sqrt();
             (change / brighter[square].abs().max(1e-3) + STEADY).ln()
         };
-        let against_green = |n: usize| {
-            move |square: usize, colours: &[Vec<f32>; 3]| {
-                logarithm(colours[n][square]) - logarithm(colours[1][square])
-            }
-        };
         let plane = |value: &(dyn Fn(usize) -> f32 + Sync)| -> Vec<f32> {
             (0..grid.places()).into_par_iter().map(value).collect()
         };
-        let red = plane(&|square| against_green(0)(square, &colours));
-        let blue = plane(&|square| against_green(2)(square, &colours));
+        let against_green = |n: usize| {
+            let [colour, green] = [&colours[n], &colours[1]];
+            plane(&|square| logarithm(colour[square]) - logarithm(green[square]))
+        };
+        let [red, blue] = [0, 2].map(against_green);
         let planes = [
             (
                 smooth::<9>(grid, &plane(&|square| logarithm(light(square)))),
@@ -307,6 +304,13 @@ fn without_bright_islands(
         is_sky[square] = true;
     }
     is_sky
+}
+
+/// How light is compared: by how many times brighter one place is than another. In nearly black places, noise alone
+/// changes it many times over, so a small part of what is `usual` in the sky is added.
+fn logarithm(usual: f32) -> impl Fn(f32) -> f32 {
+    let faint = 0.02 * usual.max(1e-6);
+    move |light| (light.max(0.0) + faint).ln()
 }
 
 /// The light of the picture in each cell.
@@ -397,7 +401,7 @@ fn fine_line(
     let is_sky: Vec<_> = (0..cells.places())
         .map(|cell| {
             let (x, y) = cells.place(cell);
-            is_sky[y / CELLS * squares.across + x / CELLS]
+            is_sky[squares.of_cell(x, y)]
         })
         .collect();
     let sky = Sums::new(cells, |cell| f32::from(u8::from(is_sky[cell])));
@@ -412,8 +416,7 @@ fn fine_line(
         .step_by(7)
         .filter(|&cell| is_sky[cell])
         .map(|cell| f64::from(brightness(light[cell])));
-    let faint = 0.02 * median(of_sky).unwrap_or(0.0).max(1e-6) as f32;
-    let logarithm = |light: f32| (light.max(0.0) + faint).ln();
+    let logarithm = logarithm(median(of_sky).unwrap_or(0.0) as f32);
     let plane = |value: &(dyn Fn([f32; 3]) -> f32 + Sync)| -> Vec<f32> {
         // Next to each other, two cells differ by their noise alone.
         let average = |cell: usize| {
@@ -485,7 +488,7 @@ fn with_details(
             sum += share * brightness(light[near]);
             all += share;
         }
-        let of_sky = sky_light[y / CELLS * squares.across + x / CELLS];
+        let of_sky = sky_light[squares.of_cell(x, y)];
         sum / all / of_sky.max(1e-9)
     };
     let compared: Vec<_> = (0..cells.places()).into_par_iter().map(compared).collect();
@@ -496,7 +499,7 @@ fn with_details(
     let darkest = (usual - (DARKER * usual).max(NOISE * noise)) as f32;
     let is_dark = |cell: usize| {
         let (x, y) = cells.place(cell);
-        let of_sky = sky_light[y / CELLS * squares.across + x / CELLS];
+        let of_sky = sky_light[squares.of_cell(x, y)];
         // A cell beside something dark is brighter than what is around it.
         let is_darker = || brightness(light[cell]) <= compared[cell] * of_sky.max(1e-9);
         is_sky[cell] && compared[cell] < darkest && is_darker()
@@ -662,6 +665,11 @@ impl Grid {
 
     fn place(&self, number: usize) -> (usize, usize) {
         (number % self.across, number / self.across)
+    }
+
+    /// The square that a cell is in.
+    fn of_cell(&self, x: usize, y: usize) -> usize {
+        y / CELLS * self.across + x / CELLS
     }
 
     /// Those at most so many columns and rows away.

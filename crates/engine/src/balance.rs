@@ -29,8 +29,8 @@ use crate::{SkyModel, glow};
 pub(crate) type Share = Coarse<6>;
 
 /// How much of a frame goes into the average for the foreground, for squares of the picture before it is turned upright:
-/// how much the frame counts, how many times its light is taken, and how bright a point may be at most, on top of 1.5
-/// times the light of the night. Anything brighter is a light that moves, such as a car's.
+/// how much the frame counts, how many times its light is taken, and how much brighter noise can make a point. Whatever
+/// is much brighter than the night, and by more than that, is a light that moves, such as a car's.
 pub(crate) type ForegroundShare = Coarse<3>;
 
 /// One square of a [`Share`].

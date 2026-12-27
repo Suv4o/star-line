@@ -150,9 +150,12 @@ fn main() -> anyhow::Result<()> {
             println!("The foreground is tinted in skyline.tif");
         }
         None if draw_skyline => {
-            println!(
-                "There is no skyline.tif, because there are too few stars to tell where the sky ends"
-            );
+            let reason = match report.sky_model {
+                _ if plain => "a plain stack has no foreground of its own",
+                None => "that takes the sky model",
+                Some(_) => "too few stars show where the sky ends",
+            };
+            println!("There is no skyline.tif, because {reason}");
         }
         _ => {}
     }

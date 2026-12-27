@@ -39,7 +39,8 @@ pub struct Report {
     pub sky_model: Option<SkyModel>,
     /// Why there is no sky model.
     pub no_sky_model_because: Option<NoSkyModel>,
-    /// The line between the sky and the foreground. `None` without a sky model, because only moving stars tell what is sky.
+    /// The line between the sky and the foreground. `None` without a sky model, because only moving stars tell what is
+    /// sky, in a plain stack, and if hardly any star was seen.
     pub skyline: Option<Skyline>,
     /// The graphics card that did the work. `None` if the processor did it.
     pub graphics_card: Option<String>,
@@ -73,7 +74,8 @@ pub struct StepSeconds {
     pub averaging_the_foreground: f64,
     /// Keeping the brightest light at each point.
     pub keeping_the_brightest: f64,
-    /// Fetching the trails from the graphics card, finding the skyline, laying them over the night sky and turning the picture upright.
+    /// Fetching the layers from the graphics card, finding the skyline, joining the layers and turning the picture
+    /// upright.
     pub finishing: f64,
     /// Finding out from the stars how the sky turned, and how much light each frame collected.
     pub following_the_stars: f64,
