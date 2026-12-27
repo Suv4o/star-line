@@ -7,6 +7,10 @@
 //! The light also has to be in the sky. That is where the other stack has trails all around. If it lost a whole part of the
 //! sky, nothing there looks like sky any more, but trails break off at the edge of that part: the other stack has them for
 //! a part of their way, and in the plain stack they go on.
+//!
+//! Leaves and twigs move in the wind, and bright stars shine through them now and then. A plain stack shows all of that.
+//! Where they hide the sky most of the time, they are foreground, and no trail is laid over them. That light is counted
+//! on its own: if it is a lot, the skyline is wrong.
 
 use std::array::from_fn;
 use std::fmt::{self, Display, Formatter};
@@ -26,7 +30,10 @@ struct Light {
 /// How much light of bright trails there is, as a sum over pixels, and how much of it is missing.
 pub struct TrailLight {
     pub all: f64,
+    /// Missing from the sky.
     pub missing: f64,
+    /// Missing because there is foreground.
+    pub hidden: f64,
     /// Which part of the picture is sky with trails.
     pub sky: f64,
     /// Where the most of it is missing, for whoever has to look for the reason.
@@ -38,6 +45,9 @@ impl TrailLight {
     pub fn trouble(&self) -> Option<String> {
         /// The most light of bright trails that may be missing.
         const MOST: f64 = 0.0005;
+        /// And the most that the foreground may hide. Behind the trees of one real sequence it was 0.19%, and at most
+        /// 0.004% in eleven others.
+        const MOST_HIDDEN: f64 = 0.003;
         if self.sky < 0.05 || self.all < 1000.0 {
             Some(format!("hardly any trails to compare: {self}"))
         } else if self.missing > MOST * self.all {
@@ -45,6 +55,8 @@ impl TrailLight {
                 "trails are missing, most of all at {:?}: {self}",
                 self.worst
             ))
+        } else if self.hidden > MOST_HIDDEN * self.all {
+            Some(format!("the foreground hides too many trails: {self}"))
         } else {
             None
         }
@@ -55,8 +67,9 @@ impl Display for TrailLight {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
         write!(
             f,
-            "{:.4}% of the trails' light is missing, and {:.0}% of the picture is sky",
+            "{:.4}% of the trails' light is missing, {:.4}% is behind the foreground, and {:.0}% of the picture is sky",
             100.0 * self.missing / self.all,
+            100.0 * self.hidden / self.all,
             100.0 * self.sky
         )
     }
@@ -66,7 +79,12 @@ impl Display for TrailLight {
 const WIDEST: usize = 25;
 
 /// Compares a stack with the plain one. Both are of the same photos.
-pub fn compare(plain: &Picture, stack: &Picture, sky_model: &Value) -> TrailLight {
+pub fn compare(
+    plain: &Picture,
+    stack: &Picture,
+    sky_model: &Value,
+    is_foreground: impl Fn(u32, u32) -> bool,
+) -> TrailLight {
     /// Light has to be this bright to count, where 1 is as bright as the picture gets.
     const BRIGHT: f32 = 0.1;
     /// Trails as faint as this show where the sky is.
@@ -105,6 +123,7 @@ pub fn compare(plain: &Picture, stack: &Picture, sky_model: &Value) -> TrailLigh
     let mut found = TrailLight {
         all: 0.0,
         missing: 0.0,
+        hidden: 0.0,
         sky: is_sky.iter().filter(|&&is_sky| is_sky).count() as f64 / is_sky.len() as f64,
         worst: None,
     };
@@ -121,6 +140,10 @@ pub fn compare(plain: &Picture, stack: &Picture, sky_model: &Value) -> TrailLigh
             && plain.goes_far_along(&paths, x, y)
             && (is_sky || plain.leads_to_a_trail_of(&stack, &paths, x, y))
         {
+            if is_foreground(x as u32, y as u32) {
+                found.hidden += f64::from(light);
+                return;
+            }
             found.missing += f64::from(light);
             if light > brightest {
                 (brightest, found.worst) = (light, Some((x, y)));

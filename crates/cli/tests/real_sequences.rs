@@ -18,6 +18,8 @@ mod command;
 mod lost_light;
 mod srgb;
 
+use srgb::to_light;
+
 type Picture = ImageBuffer<Rgb<u16>, Vec<u16>>;
 
 const RAW: [&str; 2] = [".nef", ".dng"];
@@ -104,6 +106,13 @@ fn stack(folder: &Path) -> (Picture, serde_json::Value) {
 
 #[track_caller]
 fn stack_with(options: &[&str], folder: &Path) -> (Picture, serde_json::Value) {
+    let (out, report) = results_of(options, folder);
+    (open(&out.path().join("stack.tif")), report)
+}
+
+/// The folder with everything that the command wrote, and the report.
+#[track_caller]
+fn results_of(options: &[&str], folder: &Path) -> (tempfile::TempDir, serde_json::Value) {
     let out = tempfile::tempdir().unwrap();
     let run = Command::new(command::path())
         .args(["stack".as_ref(), folder, "--out".as_ref(), out.path()])
@@ -117,10 +126,7 @@ fn stack_with(options: &[&str], folder: &Path) -> (Picture, serde_json::Value) {
         String::from_utf8_lossy(&run.stderr)
     );
     let report = fs::read_to_string(out.path().join("report.json")).unwrap();
-    (
-        open(&out.path().join("stack.tif")),
-        serde_json::from_str(&report).unwrap(),
-    )
+    (out, serde_json::from_str(&report).unwrap())
 }
 
 #[test]
@@ -223,13 +229,15 @@ fn no_light_is_lost_from_real_raw_sequences() {
     });
 }
 
-/// Evening out the frames must not lose a star. The plain stack has them all, next to everything that isn't one.
+/// Evening out the frames must not lose a star, and neither must a wrong skyline. The plain stack has them all, next to
+/// everything that isn't one.
 #[test]
 fn no_trail_of_the_plain_stack_is_missing() {
     for types in [&RAW[..], &FINISHED] {
         for_each_sequence(types, |folder, _| {
             let name = folder.display();
-            let (stack, report) = stack(folder);
+            let (out, report) = results_of(&["--draw-skyline"], folder);
+            let stack = open(&out.path().join("stack.tif"));
             let (plain, _) = stack_with(&["--plain"], folder);
             if report["sky_model"].is_null() {
                 println!(
@@ -238,7 +246,14 @@ fn no_trail_of_the_plain_stack_is_missing() {
                 return;
             }
 
-            let light = lost_light::compare(&plain, &stack, &report["sky_model"]);
+            let tinted = open(&out.path().join("skyline.tif"));
+            // Where a trail is missing, the stack is dark, so the tint makes it redder.
+            let is_foreground = |x, y| {
+                let [plain, tinted] =
+                    [&stack, &tinted].map(|picture| to_light(picture.get_pixel(x, y).0[0]));
+                tinted - plain > 0.08
+            };
+            let light = lost_light::compare(&plain, &stack, &report["sky_model"], is_foreground);
 
             println!(
                 "compared {name}: {light}, in {} s and {}",
@@ -260,19 +275,19 @@ fn the_comparison_with_the_plain_stack_notices_lost_trails() {
     let photos = tempfile::tempdir().unwrap();
     night.write(photos.path(), FileType::Tiff16).unwrap();
     let (plain, report) = stack_with(&["--plain"], photos.path());
-    let without = |is_gone: fn(u32, u32) -> bool| {
+    type Part = fn(u32, u32) -> bool;
+    let without = |is_gone: Part, is_foreground: Part| {
         let mut stack = plain.clone();
         for (x, y, pixel) in stack.enumerate_pixels_mut() {
             if is_gone(x, y) {
                 *pixel = Rgb([6500, 7300, 9800]); // about as dark as the sky
             }
         }
-        lost_light::compare(&plain, &stack, &report["sky_model"])
+        lost_light::compare(&plain, &stack, &report["sky_model"], is_foreground)
     };
 
-    let nothing = without(|_, _| false);
+    let nothing = without(|_, _| false, |_, _| false);
     assert_eq!(nothing.trouble(), None, "{nothing}");
-    type Part = fn(u32, u32) -> bool;
     let parts: [(&str, Part); 7] = [
         ("some pieces", |x, y| {
             (500..540).contains(&x) && (300..340).contains(&y)
@@ -287,8 +302,12 @@ fn the_comparison_with_the_plain_stack_notices_lost_trails() {
         ("almost all", |x, _| x < 1000),
     ];
     for (name, is_gone) in parts {
-        let light = without(is_gone);
+        let light = without(is_gone, |_, _| false);
         assert!(light.trouble().is_some(), "without {name}: {light}");
+        // The foreground may hide a few pieces, as twigs do, but no more.
+        let light = without(is_gone, |_, _| true);
+        let is_wrong = light.trouble().is_some();
+        assert_eq!(is_wrong, name != "some pieces", "behind {name}: {light}");
     }
 }
 
