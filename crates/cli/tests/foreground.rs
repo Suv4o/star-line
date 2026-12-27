@@ -11,7 +11,7 @@ use made_up_sequences::{
     Camera, Dusk, FileType, Foreground, Glow, Lamp, MadeUpSequence, Random, Sea, Sensitivity, Star,
     Turned, Wall,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 mod command;
 mod srgb;
@@ -930,30 +930,44 @@ fn without_a_skyline_the_command_says_why() {
     };
     for (night, options, reason) in [
         (
-            starless,
+            &starless,
             &["--draw-skyline"][..],
             "because that takes the sky model",
         ),
         (
-            starry,
+            &starry,
             &["--draw-skyline", "--plain"],
             "because a plain stack has no foreground of its own",
         ),
     ] {
         let photos = tempfile::tempdir().unwrap();
-        let out = tempfile::tempdir().unwrap();
         night.write(photos.path(), FileType::Tiff16).unwrap();
-        // It is from an earlier stack.
-        fs::write(out.path().join("skyline.tif"), "old").unwrap();
-
-        let output = run(options, photos.path(), out.path());
-
-        assert!(output.status.success());
-        assert!(!out.path().join("skyline.tif").exists());
-        let said = String::from_utf8(output.stdout).unwrap();
-        let expected = format!("There is no skyline.tif, {reason}");
-        assert!(said.contains(&expected), "it said: {said}");
+        assert_no_skyline(options, photos.path(), reason);
     }
+    // A project can ask for a plain stack too.
+    let photos = tempfile::tempdir().unwrap();
+    starry.write(photos.path(), FileType::Tiff16).unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let project = elsewhere.path().join("project.json");
+    let settings = json!({ "version": 1, "photos": photos.path(), "plain": true });
+    fs::write(&project, settings.to_string()).unwrap();
+    let reason = "because a plain stack has no foreground of its own";
+    assert_no_skyline(&["--draw-skyline"], &project, reason);
+}
+
+#[track_caller]
+fn assert_no_skyline(options: &[&str], input: &Path, reason: &str) {
+    let out = tempfile::tempdir().unwrap();
+    // It is from an earlier stack.
+    fs::write(out.path().join("skyline.tif"), "old").unwrap();
+
+    let output = run(options, input, out.path());
+
+    assert!(output.status.success());
+    assert!(!out.path().join("skyline.tif").exists());
+    let said = String::from_utf8(output.stdout).unwrap();
+    let expected = format!("There is no skyline.tif, {reason}");
+    assert!(said.contains(&expected), "it said: {said}");
 }
 
 /// They pass so little of it that what a place without stars costs is nearly nothing.
