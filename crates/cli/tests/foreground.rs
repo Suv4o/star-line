@@ -542,6 +542,17 @@ fn noisy_night_with(walls: Vec<Wall>) -> MadeUpSequence {
     }
 }
 
+/// The same night with land that has so many times the light of the sky, such as in the light of a town.
+fn with_bright_land(night: &MadeUpSequence, times: f64) -> MadeUpSequence {
+    MadeUpSequence {
+        foreground: night.foreground.map(|land| Foreground {
+            light: night.sky.map(|light| times * light),
+            ..land
+        }),
+        ..night.clone()
+    }
+}
+
 /// The second night is so dark, and so short, that noise is nearly as strong as the light of the sky.
 #[test]
 fn masts_stay_intact_in_a_noisy_night() {
@@ -586,7 +597,8 @@ fn masts_stay_intact_in_a_noisy_night() {
 }
 
 /// The sky can be seen through the windows of a ruin. A bright star passes one of them. The second night is short, so
-/// there is more noise, and the star leaves more of its light in the average.
+/// there is more noise, and the star leaves more of its light in the average. In the third one, the ruin is hardly
+/// darker than the sky.
 #[test]
 fn windows_stay_open_in_a_noisy_night() {
     /// Where they are, and how many pixels wide and high.
@@ -602,8 +614,9 @@ fn windows_stay_open_in_a_noisy_night() {
         frames: 10,
         ..long.clone()
     };
+    let bright = with_bright_land(&long, 0.72);
     // Noise hides up to a thirteenth of a window in the short night.
-    for (night, hidden) in [(long, 0.0), (short, 0.1)] {
+    for (night, hidden) in [(long, 0.0), (short, 0.1), (bright, 0.0)] {
         let stacked = stack(&night, FileType::Raw);
 
         for (left, size) in WINDOWS {
@@ -628,15 +641,9 @@ fn bright_masts_stay_intact_in_a_noisy_night() {
         rows: 250..620,
         hole: None,
     };
-    let night = noisy_night_with(MASTS.map(mast).to_vec());
-    let sky = night.sky;
     let night = MadeUpSequence {
         frames: 30,
-        foreground: night.foreground.map(|land| Foreground {
-            light: sky.map(|light| 0.72 * light),
-            ..land
-        }),
-        ..night
+        ..with_bright_land(&noisy_night_with(MASTS.map(mast).to_vec()), 0.78)
     };
 
     let stacked = stack(&night, FileType::Raw);
