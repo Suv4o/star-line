@@ -517,71 +517,81 @@ fn fine_line(
     .cheapest()
 }
 
-/// How bright the picture is around each cell, with less noise than a single one has.
-fn calm(light: &[[f32; 3]], cells: &Grid) -> Vec<f32> {
+/// The light around each cell, with less noise than a single one has.
+fn calm(light: &[[f32; 3]], cells: &Grid) -> Vec<[f32; 3]> {
     let calm = |cell: usize| {
         let (x, y) = cells.place(cell);
-        let (mut sum, mut all) = (0.0, 0.0);
+        let (mut sums, mut all) = ([0.0; 3], 0.0);
         for near in cells.around(x, y, 1) {
             let (column, row) = cells.place(near);
             let share = 1.0 / (1 + 2 * (column.abs_diff(x) + row.abs_diff(y))) as f32;
-            sum += share * brightness(light[near]);
+            (0..3).for_each(|n| sums[n] += share * light[near][n]);
             all += share;
         }
-        sum / all
+        sums.map(|sum| sum / all)
     };
     (0..cells.places()).into_par_iter().map(calm).collect()
 }
 
 /// Takes masts and twigs out of the sky that are too thin for the line to follow. They are much darker than the sky
-/// behind them.
+/// behind them, and suddenly so: most of their border is sharp.
 fn without_thin_things(
     mut is_sky: Vec<bool>,
     light: &[[f32; 3]],
-    calm: &[f32],
+    calm: &[[f32; 3]],
     cells: &Grid,
     open_sky: &OpenSky,
 ) -> Vec<bool> {
-    /// How much darker than the sky something has to be, as a part of its light.
-    const DARKER: f32 = 0.25;
-    /// How much darker its border is than the sky right beside it, as a part of the sky's light. Clouds are softer.
+    /// How much darker than the sky something has to be, as a part of its light. A mast can stand in a part of the sky
+    /// that is so dark itself, such as between the glows of two towns. That has no sharp border, so then something still
+    /// darker is looked for.
+    const DARKER: [f32; 3] = [0.25, 0.4, 0.6];
+    /// A border is sharp where it is so much darker than the sky right beside it, as a part of the sky's light. Clouds
+    /// are softer.
     const EDGE: f32 = 0.1;
+    /// How much of the border has to be sharp.
+    const MOST: f32 = 0.6;
     let of_sky = |cell: usize| {
         let (x, y) = cells.place(cell);
         open_sky.behind[open_sky.squares.of_cell(x, y)].max(1e-9)
     };
     let compared: Vec<_> = (0..cells.places())
-        .map(|cell| calm[cell] / of_sky(cell))
+        .map(|cell| brightness(calm[cell]) / of_sky(cell))
         .collect();
     let some = (0..cells.places()).step_by(7).filter(|&cell| is_sky[cell]);
     let usual = median(some.map(|cell| f64::from(compared[cell]))).unwrap_or(1.0) as f32;
-    let darkest = (1.0 - DARKER) * usual;
-    let is_dark = |cell: usize| {
-        let (x, y) = cells.place(cell);
-        // At the border of something dark, a cell can be brighter than what is around it: then most of it is sky.
-        let is_border = || cells.around(x, y, 1).any(|near| compared[near] >= darkest);
-        let is_brighter = || brightness(light[cell]) > calm[cell];
-        is_sky[cell] && compared[cell] < darkest && !(is_brighter() && is_border())
-    };
-    let dark: Vec<_> = (0..cells.places()).into_par_iter().map(is_dark).collect();
-    let thin = cells.in_groups(
-        |cell| dark[cell],
-        |group| {
-            let is_open = |near: &usize| is_sky[*near] && !dark[*near];
-            // Where the sky fades between two rocks, only the rocks make a sharp border.
-            let is_border = |cell: &usize| {
-                let (x, y) = cells.place(*cell);
-                cells.around(x, y, 1).any(|near| is_open(&near))
-            };
-            let border = group.iter().copied().filter(is_border);
-            let own = average(border.map(|cell| compared[cell])).unwrap_or(0.0);
-            let beside = cells.beside(group).filter(is_open);
-            let beside = average(beside.map(|near| compared[near]));
-            beside.is_none_or(|beside| beside - own >= EDGE)
-        },
-    );
-    for cell in thin {
-        is_sky[cell] = false;
+    for darker in DARKER {
+        let darkest = (1.0 - darker) * usual;
+        let is_dark = |cell: usize| {
+            let (x, y) = cells.place(cell);
+            // At the border of something dark, a cell can be brighter than what is around it: then most of it is sky.
+            let is_border = || cells.around(x, y, 1).any(|near| compared[near] >= darkest);
+            let is_brighter = || brightness(light[cell]) > brightness(calm[cell]);
+            is_sky[cell] && compared[cell] < darkest && !(is_brighter() && is_border())
+        };
+        let dark: Vec<_> = (0..cells.places()).into_par_iter().map(is_dark).collect();
+        let is_open = |near: &usize| is_sky[*near] && !dark[*near];
+        // Where the sky fades between two rocks, the border to the rocks doesn't count.
+        let is_border = |cell: &&usize| {
+            let (x, y) = cells.place(**cell);
+            cells.around(x, y, 1).any(|near| is_open(&near))
+        };
+        let is_sharp = |cell: &usize| {
+            let (x, y) = cells.place(*cell);
+            let beside = cells.around(x, y, 2).filter(is_open);
+            average(beside.map(|near| compared[near]))
+                .is_some_and(|beside| beside - compared[*cell] >= EDGE)
+        };
+        let thin = cells.in_groups(
+            |cell| dark[cell],
+            |group| {
+                let sharp = |cell: &usize| f32::from(u8::from(is_sharp(cell)));
+                average(group.iter().filter(is_border).map(sharp)).is_none_or(|sharp| sharp >= MOST)
+            },
+        );
+        for cell in thin {
+            is_sky[cell] = false;
+        }
     }
     is_sky
 }
@@ -591,7 +601,7 @@ fn without_thin_things(
 fn with_small_holes(
     mut is_sky: Vec<bool>,
     light: &[[f32; 3]],
-    calm: &[f32],
+    calm: &[[f32; 3]],
     cells: &Grid,
     open_sky: &OpenSky,
 ) -> Vec<bool> {
@@ -604,19 +614,27 @@ fn with_small_holes(
     let is_alike = |cell: usize| {
         let (x, y) = cells.place(cell);
         let sky = open_sky.closest[open_sky.squares.of_cell(x, y)];
-        let mut colours = light[cell].iter().zip(sky.unwrap_or_default());
+        let is_like = |light: [f32; 3], sky: [f32; 3]| {
+            let mut colours = light.iter().zip(sky);
+            colours.all(|(light, sky)| ALIKE.contains(&(light / sky.max(1e-9))))
+        };
+        // Noise makes single cells look different. At the border of a hole, the light around a cell does.
         !is_sky[cell]
-            && sky.is_some()
-            && colours.all(|(light, sky)| ALIKE.contains(&(light / sky.max(1e-9))))
+            && sky.is_some_and(|sky| is_like(light[cell], sky) || is_like(calm[cell], sky))
     };
     let alike: Vec<_> = (0..cells.places()).into_par_iter().map(is_alike).collect();
     let holes = cells.in_groups(
         |cell| alike[cell],
         |group| {
-            let own = average(group.iter().map(|&cell| calm[cell])).unwrap_or(0.0);
+            let own = average(group.iter().map(|&cell| brightness(calm[cell]))).unwrap_or(0.0);
             let beside = cells.beside(group).filter(|&near| !alike[near]);
-            let beside = average(beside.map(|near| calm[near]));
-            group.len() <= LARGEST && beside.is_some_and(|beside| beside <= SURROUNDINGS * own)
+            let mut beside: Vec<_> = beside.map(|near| calm[near]).collect();
+            if beside.is_empty() || group.len() > LARGEST {
+                return false;
+            }
+            // Thin branches are never as dark as they really are, because some sky shows beside them in each cell.
+            let quarter = beside.len() / 4;
+            brightness(nth_darkest(&mut beside, quarter)) <= SURROUNDINGS * own
         },
     );
     for cell in holes {
