@@ -1,5 +1,6 @@
 //! Checks the foreground: where it ends, how clean it is, and how it is joined to the sky.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::ops::Range;
 use std::path::Path;
@@ -336,20 +337,126 @@ fn frames_with_a_covered_lens_are_left_out() {
     assert_rows_are_as_dark_as_ever(&night, &stacked, 183..240, 0.02);
 }
 
-/// Beside a busy road, something lights up the land more often than not. If it is far away, the land is only twice as
+/// Nights in which the land is lit in so many of the frames, spread over the night. In a short one, only a large picture
+/// has enough stars.
+fn nights_with_lit_land(lit_by: (f64, f64)) -> Vec<MadeUpSequence> {
+    let night = |(frames, lit)| {
+        let night = if frames < 10 {
+            MadeUpSequence {
+                foreground: Some(Foreground { top: 620, ..LAND }),
+                ..MadeUpSequence::of_a_whole_sky()
+            }
+        } else {
+            MadeUpSequence {
+                foreground: Some(LAND),
+                ..Default::default()
+            }
+        };
+        MadeUpSequence {
+            frames,
+            lit_frames: (0..frames)
+                .filter(|frame| frame * lit % frames < lit)
+                .collect(),
+            lit_by,
+            ..night
+        }
+    };
+    [(40, 24), (16, 12), (10, 6), (5, 3), (4, 2), (3, 1)]
+        .map(night)
+        .into()
+}
+
+/// Beside a busy road, something lights up the land in many of the frames. If it is far away, the land is only twice as
 /// bright.
 #[test]
-fn land_that_is_lit_in_most_frames_is_taken_from_the_others() {
+fn land_that_is_lit_in_many_frames_is_taken_from_the_others() {
     for lit_by in [(0.0, 0.4), (0.005, 0.005)] {
+        for night in nights_with_lit_land(lit_by) {
+            assert_land_is_clean(&night, &stack(&night, FileType::Tiff16), 0.02);
+        }
+    }
+}
+
+/// Somebody switches on a light on the land after the first frame. It is on almost all night, so it belongs to the land.
+#[test]
+fn light_that_stays_on_belongs_to_the_land() {
+    const LIGHT: f64 = 0.005;
+    let night = MadeUpSequence {
+        frames: 16,
+        foreground: Some(LAND),
+        lit_frames: (1..16).collect(),
+        lit_by: (LIGHT, LIGHT),
+        ..Default::default()
+    };
+    let lit_night = MadeUpSequence {
+        foreground: Some(Foreground {
+            light: LAND.light.map(|light| light + LIGHT),
+            ..LAND
+        }),
+        ..night.clone()
+    };
+
+    let stacked = stack(&night, FileType::Tiff16);
+
+    // The rocks above the land are never lit, and close to them the light is measured together with theirs.
+    assert_rows_are_as_dark_as_ever(&lit_night, &stacked, 200..240, 0.02);
+}
+
+/// Settings that record so much of the light.
+fn with_iso(iso: u32, strength: f64) -> Sensitivity {
+    Sensitivity {
+        iso: Some(iso),
+        aperture: Some(2.8),
+        strength,
+    }
+}
+
+/// The land is lit from the moment on in which the photographer makes the camera more sensitive. All in all, the lit
+/// frames collected most of the light, but the land is taken from the others.
+#[test]
+fn land_that_is_lit_in_the_most_sensitive_frames_is_taken_from_the_others() {
+    const CHANGE: u32 = 4;
+    let night = MadeUpSequence {
+        frames: 12,
+        foreground: Some(LAND),
+        sensitivity: with_iso(800, 0.25),
+        later_sensitivity: vec![(CHANGE, with_iso(3200, 1.0))],
+        lit_frames: (CHANGE..12).collect(),
+        ..Default::default()
+    };
+
+    assert_land_is_clean(&night, &stack(&night, FileType::Tiff16), 0.02);
+}
+
+/// The dusk lights up the whole sky, a little less in each frame, and hardly any of the land. That is no light on the
+/// land, so all of it is taken from the same frames.
+#[test]
+fn the_dusk_leaves_no_dark_patches_on_the_land() {
+    for (frames, halves_after) in [(6, 6.6), (10, 8.0), (16, 12.0)] {
         let night = MadeUpSequence {
-            frames: 30,
-            foreground: Some(LAND),
-            lit_frames: (0..30).filter(|frame| frame % 5 < 3).collect(),
-            lit_by,
-            ..Default::default()
+            frames,
+            foreground: Some(Foreground {
+                top: 480,
+                light: [0.0045, 0.0055, 0.009],
+                rocks: 30.0,
+            }),
+            dusk: Some(Dusk {
+                light: [0.18, 0.19, 0.29],
+                halves_after,
+            }),
+            camera: noisy(),
+            ..MadeUpSequence::of_a_whole_sky()
         };
 
-        assert_land_is_clean(&night, &stack(&night, FileType::Tiff16), 0.02);
+        let stacked = stack(&night, FileType::Raw);
+
+        for (place, light) in patches_of_land(&night, &stacked) {
+            // Noise takes up to 16% of the red.
+            assert!(
+                light.iter().all(|light| *light > 0.75),
+                "of {frames} frames, the land at {place:?} has {light:.2?} times its light"
+            );
+        }
     }
 }
 
@@ -357,19 +464,16 @@ fn land_that_is_lit_in_most_frames_is_taken_from_the_others() {
 /// right above the land it has to look like it does far away.
 #[test]
 fn lit_land_leaves_no_halo_in_the_sky() {
-    for top in [180, 184] {
-        let night = MadeUpSequence {
-            frames: 40,
-            foreground: Some(Foreground {
-                top,
-                rocks: 0.0,
-                ..LAND
-            }),
-            lit_frames: (0..40).filter(|frame| frame % 5 < 3).collect(),
-            lit_by: (0.0, 0.2),
-            camera: noisy(),
-            ..Default::default()
-        };
+    // Once the land starts in the middle of a square in which the light is measured.
+    let mut nights = nights_with_lit_land((0.0, 0.2));
+    let mut other = nights[0].clone();
+    other.foreground.as_mut().unwrap().top += 4;
+    nights.push(other);
+    for mut night in nights {
+        night.camera = noisy();
+        let land = night.foreground.as_mut().unwrap();
+        land.rocks = 0.0;
+        let top = land.top;
 
         let stacked = stack(&night, FileType::Raw);
 
@@ -389,7 +493,8 @@ fn lit_land_leaves_no_halo_in_the_sky() {
             let is_alike = (compared.iter()).all(|compared| (compared - 1.0).abs() < 0.1);
             assert!(
                 is_alike,
-                "the rows {rows:?} are {compared:.2?} times as bright"
+                "of {} frames, the rows {rows:?} are {compared:.2?} times as bright",
+                night.frames
             );
         }
     }
@@ -525,6 +630,31 @@ fn a_thin_mast_and_a_small_hole_stay_intact() {
         (close / others - 1.0).abs() < 0.02,
         "{close:.3} of the light is left next to the wreck, and {others:.3} elsewhere"
     );
+}
+
+/// Squares with nothing but foreground in them, by the place of their top left corner, and how many times its own light
+/// each colour has there.
+#[track_caller]
+fn patches_of_land(night: &MadeUpSequence, stacked: &Stacked) -> BTreeMap<(u32, u32), [f64; 3]> {
+    const SIZE: u32 = 16;
+    let land = night.foreground.unwrap();
+    let corners = |all: Range<u32>| all.step_by(SIZE as usize);
+    let rows = || corners(land.top..night.height - SIZE);
+    let places = corners(0..night.width - SIZE).flat_map(|x| rows().map(move |y| (x, y)));
+    let patches: BTreeMap<_, _> = places
+        .filter_map(|(left, top)| {
+            let points =
+                || (left..left + SIZE).flat_map(|x| (top..top + SIZE).map(move |y| (x, y)));
+            let own = |colour| {
+                let light = points().map(|(x, y)| stacked.light(x, y)[colour]);
+                light.sum::<f64>() / f64::from(SIZE * SIZE) / land.light[colour]
+            };
+            let is_land = points().all(|(x, y)| stacked.is_foreground(x, y));
+            is_land.then(|| ((left, top), [0, 1, 2].map(own)))
+        })
+        .collect();
+    assert!(patches.len() > 1000, "hardly any land was found");
+    patches
 }
 
 /// A night like most real ones: there is noise, and hardly any star passes just where something stands on the land.
@@ -870,6 +1000,60 @@ fn the_sea_is_found_below_a_sky_that_turns() {
         if y.abs_diff(TOP) >= 12 {
             assert_eq!(stacked.is_foreground(x, y), y > TOP, "at ({x}, {y})");
         }
+    }
+}
+
+/// Part of the Milky Way moves across the sky, so in some places the light changes a little from each frame to the next.
+/// Nothing shines on them, so all frames count there.
+#[test]
+fn light_that_moves_through_the_sky_leaves_no_dark_patches() {
+    /// How far from each other the places are that are compared, and how wide and high they are.
+    const APART: usize = 30;
+    const SIZE: u32 = 24;
+    let night = MadeUpSequence {
+        frames: 16,
+        exposure_seconds: 598.0,
+        glows: vec![Glow {
+            place: (350.0, 300.0),
+            reach: (80.0, 250.0),
+            light: [0.10, 0.10, 0.12],
+            turns: true,
+        }],
+        foreground: Some(Foreground {
+            top: 740,
+            rocks: 0.0,
+            ..LAND
+        }),
+        ..large_night()
+    };
+    let light_of_frames: Vec<_> = (0..night.frames).map(|frame| night.light(frame)).collect();
+    let with_stars = MadeUpSequence {
+        stars: stars_in_a_large_picture(1),
+        ..night.clone()
+    };
+
+    let stacked = stack(&with_stars, FileType::Raw);
+
+    let middle = |mut values: Vec<f64>| {
+        values.sort_by(f64::total_cmp);
+        values[values.len() / 2]
+    };
+    let columns = (0..night.width - SIZE).step_by(APART);
+    for (left, top) in columns.flat_map(|x| (0..700).step_by(APART).map(move |y| (x, y))) {
+        let points = (left..left + SIZE).flat_map(|x| (top..top + SIZE).map(move |y| (x, y)));
+        let points: Vec<_> = points.map(|(x, y)| stacked.light(x, y)).collect();
+        let centre = (top + SIZE / 2) * night.width + left + SIZE / 2;
+        let compared = [0, 1, 2].map(|colour| {
+            let of_frames = light_of_frames
+                .iter()
+                .map(|light| light[centre as usize][colour]);
+            let own = points.iter().map(|light| light[colour]);
+            middle(own.collect()) / middle(of_frames.collect())
+        });
+        assert!(
+            compared.iter().all(|compared| *compared > 0.9),
+            "the sky at ({left}, {top}) is {compared:.2?} times as bright as in the middle frame"
+        );
     }
 }
 

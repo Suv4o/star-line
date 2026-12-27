@@ -192,11 +192,6 @@ impl<const N: usize> Coarse<N> {
 
     /// The middle one of several for each square, and for each value on its own. There is at least one.
     pub fn middle_of(several: &[Self]) -> Self {
-        Self::nth_smallest(several, several.len() / 2)
-    }
-
-    /// For each square, and for each value on its own, the one that so many of the several are smaller than.
-    pub fn nth_smallest(several: &[Self], number: usize) -> Self {
         let mut values = vec![0.0; several.len()];
         several[0].map_places(|square, _, _| {
             std::array::from_fn(|n| {
@@ -205,7 +200,8 @@ impl<const N: usize> Coarse<N> {
                     .iter_mut()
                     .zip(one)
                     .for_each(|(value, one)| *value = one);
-                *values.select_nth_unstable_by(number, f32::total_cmp).1
+                let middle = values.len() / 2;
+                *values.select_nth_unstable_by(middle, f32::total_cmp).1
             })
         })
     }
