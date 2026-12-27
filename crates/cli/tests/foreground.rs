@@ -334,17 +334,60 @@ fn frames_with_a_covered_lens_are_left_out() {
     assert_rows_are_as_dark_as_ever(&night, &stacked, 183..240, 0.02);
 }
 
-/// Beside a busy road, something lights up the land more often than not.
+/// Beside a busy road, something lights up the land more often than not. If it is far away, the land is only twice as
+/// bright.
 #[test]
 fn land_that_is_lit_in_most_frames_is_taken_from_the_others() {
-    let night = MadeUpSequence {
-        frames: 30,
-        foreground: Some(LAND),
-        lit_frames: (0..30).filter(|frame| frame % 5 < 3).collect(),
-        ..Default::default()
-    };
+    for lit_by in [(0.0, 0.4), (0.005, 0.005)] {
+        let night = MadeUpSequence {
+            frames: 30,
+            foreground: Some(LAND),
+            lit_frames: (0..30).filter(|frame| frame % 5 < 3).collect(),
+            lit_by,
+            ..Default::default()
+        };
 
-    assert_land_is_clean(&night, &stack(&night, FileType::Tiff16), 0.02);
+        assert_land_is_clean(&night, &stack(&night, FileType::Tiff16), 0.02);
+    }
+}
+
+/// The night sky is made from some of the frames in which the land is lit. The sky is equally bright everywhere, so
+/// right above the land it has to look like it does far away.
+#[test]
+fn lit_land_leaves_no_halo_in_the_sky() {
+    for top in [180, 184] {
+        let night = MadeUpSequence {
+            frames: 40,
+            foreground: Some(Foreground {
+                top,
+                rocks: 0.0,
+                ..LAND
+            }),
+            lit_frames: (0..40).filter(|frame| frame % 5 < 3).collect(),
+            lit_by: (0.0, 0.2),
+            camera: noisy(),
+            ..Default::default()
+        };
+
+        let stacked = stack(&night, FileType::Raw);
+
+        // The middle one of all points is never on a star.
+        let green = |rows: Range<u32>| {
+            let points = (0..night.width).flat_map(|x| rows.clone().map(move |y| (x, y)));
+            let mut green: Vec<_> = points.map(|(x, y)| stacked.light(x, y)[1]).collect();
+            green.sort_by(f64::total_cmp);
+            green[green.len() / 2]
+        };
+        let far_away = green(60..120);
+        for rows in [top - 4..top - 1, top - 8..top - 4, top - 30..top - 8] {
+            let compared = green(rows.clone()) / far_away;
+            let is_alike = (compared - 1.0).abs() < 0.1;
+            assert!(
+                is_alike,
+                "the rows {rows:?} are {compared:.2} times as bright"
+            );
+        }
+    }
 }
 
 /// The headlights of a car far away are small, so the land around them stays as dark as ever. The night sky comes from
@@ -538,26 +581,70 @@ fn masts_stay_intact_in_a_noisy_night() {
     }
 }
 
-/// The sky can be seen through the windows of a ruin.
+/// The sky can be seen through the windows of a ruin. The second night is short, so there is more noise, and a bright star
+/// passes one of the windows.
 #[test]
 fn windows_stay_open_in_a_noisy_night() {
     /// Where they are, and how many pixels wide and high.
-    const WINDOWS: [(u32, u32); 4] = [(200, 16), (450, 24), (700, 32), (950, 48)];
+    const WINDOWS: [(u32, u32); 5] = [(200, 16), (400, 24), (600, 32), (800, 48), (1000, 70)];
     const TOP: u32 = 500;
     let ruin = |(x, size)| Wall {
-        columns: x - 40..x + 90,
+        columns: x - 40..x + 110,
         rows: 450..620,
         hole: Some((x..x + size, TOP..TOP + size)),
     };
+    let long = noisy_night_with(WINDOWS.map(ruin).to_vec());
+    let short = MadeUpSequence {
+        frames: 10,
+        ..long.clone()
+    };
+    for night in [long, short] {
+        let stacked = stack(&night, FileType::Raw);
 
-    let stacked = stack(&noisy_night_with(WINDOWS.map(ruin).to_vec()), FileType::Raw);
-
-    for (left, size) in WINDOWS {
-        let inside = |first: u32| first + 5..first + size - 5;
-        for (x, y) in inside(left).flat_map(|x| inside(TOP).map(move |y| (x, y))) {
-            let is_open = !stacked.is_foreground(x, y);
-            assert!(is_open, "the window is closed at ({x}, {y})");
+        for (left, size) in WINDOWS {
+            let inside = |first: u32| first + 5..first + size - 5;
+            let points = inside(left).flat_map(|x| inside(TOP).map(move |y| (x, y)));
+            let closed = points.filter(|&(x, y)| stacked.is_foreground(x, y)).count();
+            // Noise can hide a little of it.
+            let most = (size - 10).pow(2) as usize / 10;
+            assert!(
+                closed <= most,
+                "the window at {left} is closed at {closed} points"
+            );
         }
+    }
+}
+
+/// Between the glows of two towns, the sky is darker than on both sides. A mast that stands there is still darker.
+#[test]
+fn dark_sky_beside_a_mast_is_sky() {
+    let town = |x| Glow {
+        place: (x, 520.0),
+        reach: (110.0, 200.0),
+        light: [0.030, 0.024, 0.020],
+        turns: false,
+    };
+    let mast = Wall {
+        columns: 600..606,
+        rows: 250..620,
+        hole: None,
+    };
+    let night = MadeUpSequence {
+        frames: 30,
+        glows: vec![town(380.0), town(820.0)],
+        ..noisy_night_with(vec![mast])
+    };
+
+    let stacked = stack(&night, FileType::Raw);
+
+    for (x, y) in (0..1200).flat_map(|x| (0..612).map(move |y| (x, y))) {
+        let is_foreground = stacked.is_foreground(x, y);
+        let from_mast = x.abs_diff(603);
+        assert!(!is_foreground || from_mast < 10, "({x}, {y}) is sky");
+        assert!(
+            is_foreground || from_mast > 1 || y < 254,
+            "the mast is missing at ({x}, {y})"
+        );
     }
 }
 
@@ -582,6 +669,26 @@ fn a_large_tree_on_a_thin_trunk_is_foreground() {
         let is_there = stacked.is_foreground(x, y);
         assert!(is_there, "the crown has a hole at ({x}, {y})");
     }
+}
+
+/// Street lamps close to the skyline are far brighter than the sky, so they are no holes in the land. Only where their
+/// light fades, a few points look like the sky.
+#[test]
+fn street_lamps_are_not_holes() {
+    let lamp = |n: u32| Lamp {
+        place: (100.0 * f64::from(n), 660.0),
+        light: [0.3, 0.3, 0.36],
+    };
+    let night = MadeUpSequence {
+        lamps: (1..11).map(lamp).collect(),
+        ..noisy_night_with(vec![])
+    };
+
+    let stacked = stack(&night, FileType::Raw);
+
+    let land = (0..night.width).flat_map(|x| (632..700).map(move |y| (x, y)));
+    let sky = land.filter(|&(x, y)| !stacked.is_foreground(x, y)).count();
+    assert!(sky < 50, "{sky} points of the lamps count as sky");
 }
 
 /// Still water in a dark valley shows the light of the sky, but no stars. It looks like a hole in the land. No star comes
@@ -623,7 +730,7 @@ fn a_lake_is_not_a_hole() {
 fn the_sea_is_foreground_although_it_looks_like_the_sky() {
     /// The waves start somewhere in a square of 8 pixels.
     const CLOSE: u32 = 12;
-    let night = MadeUpSequence {
+    let long = MadeUpSequence {
         // So many average the waves out.
         frames: 60,
         sea: Some(Sea {
@@ -632,12 +739,22 @@ fn the_sea_is_foreground_although_it_looks_like_the_sky() {
         }),
         ..Default::default()
     };
+    let noisy = MadeUpSequence {
+        frames: 30,
+        sea: Some(Sea {
+            top: 170,
+            waves: 0.19,
+        }),
+        camera: noisy(),
+        ..Default::default()
+    };
+    for (night, file_type) in [(long, FileType::Tiff16), (noisy, FileType::Raw)] {
+        let stacked = stack(&night, file_type);
 
-    let stacked = stack(&night, FileType::Tiff16);
-
-    for (x, y) in (0..night.width).flat_map(|x| (0..night.height).map(move |y| (x, y))) {
-        if y.abs_diff(170) >= CLOSE {
-            assert_eq!(stacked.is_foreground(x, y), y > 170, "at ({x}, {y})");
+        for (x, y) in (0..night.width).flat_map(|x| (0..night.height).map(move |y| (x, y))) {
+            if y.abs_diff(170) >= CLOSE {
+                assert_eq!(stacked.is_foreground(x, y), y > 170, "at ({x}, {y})");
+            }
         }
     }
 }
