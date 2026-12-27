@@ -88,6 +88,18 @@ impl Stacked {
         is_tinted(stack, tinted)
     }
 
+    /// How many points of some rows count as foreground.
+    fn foreground_in(&self, rows: Range<u32>) -> usize {
+        let points = (0..self.picture.width()).flat_map(|x| rows.clone().map(move |y| (x, y)));
+        points.filter(|&(x, y)| self.is_foreground(x, y)).count()
+    }
+
+    /// How many points of some rows count as sky.
+    fn sky_in(&self, rows: Range<u32>) -> usize {
+        let all = self.picture.width() as usize * rows.len();
+        all - self.foreground_in(rows)
+    }
+
     /// How many points of a window count as foreground. Its border doesn't count.
     fn closed_in(&self, columns: Range<u32>, rows: Range<u32>) -> usize {
         let inside = |all: Range<u32>| all.start + 5..all.end - 5;
@@ -941,8 +953,7 @@ fn puddles_far_below_the_horizon_are_foreground() {
 
     let stacked = stack(&night, FileType::Raw);
 
-    let land = (0..night.width).flat_map(|x| (440..800).map(move |y| (x, y)));
-    let sky = land.filter(|&(x, y)| !stacked.is_foreground(x, y)).count();
+    let sky = stacked.sky_in(440..800);
     assert!(sky < 50, "{sky} points on the land count as sky");
 }
 
@@ -1042,8 +1053,7 @@ fn street_lamps_are_not_holes() {
 
     let stacked = stack(&night, FileType::Raw);
 
-    let land = (0..night.width).flat_map(|x| (632..700).map(move |y| (x, y)));
-    let sky = land.filter(|&(x, y)| !stacked.is_foreground(x, y)).count();
+    let sky = stacked.sky_in(632..700);
     // Ten lamps have 11 such points. If anything brighter than the sky were a hole, there would be 202.
     assert!(sky < 50, "{sky} points of the lamps count as sky");
 }
@@ -1070,8 +1080,7 @@ fn lamp_light_on_the_land_is_not_a_hole() {
 
     let stacked = stack(&night, FileType::Raw);
 
-    let land = (0..night.width).flat_map(|x| (632..800).map(move |y| (x, y)));
-    let sky = land.filter(|&(x, y)| !stacked.is_foreground(x, y)).count();
+    let sky = stacked.sky_in(632..800);
     assert!(sky < 50, "{sky} points on the land count as sky");
 }
 
@@ -1467,8 +1476,7 @@ fn small_dark_clouds_are_sky() {
 
     let stacked = stack(&night, FileType::Raw);
 
-    let sky = (0..night.width).flat_map(|x| (0..600).map(move |y| (x, y)));
-    let land = sky.filter(|&(x, y)| stacked.is_foreground(x, y)).count();
+    let land = stacked.foreground_in(0..600);
     assert!(land < 50, "{land} points of the clouds count as land");
 }
 
