@@ -6,7 +6,8 @@
 //! 3. A large part of the picture that no star ever passes is hardly sky.
 //!
 //! First, the cheapest line through squares of 8 x 8 points is found, then a more exact one close to it through cells
-//! of 2 x 2 points. Last come the details: thin masts and twigs, and small holes.
+//! of 2 x 2 points. Last come the thin things: masts and twigs. Holes need no step of their own, because a square that
+//! stars pass is always sky.
 
 use libraw::Turn;
 use rayon::prelude::*;
@@ -153,7 +154,7 @@ impl Evidence {
         let light = cells_of(foreground, &cells);
         let sky_light = sky_light(&light, &cells, &is_sky, &squares);
         let is_sky = fine_line(&light, &cells, &is_sky, &squares, &self.starry);
-        let is_sky = with_details(is_sky, &light, &cells, &sky_light, &squares, &self.starry);
+        let is_sky = without_thin_things(is_sky, &light, &cells, &sky_light, &squares);
         let count = is_sky.iter().filter(|is_sky| **is_sky).count();
         let sky = (0..cells.places()).into_par_iter().map(|cell| {
             let (x, y) = cells.place(cell);
@@ -336,11 +337,9 @@ fn cells_of(picture: &Picture, cells: &Grid) -> Vec<[f32; 3]> {
 /// Stars shine through trees too, so many of the squares in the sky are full of leaves. The brighter ones aren't. The
 /// sky can also be darker here than there, such as right above the horizon, but only little by little.
 fn sky_light(light: &[[f32; 3]], cells: &Grid, is_sky: &[bool], squares: &Grid) -> Vec<f32> {
-    /// The open sky is looked for so many squares away, further if there aren't enough in the sky.
+    /// The open sky is looked for so many squares away. One in so many of them shows it well enough.
     const AWAY: usize = 20;
-    const ENOUGH: usize = 8;
-    /// So many of the squares on each side show it well enough.
-    const SOME: usize = 7;
+    const STEP: usize = 3;
     /// The part of its light that the sky loses at most from one square to the next.
     const FADES: f32 = 0.015;
     let of_square = |square: usize| {
@@ -358,29 +357,23 @@ fn sky_light(light: &[[f32; 3]], cells: &Grid, is_sky: &[bool], squares: &Grid) 
         .collect();
     let around = |square: usize| {
         let (x, y) = squares.place(square);
-        let mut away = AWAY;
-        loop {
-            let step = away.div_ceil(SOME);
-            let near = |place: usize, places: usize| {
-                let first = place - place.min(away) / step * step;
-                (first..places.min(place + away + 1)).step_by(step)
-            };
-            let mut some: Vec<_> = near(y, squares.down)
-                .flat_map(|row| near(x, squares.across).map(move |column| (column, row)))
-                .filter_map(|(column, row)| {
-                    let far = (column.abs_diff(x) as f32).hypot(row.abs_diff(y) as f32);
-                    Some(of_squares[row * squares.across + column]? * (-FADES * far).exp())
-                })
-                .collect();
-            if some.len() >= ENOUGH || away > squares.across + squares.down {
-                let bright = 3 * some.len() / 4;
-                return match some.is_empty() {
-                    true => 0.0,
-                    false => *some.select_nth_unstable_by(bright, f32::total_cmp).1,
-                };
-            }
-            away *= 2;
+        let near = |place: usize, places: usize| {
+            let first = place - place.min(AWAY) / STEP * STEP;
+            (first..places.min(place + AWAY + 1)).step_by(STEP)
+        };
+        let mut some: Vec<_> = near(y, squares.down)
+            .flat_map(|row| near(x, squares.across).map(move |column| (column, row)))
+            .filter_map(|(column, row)| {
+                let far = (column.abs_diff(x) as f32).hypot(row.abs_diff(y) as f32);
+                Some(of_squares[row * squares.across + column]? * (-FADES * far).exp())
+            })
+            .collect();
+        // Far from the sky there is none, and nobody asks.
+        if some.is_empty() {
+            return 0.0;
         }
+        let bright = 3 * some.len() / 4;
+        *some.select_nth_unstable_by(bright, f32::total_cmp).1
     };
     (0..squares.places()).into_par_iter().map(around).collect()
 }
@@ -460,15 +453,13 @@ fn fine_line(
     .cheapest()
 }
 
-/// Corrects what is too small for the line to follow. Masts and twigs are much darker than the sky, so they are taken out
-/// of it. Holes aren't, and stars pass them as often as the sky, so they are added to it.
-fn with_details(
+/// Takes masts and twigs out of the sky that are too thin for the line to follow. They are much darker.
+fn without_thin_things(
     mut is_sky: Vec<bool>,
     light: &[[f32; 3]],
     cells: &Grid,
     sky_light: &[f32],
     squares: &Grid,
-    starry: &[bool],
 ) -> Vec<bool> {
     /// How much darker than the sky something has to be, as a part of its light, and at least so many times the noise.
     const DARKER: f64 = 0.25;
@@ -477,8 +468,6 @@ fn with_details(
     const EDGE: f32 = 0.05;
     /// Fewer cells are a speck of noise.
     const SPECK: usize = 16;
-    /// Stars pass a hole at least so many times as often as other places in the sky.
-    const AS_OFTEN: f64 = 0.25;
     let compared = |cell: usize| {
         let (x, y) = cells.place(cell);
         let (mut sum, mut all) = (0.0, 0.0);
@@ -531,28 +520,6 @@ fn with_details(
         |cell| !is_sky[cell],
         |group| {
             if group.len() < SPECK {
-                changed.extend_from_slice(group);
-            }
-        },
-    );
-    for cell in changed.drain(..) {
-        is_sky[cell] = true;
-    }
-
-    let part_starry = |cells: &mut dyn Iterator<Item = usize>| {
-        let (mut starry_ones, mut all) = (0, 0);
-        for cell in cells {
-            starry_ones += usize::from(starry[cell]);
-            all += 1;
-        }
-        starry_ones as f64 / (all as f64).max(1.0)
-    };
-    let usual = part_starry(&mut (0..cells.places()).filter(|&cell| is_sky[cell]));
-    cells.groups(
-        |cell| !is_sky[cell] && (starry[cell] || compared[cell] >= darkest),
-        |group| {
-            let part = part_starry(&mut group.iter().copied());
-            if group.len() >= SPECK && part > 0.0 && part >= AS_OFTEN * usual {
                 changed.extend_from_slice(group);
             }
         },
