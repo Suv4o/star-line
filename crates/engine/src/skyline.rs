@@ -598,7 +598,8 @@ fn without_thin_things(
 }
 
 /// Adds the small holes in the foreground to the sky: between twigs, or in a tower. They have about the light and the
-/// colours of the sky close by, and there is something darker around them. Stars are hardly ever recognised in them.
+/// colours of the sky close by, and there is something darker around them, but hardly anything brighter. Stars are
+/// hardly ever recognised in them.
 fn with_small_holes(
     mut is_sky: Vec<bool>,
     light: &[[f32; 3]],
@@ -610,6 +611,9 @@ fn with_small_holes(
     const ALIKE: RangeInclusive<f32> = 0.88..=3.0;
     /// How many times as bright as the hole the darker quarter of its surroundings is at most.
     const SURROUNDINGS: f32 = 0.75;
+    /// How many times as bright as the hole the brighter quarter is at least if the hole is none. Around a lamp on the
+    /// ground, the light has a ring that is as bright as the sky.
+    const BRIGHTER: f32 = 1.15;
     /// How many cells a hole has at most. In larger ones, stars are recognised.
     const LARGEST: usize = 4096;
     let is_alike = |cell: usize| {
@@ -634,8 +638,9 @@ fn with_small_holes(
                 return false;
             }
             // Where thin branches are around it, most cells show some sky too, and are never as dark as the branches.
-            let quarter = beside.len() / 4;
-            brightness(nth_darkest(&mut beside, quarter)) <= SURROUNDINGS * own
+            let [dark, bright] = [beside.len() / 4, 3 * beside.len() / 4]
+                .map(|number| brightness(nth_darkest(&mut beside, number)));
+            dark <= SURROUNDINGS * own && bright < BRIGHTER * own
         },
     );
     for cell in holes {

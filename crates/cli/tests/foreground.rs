@@ -696,6 +696,40 @@ fn street_lamps_are_not_holes() {
     assert!(sky < 50, "{sky} points of the lamps count as sky");
 }
 
+/// The light of a lamp on the ground fades outwards. Somewhere it is as bright as the sky, but on the inner side of that
+/// ring the ground is brighter still, so it is no hole.
+#[test]
+fn lamp_light_on_the_ground_is_not_a_hole() {
+    /// How far it reaches, and how many pixels apart the small lamps are that it is made of.
+    const REACH: f64 = 35.0;
+    const STEP: f64 = 2.0;
+    let steps = || (-50..=50).map(|step| STEP * f64::from(step));
+    let ground = |(left, light): (f64, f64)| {
+        let points = steps().flat_map(|x| steps().map(move |y| (x, y)));
+        points.map(move |(x, y)| {
+            let light = light * (-(x * x + y * y) / (2.0 * REACH * REACH)).exp();
+            Lamp {
+                place: (left + x, 700.0 + y),
+                light: [0.5 * light, 0.6 * light, light],
+            }
+        })
+    };
+    let night = MadeUpSequence {
+        lamps: [(200.0, 0.02), (600.0, 0.05), (1000.0, 0.15)]
+            .into_iter()
+            .flat_map(ground)
+            .filter(|lamp| lamp.place.1 > 625.0)
+            .collect(),
+        ..noisy_night_with(vec![])
+    };
+
+    let stacked = stack(&night, FileType::Raw);
+
+    let land = (0..night.width).flat_map(|x| (632..800).map(move |y| (x, y)));
+    let sky = land.filter(|&(x, y)| !stacked.is_foreground(x, y)).count();
+    assert!(sky < 50, "{sky} points on the ground count as sky");
+}
+
 /// Still water in a dark valley shows the light of the sky, but no stars. It looks like a hole in the land. No star
 /// comes close to the valley, so its light is exactly that of the sky above.
 #[test]
