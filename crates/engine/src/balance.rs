@@ -384,6 +384,9 @@ mod night {
     /// So many frames make a night sky that has hardly any noise left.
     const MOST: usize = 16;
 
+    /// No black level is more exact than this. In a frame that has to be made much brighter, that is a lot.
+    const BLACK_IS_OFF: f32 = 1e-4;
+
     /// Finds the darkest and clearest stretch of the sequence, and chooses some good frames that are spread over it.
     /// `is_star` tells the stars of a frame from hot pixels and other lights.
     pub fn frames(
@@ -429,8 +432,6 @@ mod night {
         /// What counts for a frame without any stars, so that being dark never makes up for it: with the lens cap on, it
         /// is darker than any sky.
         const HARDLY_ANY: f32 = 1e-3;
-        /// No black level is more exact than this. In a frame that has to be made much brighter, that is a lot.
-        const BLACK_IS_OFF: f32 = 1e-4;
         let frames = || looks.iter().zip(times);
         let glows = frames().map(|(look, times)| {
             let glow = look.glow.values.iter();
@@ -492,42 +493,33 @@ mod night {
     /// What each of the chosen frames adds to the night sky: how many times its light, and how much of its glow is
     /// taken away, so that all of them have the same.
     pub fn shares<'a>(chosen: impl Iterator<Item = (&'a Look, f32)>) -> Vec<Coarse<4>> {
-        /// How many times as bright as in the darker quarter of the frames a place may be to count. Otherwise a torch
-        /// shone on it.
-        const NOT_LIT: f32 = 1.3;
-        /// Most of the frames are lit where the middle one is so many times as bright as the darker quarter.
-        const MOSTLY_LIT: f32 = 1.15;
-        /// In a short night, at least so many frames are darker than that, or half of them. With fewer, noise shows.
-        const FEW: usize = 4;
         const HARDLY: f32 = 1e-3;
         let (times, glows): (Vec<_>, Vec<_>) = chosen
             .map(|(look, times)| (times, look.glow.map(|glow| glow.map(|glow| glow * times))))
             .unzip();
-        let few = (glows.len() / 4).max(FEW).min(glows.len() / 2);
-        let (middle, darker) = (Coarse::middle_of(&glows), Coarse::nth_smallest(&glows, few));
-        let dark = middle.map_places(|square, _, _| {
-            let [middle, darker] = [&middle, &darker].map(|glow| glow.values[square]);
-            // Beside a busy road, most of the frames can show land that is lit.
-            let is_lit = brightness(middle) > MOSTLY_LIT * brightness(darker).max(0.0) + 1e-4;
-            if is_lit { darker } else { middle }
+        let brightest_unlit = glows[0].map_places(|square, _, _| {
+            let lights = glows.iter().map(|glow| brightness(glow.values[square]));
+            [brightest_unlit(lights.collect())]
+        });
+        let is_unlit = |glow: &Coarse<3>, square: usize| {
+            brightness(glow.values[square]) <= brightest_unlit.values[square][0]
+        };
+        let dark: Coarse<3> = glows[0].map_places(|square, _, _| {
+            std::array::from_fn(|colour| {
+                let unlit = glows.iter().filter(|glow| is_unlit(glow, square));
+                middle(unlit.map(|glow| glow.values[square][colour]).collect())
+            })
         });
         let weights: Vec<Vec<f32>> = (glows.iter())
             .map(|glow| {
-                let places = glow.values.iter().zip(&dark.values);
-                let weight = places.map(|(glow, dark)| {
-                    let most = NOT_LIT * brightness(*dark).max(0.0) + 1e-4;
-                    if brightness(*glow) > most {
-                        HARDLY
-                    } else {
-                        1.0
-                    }
-                });
-                weight.collect()
+                let squares = 0..glow.values.len();
+                let weight = |square| if is_unlit(glow, square) { 1.0 } else { HARDLY };
+                squares.map(weight).collect()
             })
             .collect();
         let weight_of_all = |square: usize| weights.iter().map(|all| all[square]).sum::<f32>();
-        (glows.iter().zip(&weights).zip(times))
-            .map(|((glow, weights), times)| {
+        (glows.iter().zip(&times).zip(&weights))
+            .map(|((glow, times), weights)| {
                 glow.map_places(|square, _, _| {
                     let share = weights[square] / weight_of_all(square);
                     let (glow, dark) = (glow.values[square], dark.values[square]);
@@ -537,6 +529,28 @@ mod night {
                 })
             })
             .collect()
+    }
+
+    /// How bright a place is in the brightest of the frames in which nothing shines on it.
+    ///
+    /// From each frame to the next brighter one, the dusk, clouds and waves change its light only a little. A torch and
+    /// headlights change it a lot at once. How much it changes in all says nothing: where waves break, some unlit frames
+    /// have more than twice the light of others. So does nearly black land if the settings of the camera change.
+    fn brightest_unlit(mut lights: Vec<f32>) -> f32 {
+        /// With 1.1, the sea has dark patches where waves break.
+        const AT_ONCE: f32 = 1.2;
+        lights.sort_unstable_by(f32::total_cmp);
+        // Beside a busy road, three quarters of the frames can show land that is lit. In the sea, the darkest one or two
+        // are far darker than the others, and on their own they show too much noise.
+        let (darkest, others) = lights.split_at((lights.len() - 1) / 4 + 1);
+        let mut brightest = darkest[darkest.len() - 1];
+        for &light in others {
+            if light > AT_ONCE * brightest.max(0.0) + BLACK_IS_OFF {
+                break;
+            }
+            brightest = light;
+        }
+        brightest
     }
 
     fn middle(mut values: Vec<f32>) -> f32 {
