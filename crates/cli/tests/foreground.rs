@@ -46,10 +46,11 @@ struct Stacked {
     said: String,
 }
 
-fn run(options: &[&str], photos: &Path, out: &Path) -> Output {
+/// `input` is a folder of photos or a project file.
+fn run(options: &[&str], input: &Path, out: &Path) -> Output {
     let mut command = Command::new(command::path());
     command.args(["stack", "--on", "processor"]).args(options);
-    command.arg(photos).arg("--out").arg(out).output().unwrap()
+    command.arg(input).arg("--out").arg(out).output().unwrap()
 }
 
 #[track_caller]
@@ -287,9 +288,9 @@ fn assert_rows_are_as_dark_as_ever(
     );
 }
 
-/// Headlights far away light up the mist on the land: in one night only a little, in the other it is almost three times as
-/// bright. Mist is smooth, so it is no reason to take the frame for a noisy one. Light is measured in squares of 16 pixels, and in the
-/// first row of them, which is mostly sky, it hardly shows.
+/// Headlights far away light up the mist on the land: in one night only a little, in the other it is almost three times
+/// as bright. Mist is smooth, so it is no reason to take the frame for a noisy one. Light is measured in squares of 16
+/// pixels, and in the first row of them, which is mostly sky, it hardly shows.
 #[test]
 fn dim_light_on_the_land_is_left_out() {
     for (top, mist) in [(185, 0.003), (188, 0.01)] {
@@ -372,19 +373,22 @@ fn lit_land_leaves_no_halo_in_the_sky() {
         let stacked = stack(&night, FileType::Raw);
 
         // The middle one of all points is never on a star.
-        let green = |rows: Range<u32>| {
-            let points = (0..night.width).flat_map(|x| rows.clone().map(move |y| (x, y)));
-            let mut green: Vec<_> = points.map(|(x, y)| stacked.light(x, y)[1]).collect();
-            green.sort_by(f64::total_cmp);
-            green[green.len() / 2]
+        let light = |rows: Range<u32>| -> [f64; 3] {
+            std::array::from_fn(|colour| {
+                let points = (0..night.width).flat_map(|x| rows.clone().map(move |y| (x, y)));
+                let mut light: Vec<_> = points.map(|(x, y)| stacked.light(x, y)[colour]).collect();
+                light.sort_by(f64::total_cmp);
+                light[light.len() / 2]
+            })
         };
-        let far_away = green(60..120);
+        let far_away = light(60..120);
         for rows in [top - 4..top - 1, top - 8..top - 4, top - 30..top - 8] {
-            let compared = green(rows.clone()) / far_away;
-            let is_alike = (compared - 1.0).abs() < 0.1;
+            let light = light(rows.clone());
+            let compared: [f64; 3] = std::array::from_fn(|n| light[n] / far_away[n]);
+            let is_alike = (compared.iter()).all(|compared| (compared - 1.0).abs() < 0.1);
             assert!(
                 is_alike,
-                "the rows {rows:?} are {compared:.2} times as bright"
+                "the rows {rows:?} are {compared:.2?} times as bright"
             );
         }
     }
@@ -581,8 +585,8 @@ fn masts_stay_intact_in_a_noisy_night() {
     }
 }
 
-/// The sky can be seen through the windows of a ruin. The second night is short, so there is more noise, and a bright star
-/// passes one of the windows.
+/// The sky can be seen through the windows of a ruin. A bright star passes one of them. The second night is short, so
+/// there is more noise, and the star leaves more of its light in the average.
 #[test]
 fn windows_stay_open_in_a_noisy_night() {
     /// Where they are, and how many pixels wide and high.
@@ -598,17 +602,17 @@ fn windows_stay_open_in_a_noisy_night() {
         frames: 10,
         ..long.clone()
     };
-    for night in [long, short] {
+    // Noise hides up to a thirteenth of a window in the short night.
+    for (night, hidden) in [(long, 0.0), (short, 0.1)] {
         let stacked = stack(&night, FileType::Raw);
 
         for (left, size) in WINDOWS {
             let inside = |first: u32| first + 5..first + size - 5;
             let points = inside(left).flat_map(|x| inside(TOP).map(move |y| (x, y)));
             let closed = points.filter(|&(x, y)| stacked.is_foreground(x, y)).count();
-            // Noise can hide a little of it.
-            let most = (size - 10).pow(2) as usize / 10;
+            let most = hidden * f64::from((size - 10).pow(2));
             assert!(
-                closed <= most,
+                closed as f64 <= most,
                 "the window at {left} is closed at {closed} points"
             );
         }
@@ -671,8 +675,8 @@ fn a_large_tree_on_a_thin_trunk_is_foreground() {
     }
 }
 
-/// Street lamps close to the skyline are far brighter than the sky, so they are no holes in the land. Only where their
-/// light fades, a few points look like the sky.
+/// Street lamps close to the skyline are far brighter than the sky, so they are no holes in the land. Only where the
+/// light of each one fades, a few points look like the sky.
 #[test]
 fn street_lamps_are_not_holes() {
     let lamp = |n: u32| Lamp {
@@ -688,11 +692,12 @@ fn street_lamps_are_not_holes() {
 
     let land = (0..night.width).flat_map(|x| (632..700).map(move |y| (x, y)));
     let sky = land.filter(|&(x, y)| !stacked.is_foreground(x, y)).count();
+    // Ten lamps have 11 such points. If anything brighter than the sky were a hole, there would be 202.
     assert!(sky < 50, "{sky} points of the lamps count as sky");
 }
 
-/// Still water in a dark valley shows the light of the sky, but no stars. It looks like a hole in the land. No star comes
-/// close to the valley, so its light is exactly that of the sky above.
+/// Still water in a dark valley shows the light of the sky, but no stars. It looks like a hole in the land. No star
+/// comes close to the valley, so its light is exactly that of the sky above.
 #[test]
 fn a_lake_is_not_a_hole() {
     let valley = Wall {
@@ -725,7 +730,7 @@ fn a_lake_is_not_a_hole() {
 }
 
 /// The sea is as bright as the sky and has its colour, so there is no edge between them. Only the waves are never the
-/// same.
+/// same. The second night is short and noisy: with slightly lower waves, its sea would look like the sky.
 #[test]
 fn the_sea_is_foreground_although_it_looks_like_the_sky() {
     /// The waves start somewhere in a square of 8 pixels.
@@ -855,8 +860,8 @@ fn a_sky_that_fades_towards_the_horizon_is_sky() {
     assert_skyline_is_right(&night, &stacked, 3);
 }
 
-/// Whatever fades smoothly into the sky is sky: the glow of a town, the Milky Way, the light around the moon. This draws
-/// all kinds of them at random. Stars drown in them, so only the light itself tells that they are sky.
+/// Whatever fades smoothly into the sky is sky: the glow of a town, the Milky Way, the light around the moon. This
+/// draws all kinds of them at random. Stars drown in them, so only the light itself tells that they are sky.
 #[test]
 fn smooth_light_in_the_sky_is_not_land() {
     /// In the last one, the sky between two rocks is much darker than above them.
@@ -996,8 +1001,8 @@ fn the_light_around_the_moon_is_sky() {
     assert_skyline_is_right(&night, &stacked, 8);
 }
 
-/// The first frames are from the dusk, so the foreground and the night sky don't come from the same ones. The light must
-/// not jump from one row to the next, except where the land begins.
+/// The first frames are from the dusk, so the foreground and the night sky don't come from the same ones. The light
+/// must not jump from one row to the next, except where the land begins.
 #[test]
 fn no_seam_shows_along_the_skyline() {
     let land = Foreground { rocks: 0.0, ..LAND };
