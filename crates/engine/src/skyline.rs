@@ -355,8 +355,9 @@ fn cells_of(picture: &Picture, cells: &Grid) -> Vec<[f32; 3]> {
 /// What the open sky looks like around each square, from the picture's own light.
 struct OpenSky<'a> {
     squares: &'a Grid,
-    /// How bright it is at least behind whatever stands there: on both sides of it, or as close as possible.
-    behind: Vec<f32>,
+    /// How bright it is at least behind whatever stands there: on both sides of it, or as close as possible. Its squares
+    /// are measured in cells.
+    behind: Coarse<1>,
     /// Its light as close as possible. `None` far away from any sky.
     closest: Vec<Option<[f32; 3]>>,
 }
@@ -390,11 +391,16 @@ impl<'a> OpenSky<'a> {
             let (x, y) = squares.place(square);
             // Where a mast stands on the land, there is no sky beside it any more, but right above there is.
             let near = squares.around(x, y, 1).map(|near| on_both_sides[near]);
-            near.fold(CLOSE * closest[square].map_or(0.0, brightness), f32::max)
+            [near.fold(CLOSE * closest[square].map_or(0.0, brightness), f32::max)]
         });
         Self {
             squares,
-            behind: behind.collect(),
+            behind: Coarse {
+                across: squares.across,
+                down: squares.down,
+                size: CELLS,
+                values: behind.collect(),
+            },
             closest,
         }
     }
@@ -543,25 +549,32 @@ fn without_thin_things(
     open_sky: &OpenSky,
 ) -> Vec<bool> {
     /// How much darker than the sky something has to be, as a part of its light. A mast can stand in a part of the sky
-    /// that is so dark itself, such as between the glows of two towns. That has no sharp border, so then something
-    /// still darker is looked for.
-    const DARKER: [f32; 3] = [0.25, 0.4, 0.6];
+    /// that is so dark itself, such as between the glows of two towns. That has no sharp border, so then something still
+    /// darker is looked for.
+    const DARKER: [f32; 3] = [0.15, 0.25, 0.4];
+    /// Where there is more noise, the first step isn't smaller than this many times the noise, or than the second one.
+    const NOISE: f32 = 4.0;
     /// A border is sharp where it is so much darker than the sky right beside it, as a part of the sky's light. Clouds
     /// are softer.
     const EDGE: f32 = 0.1;
-    /// How much of the border has to be sharp at least. With more, twigs get lost in noise.
-    const SHARP: f32 = 0.6;
+    /// How much of the border has to be sharp at least. With 0.6, twice as many clouds became land.
+    const SHARP: f32 = 0.7;
     let of_sky = |cell: usize| {
         let (x, y) = cells.place(cell);
-        open_sky.behind[open_sky.squares.of_cell(x, y)].max(1e-9)
+        // Between two squares, the light around the moon would jump, and that would look like a sharp border.
+        open_sky.behind.at(x, y)[0].max(1e-9)
     };
     let compared: Vec<_> = (0..cells.places())
         .map(|cell| brightness(calm[cell]) / of_sky(cell))
         .collect();
     let some = (0..cells.places()).step_by(7).filter(|&cell| is_sky[cell]);
-    let usual = median(some.map(|cell| f64::from(compared[cell]))).unwrap_or(1.0) as f32;
+    let some: Vec<_> = some.map(|cell| f64::from(compared[cell])).collect();
+    let usual = median(some.iter().copied()).unwrap_or(1.0);
+    // 1.48 times the median deviation is the sigma of a Gaussian.
+    let noise = 1.48 * median(some.iter().map(|value| (value - usual).abs())).unwrap_or(0.0);
+    let (usual, noise) = (usual as f32, (noise / usual) as f32);
     for darker in DARKER {
-        let darkest = (1.0 - darker) * usual;
+        let darkest = (1.0 - darker.max((NOISE * noise).min(DARKER[1]))) * usual;
         let is_dark = |cell: usize| {
             let (x, y) = cells.place(cell);
             // At the border of something dark, a cell can be brighter than what is around it: then most of it is sky.
