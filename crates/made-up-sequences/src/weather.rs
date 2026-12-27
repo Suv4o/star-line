@@ -1,4 +1,4 @@
-//! What makes a night harder: dusk and clouds.
+//! What makes a night harder: dusk, clouds and glows.
 
 use std::ops::Range;
 
@@ -26,6 +26,19 @@ pub struct Clouds {
     pub light: [f64; 3],
 }
 
+/// Light in the sky that fades slowly on all sides, such as that of a town or a part of the Milky Way.
+#[derive(Clone, Copy, Debug)]
+pub struct Glow {
+    /// Its middle when the first frame starts.
+    pub place: (f64, f64),
+    /// How far it reaches to both sides, and up and down (the sigmas of a Gaussian), in pixels.
+    pub reach: (f64, f64),
+    /// Its linear light in the middle.
+    pub light: [f64; 3],
+    /// Whether it turns with the stars. Only for a sequence without a [`View`](crate::View).
+    pub turns: bool,
+}
+
 impl Dusk {
     pub(crate) fn add_to(&self, light: &mut [[f64; 3]], width: u32, frame: u32) {
         let left = 0.5_f64.powf(f64::from(frame) / self.halves_after);
@@ -38,6 +51,21 @@ impl Dusk {
                 .flat_map(|pixel| pixel.iter_mut().zip(self.light))
             {
                 *value += left * dusk;
+            }
+        }
+    }
+}
+
+impl Glow {
+    /// Adds its light, with its middle at `place`.
+    pub(crate) fn add_to(&self, light: &mut [[f64; 3]], width: u32, place: (f64, f64)) {
+        for (number, pixel) in light.iter_mut().enumerate() {
+            let (x, y) = (number % width as usize, number / width as usize);
+            let right = (x as f64 - place.0) / self.reach.0;
+            let down = (y as f64 - place.1) / self.reach.1;
+            let left = (-0.5 * (right * right + down * down)).exp();
+            for (value, glow) in pixel.iter_mut().zip(self.light) {
+                *value += left * glow;
             }
         }
     }
