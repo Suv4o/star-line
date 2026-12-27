@@ -222,7 +222,7 @@ impl Evidence {
         let sums = &self.squares.values;
         let is_seen = |square: usize| sums[square][0] >= SEEN;
         let average = |n: usize| {
-            nearest(grid, is_seen, 1.0, |square| {
+            nearest(grid, is_seen, |square| {
                 sums[square][n] / sums[square][0].max(1e-9)
             })
         };
@@ -613,22 +613,16 @@ fn smooth<const COUNT: usize>(grid: &Grid, plane: &[f32]) -> Vec<f32> {
     (0..grid.places()).into_par_iter().map(middle).collect()
 }
 
-/// For every place, the average of the nearest ones that are good. At least so many are taken if there are.
-fn nearest(
-    grid: &Grid,
-    is_good: impl Fn(usize) -> bool,
-    least: f32,
-    value: impl Fn(usize) -> f32,
-) -> Vec<f32> {
+/// For every place, its own value if it is good, or else the average of the nearest ones that are.
+fn nearest(grid: &Grid, is_good: impl Fn(usize) -> bool, value: impl Fn(usize) -> f32) -> Vec<f32> {
     let good: Vec<_> = (0..grid.places()).map(is_good).collect();
     let count = Sums::new(grid, |place| f32::from(u8::from(good[place])));
     let sums = Sums::new(grid, |place| if good[place] { value(place) } else { 0.0 });
-    let start = if least > 1.0 { 2 } else { 0 };
     let average = |place: usize| {
-        let mut reach = start;
+        let mut reach = 0;
         loop {
             let (good, _) = count.around(grid, place, reach);
-            if good >= least || reach > grid.across + grid.down {
+            if good >= 1.0 || reach > grid.across + grid.down {
                 return sums.around(grid, place, reach).0 / good.max(1.0);
             }
             reach = 2 * reach + 1;

@@ -88,7 +88,11 @@ where
 }
 
 fn whole(cost: f32) -> i32 {
-    (cost * ONE).round() as i32
+    match (cost * ONE).round() as i32 {
+        // What costs nearly nothing still costs something.
+        0 if cost != 0.0 => cost.signum() as i32,
+        whole => whole,
+    }
 }
 
 /// Where a place has no neighbour, or one about which everything is known.
@@ -150,6 +154,13 @@ struct Flow {
 
 impl Flow {
     fn new(mut nodes: Vec<Node>) -> Self {
+        /// The wide ways come first: one that is nearly full would block everything behind it.
+        const ROOM: [i32; 4] = [1 << 14, 1 << 10, 1 << 6, 1];
+        /// If less than this part of what is missing gets through, more of the same isn't worth it.
+        const WORTH: f64 = 0.02;
+        for room in ROOM {
+            while flood(&mut nodes, room) > WORTH {}
+        }
         let mut growing = VecDeque::new();
         for (number, node) in nodes.iter_mut().enumerate() {
             node.tree = match node.surplus {
@@ -336,4 +347,70 @@ impl Flow {
         }
         Some(to_root)
     }
+}
+
+/// Lets much flow at once: along the shortest ways from the sky, each place passes on what all those behind it take. Ways
+/// with less room than `least` don't count. Returns which part of what was missing got through.
+///
+/// The trees do the same for one place at a time. With stars in a few places only, that would take minutes. Where the
+/// line runs doesn't depend on what flows first.
+fn flood(nodes: &mut [Node], least: i32) -> f64 {
+    let mut parents = vec![Parent::Lost; nodes.len()];
+    let mut reached: Vec<_> = (0..nodes.len())
+        .filter(|&number| nodes[number].surplus > 0)
+        .collect();
+    for &root in &reached {
+        parents[root] = Parent::Root;
+    }
+    let mut done = 0;
+    while done < reached.len() {
+        let node = &nodes[reached[done]];
+        for (way, (&other, &room)) in node.others.iter().zip(&node.room).enumerate() {
+            if room >= least && parents[other as usize] == Parent::Lost {
+                parents[other as usize] = Parent::Way(7 - way as u8);
+                reached.push(other as usize);
+            }
+        }
+        done += 1;
+    }
+
+    // From the last ones back to the sky: how much each takes, for itself and for those behind it.
+    let mut taken: Vec<_> = nodes.iter().map(|node| (-node.surplus).max(0)).collect();
+    let missing: i64 = taken.iter().copied().map(i64::from).sum();
+    for &number in reached.iter().rev() {
+        let node = &nodes[number];
+        match parents[number] {
+            Parent::Way(way) => {
+                let parent = node.others[way as usize] as usize;
+                taken[number] = taken[number].min(nodes[parent].room[7 - way as usize]);
+                taken[parent] += taken[number];
+            }
+            _ => taken[number] = taken[number].min(node.surplus),
+        }
+    }
+
+    // And from the sky to the last ones: how much each gets.
+    let mut all = 0;
+    for &number in &reached {
+        let mut gets = taken[number];
+        if parents[number] == Parent::Root {
+            nodes[number].surplus -= gets;
+            all += i64::from(gets);
+        } else {
+            let keeps = gets.min(-nodes[number].surplus);
+            nodes[number].surplus += keeps;
+            gets -= keeps;
+        }
+        for way in 0..8 {
+            let other = nodes[number].others[way] as usize;
+            if other < parents.len() && parents[other] == Parent::Way(7 - way as u8) {
+                // What isn't left for it, it must not pass on either.
+                taken[other] = taken[other].min(gets);
+                gets -= taken[other];
+                nodes[number].room[way] -= taken[other];
+                nodes[other].room[7 - way] += taken[other];
+            }
+        }
+    }
+    all as f64 / missing.max(1) as f64
 }
