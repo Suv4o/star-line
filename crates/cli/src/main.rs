@@ -151,7 +151,7 @@ fn main() -> anyhow::Result<()> {
         }
         None if draw_skyline => {
             let reason = match report.sky_model {
-                _ if plain => "a plain stack has no foreground of its own",
+                _ if project.plain => "a plain stack has no foreground of its own",
                 None => "that takes the sky model",
                 Some(_) => "too few stars show where the sky ends",
             };
