@@ -85,7 +85,8 @@ pub(crate) struct Evidence {
 }
 
 impl Glimpse {
-    /// `lines` are those that the frame's stars draw in the upright picture, and `turn` is how it is turned to get that.
+    /// `lines` are those that the frame's stars draw in the upright picture, and `turn` is how it is turned to get
+    /// that.
     pub fn of(
         frame: &Frame,
         glow: &Coarse<3>,
@@ -156,7 +157,8 @@ impl Evidence {
         }
     }
 
-    /// Finds the skyline. `foreground` is the average of all dark frames. `None` if hardly any star shows where the sky is.
+    /// Finds the skyline. `foreground` is the average of all dark frames. `None` if hardly any star shows where the sky
+    /// is.
     pub fn skyline(&self, foreground: &Picture, turn: Turn) -> Option<Skyline> {
         let squares = Grid::of(&self.squares);
         let is_sky = self.coarse_line(&squares)?;
@@ -289,8 +291,9 @@ impl Evidence {
     }
 }
 
-/// Turns everything into sky that is about as bright as the sky all around it: the light around the moon, or what a bright
-/// star leaves beside its trail. What really stands in front of the sky is darker, or it reaches the border of the picture.
+/// Turns everything into sky that isn't much darker than the sky all around it: the light around the moon, or what a
+/// bright star leaves beside its trail. What really stands in front of the sky is darker, or it reaches the border of
+/// the picture.
 fn without_bright_islands(
     mut is_sky: Vec<bool>,
     grid: &Grid,
@@ -397,11 +400,11 @@ impl<'a> OpenSky<'a> {
     }
 }
 
-/// How bright the sky is on two opposite sides of a square: that of the darker side. There are four such pairs of sides,
-/// and the one that gives the most counts.
+/// How bright the sky is on two opposite sides of a square: that of the darker side. There are four such pairs of
+/// sides, and the one that gives the most counts.
 ///
-/// Whatever stands in front of the sky is darker than both. The sky itself can be much darker than on one side of it, such
-/// as beside the Milky Way or right above the horizon, but not than on both.
+/// Whatever stands in front of the sky is darker than both. The sky itself can be much darker than on one side of it,
+/// such as beside the Milky Way or right above the horizon, but not than on both.
 fn on_both_sides(square: usize, of_squares: &[Option<[f32; 3]>], squares: &Grid) -> f32 {
     /// How many squares away it is looked for. Stars shine through trees too, so many squares close by are full of
     /// leaves.
@@ -474,18 +477,10 @@ fn fine_line(
     let logarithm = logarithm(median(of_sky).unwrap_or(0.0) as f32);
     let plane = |value: &(dyn Fn([f32; 3]) -> f32 + Sync)| -> Vec<f32> {
         // Next to each other, two cells differ by their noise alone.
-        let average = |cell: usize| {
-            let (x, y) = cells.place(cell);
-            let (mut sum, mut all) = ([0.0; 3], 0.0);
-            for near in cells.around(x, y, 1) {
-                let (column, row) = cells.place(near);
-                let share = 1.0 / (1 + column.abs_diff(x) + row.abs_diff(y)) as f32;
-                (0..3).for_each(|n| sum[n] += share * light[near][n]);
-                all += share;
-            }
-            value(sum.map(|sum| sum / all))
-        };
-        (0..cells.places()).into_par_iter().map(average).collect()
+        (0..cells.places())
+            .into_par_iter()
+            .map(|cell| value(light_around(light, cells, cell, 1)))
+            .collect()
     };
     let planes = [
         (plane(&|light| logarithm(brightness(light))), LEAST),
@@ -517,20 +512,25 @@ fn fine_line(
     .cheapest()
 }
 
-/// The light around each cell, with less noise than a single one has.
+/// The average light of a cell and those next to it. The larger `fade` is, the less they count.
+fn light_around(light: &[[f32; 3]], cells: &Grid, cell: usize, fade: usize) -> [f32; 3] {
+    let (x, y) = cells.place(cell);
+    let (mut sums, mut all) = ([0.0; 3], 0.0);
+    for near in cells.around(x, y, 1) {
+        let (column, row) = cells.place(near);
+        let share = 1.0 / (1 + fade * (column.abs_diff(x) + row.abs_diff(y))) as f32;
+        (0..3).for_each(|n| sums[n] += share * light[near][n]);
+        all += share;
+    }
+    sums.map(|sum| sum / all)
+}
+
+/// The light of all cells with less noise, but still sharp enough for thin things.
 fn calm(light: &[[f32; 3]], cells: &Grid) -> Vec<[f32; 3]> {
-    let calm = |cell: usize| {
-        let (x, y) = cells.place(cell);
-        let (mut sums, mut all) = ([0.0; 3], 0.0);
-        for near in cells.around(x, y, 1) {
-            let (column, row) = cells.place(near);
-            let share = 1.0 / (1 + 2 * (column.abs_diff(x) + row.abs_diff(y))) as f32;
-            (0..3).for_each(|n| sums[n] += share * light[near][n]);
-            all += share;
-        }
-        sums.map(|sum| sum / all)
-    };
-    (0..cells.places()).into_par_iter().map(calm).collect()
+    (0..cells.places())
+        .into_par_iter()
+        .map(|cell| light_around(light, cells, cell, 2))
+        .collect()
 }
 
 /// Takes masts and twigs out of the sky that are too thin for the line to follow. They are much darker than the sky
@@ -543,14 +543,14 @@ fn without_thin_things(
     open_sky: &OpenSky,
 ) -> Vec<bool> {
     /// How much darker than the sky something has to be, as a part of its light. A mast can stand in a part of the sky
-    /// that is so dark itself, such as between the glows of two towns. That has no sharp border, so then something still
-    /// darker is looked for.
+    /// that is so dark itself, such as between the glows of two towns. That has no sharp border, so then something
+    /// still darker is looked for.
     const DARKER: [f32; 3] = [0.25, 0.4, 0.6];
     /// A border is sharp where it is so much darker than the sky right beside it, as a part of the sky's light. Clouds
     /// are softer.
     const EDGE: f32 = 0.1;
-    /// How much of the border has to be sharp.
-    const MOST: f32 = 0.6;
+    /// How much of the border has to be sharp at least. With more, twigs get lost in noise.
+    const SHARP: f32 = 0.6;
     let of_sky = |cell: usize| {
         let (x, y) = cells.place(cell);
         open_sky.behind[open_sky.squares.of_cell(x, y)].max(1e-9)
@@ -586,7 +586,8 @@ fn without_thin_things(
             |cell| dark[cell],
             |group| {
                 let sharp = |cell: &usize| f32::from(u8::from(is_sharp(cell)));
-                average(group.iter().filter(is_border).map(sharp)).is_none_or(|sharp| sharp >= MOST)
+                average(group.iter().filter(is_border).map(sharp))
+                    .is_none_or(|sharp| sharp >= SHARP)
             },
         );
         for cell in thin {
@@ -597,7 +598,7 @@ fn without_thin_things(
 }
 
 /// Adds the small holes in the foreground to the sky: between twigs, or in a tower. They have about the light and the
-/// colours of the sky close by, and what is around them is darker. Stars are hardly ever recognised in them.
+/// colours of the sky close by, and there is something darker around them. Stars are hardly ever recognised in them.
 fn with_small_holes(
     mut is_sky: Vec<bool>,
     light: &[[f32; 3]],
@@ -607,7 +608,7 @@ fn with_small_holes(
 ) -> Vec<bool> {
     /// How many times the sky's light each colour of a hole has. Stars can leave a lot of light in it.
     const ALIKE: RangeInclusive<f32> = 0.88..=3.0;
-    /// How many times as bright as the hole its surroundings are at most.
+    /// How many times as bright as the hole the darker quarter of its surroundings is at most.
     const SURROUNDINGS: f32 = 0.75;
     /// How many cells a hole has at most. In larger ones, stars are recognised.
     const LARGEST: usize = 4096;
@@ -632,7 +633,7 @@ fn with_small_holes(
             if beside.is_empty() || group.len() > LARGEST {
                 return false;
             }
-            // Thin branches are never as dark as they really are, because some sky shows beside them in each cell.
+            // Where thin branches are around it, most cells show some sky too, and are never as dark as the branches.
             let quarter = beside.len() / 4;
             brightness(nth_darkest(&mut beside, quarter)) <= SURROUNDINGS * own
         },
