@@ -188,7 +188,7 @@ pub struct MadeUpSequence {
     /// The frames in which a torch or a car lights up the foreground, with all its leaves and stones.
     pub lit_frames: Vec<u32>,
     /// How much light the darkest and the brightest leaf send back then.
-    pub lit_by: Range<f64>,
+    pub lit_by: (f64, f64),
     pub lamps: Vec<Lamp>,
     /// The only frames in which the lamps are lit. If there are none, they are always lit.
     pub lamps_lit: Range<u32>,
@@ -256,7 +256,7 @@ impl Default for MadeUpSequence {
             foreground: None,
             walls: Vec::new(),
             lit_frames: Vec::new(),
-            lit_by: 0.0..0.4,
+            lit_by: (0.0, 0.4),
             lamps: Vec::new(),
             lamps_lit: 0..0,
             frames: 24,
@@ -501,10 +501,7 @@ impl MadeUpSequence {
     /// Lights up the foreground: every leaf, five pixels wide, sends back its own share of the light.
     fn light_up(&self, foreground: &mut [[f64; 3]]) {
         const LEAF: usize = 5;
-        let Range {
-            start: darkest,
-            end: brightest,
-        } = self.lit_by;
+        let (darkest, brightest) = self.lit_by;
         let width = self.width as usize;
         let mut random = Random::new(1);
         let leaves: Vec<_> = (0..foreground.len())
