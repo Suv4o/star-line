@@ -609,7 +609,7 @@ fn without_thin_things(
     const SHARP: f32 = 0.7;
     let of_sky = |cell: usize| {
         let (x, y) = cells.place(cell);
-        // Between two squares, the light around the moon would jump, and that would look like a sharp border.
+        // Where the sky fades towards the land, its light would jump from one square to the next.
         open_sky.behind.at(x, y)[0].max(1e-9)
     };
     let compared: Vec<_> = (0..cells.places())
@@ -640,8 +640,8 @@ fn without_thin_things(
         let is_sharp = |cell: &usize| {
             let (x, y) = cells.place(*cell);
             let beside = cells.around(x, y, 2).filter(is_open);
-            average(beside.map(|near| compared[near]))
-                .is_some_and(|beside| beside - compared[*cell] >= EDGE)
+            average(beside.map(|near| brightness(calm[near])))
+                .is_some_and(|beside| beside - brightness(calm[*cell]) >= EDGE * of_sky(*cell))
         };
         let thin = cells.in_groups(
             |cell| dark[cell],
