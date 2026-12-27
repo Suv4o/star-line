@@ -207,6 +207,19 @@ fn frames_in_which_something_lit_the_land_are_left_out() {
     assert_land_is_clean(&night, &stack(&night, FileType::Tiff16), 0.02);
 }
 
+/// Beside a busy road, something lights up the land more often than not.
+#[test]
+fn land_that_is_lit_in_most_frames_is_taken_from_the_others() {
+    let night = MadeUpSequence {
+        frames: 30,
+        foreground: Some(LAND),
+        lit_frames: (0..30).filter(|frame| frame % 5 < 3).collect(),
+        ..Default::default()
+    };
+
+    assert_land_is_clean(&night, &stack(&night, FileType::Tiff16), 0.02);
+}
+
 /// The headlights of a car far away are small, so the land around them stays as dark as ever. The night sky comes from
 /// some of the same frames.
 #[test]
