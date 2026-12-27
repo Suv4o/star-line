@@ -1410,6 +1410,66 @@ fn night_with_glows(number: u32) -> MadeUpSequence {
     night
 }
 
+/// The light of lamps, such as on masts, makes the sky beside them no darker, nor the sky between two of them.
+#[test]
+fn the_sky_beside_lamps_is_sky() {
+    let lamp = |n: u32| {
+        let reach = 4.0 + 2.0 * f64::from(n);
+        Glow {
+            place: (100.0 + 200.0 * f64::from(n), 300.0),
+            reach: (reach, reach),
+            light: [0.9, 0.85, 0.7],
+            turns: false,
+        }
+    };
+    let night = MadeUpSequence {
+        frames: 30,
+        glows: (0..6).map(lamp).collect(),
+        ..noisy_night_with(vec![])
+    };
+
+    let stacked = stack(&night, FileType::Raw);
+
+    let is_lit = |(x, y): (u32, u32)| {
+        night.glows.iter().any(|lamp| {
+            let away = (f64::from(x) - lamp.place.0).hypot(f64::from(y) - lamp.place.1);
+            away < 4.0 * lamp.reach.0
+        })
+    };
+    let sky = (0..night.width).flat_map(|x| (0..600).map(move |y| (x, y)));
+    let land = sky.filter(|&place| !is_lit(place) && stacked.is_foreground(place.0, place.1));
+    let land = land.count();
+    assert!(
+        land < 50,
+        "{land} points of the sky beside the lamps count as land"
+    );
+}
+
+/// Small dark clouds have a softer border than whatever stands in front of the sky.
+#[test]
+fn small_dark_clouds_are_sky() {
+    let mut night = MadeUpSequence {
+        frames: 30,
+        ..noisy_night_with(vec![])
+    };
+    let cloud = |n: u32| {
+        let reach = 9.0 + f64::from(n);
+        Glow {
+            place: (100.0 + 200.0 * f64::from(n), 300.0),
+            reach: (4.0 * reach, reach),
+            light: night.sky.map(|light| -0.6 * light),
+            turns: false,
+        }
+    };
+    night.glows = (0..6).map(cloud).collect();
+
+    let stacked = stack(&night, FileType::Raw);
+
+    let sky = (0..night.width).flat_map(|x| (0..600).map(move |y| (x, y)));
+    let land = sky.filter(|&(x, y)| stacked.is_foreground(x, y)).count();
+    assert!(land < 50, "{land} points of the clouds count as land");
+}
+
 /// The moon moves with the stars and leaves a wide band of light, in which none of them can be seen.
 #[test]
 fn the_light_around_the_moon_is_sky() {
