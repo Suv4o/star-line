@@ -45,7 +45,7 @@ impl TrailLight {
     pub fn trouble(&self) -> Option<String> {
         /// The most light of bright trails that may be missing.
         const MOST: f64 = 0.0005;
-        /// And the most that the foreground may hide. Behind the trees of one real sequence it was 0.19%, and at most
+        /// And the most that the foreground may hide. Behind the trees of one real sequence it was 0.21%, and at most
         /// 0.004% in eleven others.
         const MOST_HIDDEN: f64 = 0.003;
         if self.sky < 0.05 || self.all < 1000.0 {
