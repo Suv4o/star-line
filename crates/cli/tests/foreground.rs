@@ -466,6 +466,28 @@ fn without_a_sky_model_there_is_no_skyline() {
     assert!(said.contains("no skyline.tif"), "it said: {said}");
 }
 
+/// They pass so little of it that what a place without stars costs is nearly nothing.
+#[test]
+fn a_handful_of_stars_are_enough_in_a_large_picture() {
+    let night = MadeUpSequence {
+        width: 6000,
+        height: 4000,
+        frames: 3,
+        stars: MadeUpSequence::default().stars[..25].to_vec(),
+        foreground: Some(Foreground {
+            top: 3400,
+            rocks: 0.0,
+            ..LAND
+        }),
+        ..Default::default()
+    };
+
+    let stacked = stack(&night, FileType::Tiff16);
+
+    let sky = stacked.report["skyline"]["part_of_sky"].as_f64().unwrap();
+    assert!((sky - 3400.0 / 4000.0).abs() < 0.01, "{sky} of it is sky");
+}
+
 #[test]
 fn the_report_says_how_much_of_the_picture_is_sky() {
     let night = MadeUpSequence {
