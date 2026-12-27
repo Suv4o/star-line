@@ -175,7 +175,7 @@ impl Evidence {
             open_sky.closest[squares.of_cell(x, y)].as_slice()
         });
         let is_sky = with_small_holes(is_sky, &light, &calm, &cells, |x, y| {
-            &open_sky.beyond[squares.of_cell(x, y)]
+            &open_sky.far_beyond[squares.of_cell(x, y)]
         });
         let is_sky = without_specks(is_sky, &cells);
         let count = is_sky.iter().filter(|is_sky| **is_sky).count();
@@ -360,20 +360,22 @@ fn cells_of(picture: &Picture, cells: &Grid) -> Vec<[f32; 3]> {
         .collect()
 }
 
-/// What the open sky looks like around each square, from the picture's own light.
+/// What the sky should look like in each square if land hides it, from the picture's own light.
 struct OpenSky {
-    /// How bright it is at least behind whatever stands there: on both sides of it, or as close as possible. Its squares
-    /// are measured in cells.
-    behind: Coarse<1>,
+    /// How bright it is at least. The squares are measured in cells.
+    at_least: Coarse<1>,
     /// Its light as close as possible. `None` far away from any sky.
     closest: Vec<Option<[f32; 3]>>,
-    /// Its light beyond something large that stands there, such as a ruin: halfway between two opposite sides, for each
-    /// two sides that have any.
-    beyond: Vec<Vec<[f32; 3]>>,
+    /// Its light beyond something large that stands there, such as a ruin: one for each two opposite sides that have
+    /// enough sky. Empty in the sky itself.
+    far_beyond: Vec<Vec<[f32; 3]>>,
 }
 
 impl OpenSky {
     fn new(light: &[[f32; 3]], cells: &Grid, is_sky: &[bool], squares: &Grid) -> Self {
+        /// Haze makes the sky darker towards the horizon, so only this much of the closest sky's light is sure to be
+        /// behind a place.
+        const CLOSE: f32 = 0.9;
         let of_square = |square: usize| {
             let (x, y) = squares.place(square);
             let rows = (0..CELLS).map(|down| (y * CELLS + down) * cells.across + x * CELLS);
@@ -383,41 +385,38 @@ impl OpenSky {
             // What stars left in the average makes the other cells brighter.
             nth_darkest(&mut all, CELLS * CELLS / 4)
         };
-        let of_squares: Vec<_> = (0..squares.places())
-            .into_par_iter()
-            .map(|square| is_sky[square].then(|| of_square(square)))
-            .collect();
         let places = || (0..squares.places()).into_par_iter();
-        /// Haze makes the sky darker towards the horizon, so only this much of the closest sky's light is sure to be
-        /// behind a place.
-        const CLOSE: f32 = 0.9;
-        let closest: Vec<_> = places()
-            .map(|square| closest(square, &of_squares, squares))
-            .collect();
-        let beyond = places().map(|square| {
-            if is_sky[square] {
-                return Vec::new();
-            }
-            beyond(square, &of_squares, squares)
-        });
+        let sky = SkySquares {
+            squares,
+            light: places()
+                .map(|square| is_sky[square].then(|| of_square(square)))
+                .collect(),
+        };
+        let closest: Vec<_> = places().map(|square| sky.closest_to(square)).collect();
         let on_both_sides: Vec<_> = places()
-            .map(|square| on_both_sides(square, &of_squares, squares))
+            .map(|square| sky.on_both_sides_of(square))
             .collect();
-        let behind = places().map(|square| {
+        let at_least = places().map(|square| {
             let (x, y) = squares.place(square);
             // Where a mast stands on the land, there is no sky beside it any more, but right above there is.
             let near = squares.around(x, y, 1).map(|near| on_both_sides[near]);
             [near.fold(CLOSE * closest[square].map_or(0.0, brightness), f32::max)]
         });
+        let far_beyond = places().map(|square| {
+            if is_sky[square] {
+                return Vec::new();
+            }
+            sky.far_beyond(square).collect()
+        });
         Self {
-            behind: Coarse {
+            at_least: Coarse {
                 across: squares.across,
                 down: squares.down,
                 size: CELLS,
-                values: behind.collect(),
+                values: at_least.collect(),
             },
             closest,
-            beyond: beyond.collect(),
+            far_beyond: far_beyond.collect(),
         }
     }
 }
@@ -425,69 +424,76 @@ impl OpenSky {
 /// One of each two opposite sides of a square.
 const SIDES: [[isize; 2]; 4] = [[1, 0], [0, 1], [1, 1], [1, -1]];
 
-/// The light of the sky on one side of a square, the closest first. It is looked for so many squares away.
-fn to_one_side(
-    square: usize,
-    [right, down]: [isize; 2],
-    away: isize,
-    of_squares: &[Option<[f32; 3]>],
-    squares: &Grid,
-) -> impl Iterator<Item = [f32; 3]> {
-    (1..=away)
-        .map_while(move |steps| squares.step(square, steps * right, steps * down))
-        .filter_map(|near| of_squares[near])
+/// The light of all squares that are sky. The others have `None`.
+struct SkySquares<'a> {
+    squares: &'a Grid,
+    light: Vec<Option<[f32; 3]>>,
+}
+
+impl SkySquares<'_> {
+    /// The light of the sky closest to a square.
+    fn closest_to(&self, square: usize) -> Option<[f32; 3]> {
+        /// The sky right at the line is partly land. So many rows of it aren't.
+        const ROWS: usize = 3;
+        let (x, y) = self.squares.place(square);
+        [2, 5, 10, 20].into_iter().find_map(|away| {
+            let near = self.squares.around(x, y, away);
+            let mut some: Vec<_> = near.filter_map(|near| self.light[near]).collect();
+            (some.len() >= ROWS * (2 * away + 1)).then(|| of_the_brighter(&mut some))
+        })
+    }
+
+    /// How bright the sky is on two opposite sides of a square: that of the darker side. The two sides that give the
+    /// most count.
+    ///
+    /// Whatever stands in front of the sky is darker than both. The sky itself can be much darker than on one side of
+    /// it, such as beside the Milky Way or right above the horizon, but not than on both.
+    fn on_both_sides_of(&self, square: usize) -> f32 {
+        /// Stars shine through trees too, so many squares close by are full of leaves.
+        const AWAY: isize = 20;
+        let bright = |side| {
+            let mut some: Vec<_> = self.to_one_side(square, side, AWAY).collect();
+            (!some.is_empty()).then(|| brightness(of_the_brighter(&mut some)))
+        };
+        let of_sides = |side: [isize; 2]| Some(bright(side)?.min(bright(side.map(|step| -step))?));
+        SIDES.into_iter().filter_map(of_sides).fold(0.0, f32::max)
+    }
+
+    /// The light of the sky beyond something large around a square, such as a ruin: halfway between two opposite sides,
+    /// for each two that have enough sky. A puddle on the land has sky on no two of them.
+    fn far_beyond(&self, square: usize) -> impl Iterator<Item = [f32; 3]> {
+        /// With 120, one of the windows of a real shipwreck is too far away from the sky beside it.
+        const AWAY: isize = 150;
+        /// So many squares of sky are enough. With 5, all of them can be partly land, along a slope.
+        const MANY: usize = 10;
+        let light = move |side| {
+            let sky = self.to_one_side(square, side, AWAY);
+            let mut some: Vec<_> = sky.take(MANY).collect();
+            (some.len() == MANY).then(|| of_the_brighter(&mut some))
+        };
+        SIDES.into_iter().filter_map(move |side| {
+            let (one, other) = (light(side)?, light(side.map(|step| -step))?);
+            Some(from_fn(|colour| 0.5 * (one[colour] + other[colour])))
+        })
+    }
+
+    /// The light of the sky on one side of a square, the closest first. It is looked for so many squares away.
+    fn to_one_side(
+        &self,
+        square: usize,
+        [right, down]: [isize; 2],
+        away: isize,
+    ) -> impl Iterator<Item = [f32; 3]> {
+        (1..=away)
+            .map_while(move |steps| self.squares.step(square, steps * right, steps * down))
+            .filter_map(|near| self.light[near])
+    }
 }
 
 /// The light of the sky among some of its squares. Many of them can be full of leaves, or partly land. The brighter
 /// ones aren't.
 fn of_the_brighter(some: &mut [[f32; 3]]) -> [f32; 3] {
     nth_darkest(some, 3 * some.len() / 4)
-}
-
-/// How bright the sky is on two opposite sides of a square: that of the darker side. The two sides that give the most
-/// count.
-///
-/// Whatever stands in front of the sky is darker than both. The sky itself can be much darker than on one side of it,
-/// such as beside the Milky Way or right above the horizon, but not than on both.
-fn on_both_sides(square: usize, of_squares: &[Option<[f32; 3]>], squares: &Grid) -> f32 {
-    /// Stars shine through trees too, so many squares close by are full of leaves.
-    const AWAY: isize = 20;
-    let bright = |side| {
-        let mut some: Vec<_> = to_one_side(square, side, AWAY, of_squares, squares).collect();
-        (!some.is_empty()).then(|| brightness(of_the_brighter(&mut some)))
-    };
-    let of_sides = |side: [isize; 2]| Some(bright(side)?.min(bright(side.map(|step| -step))?));
-    SIDES.into_iter().filter_map(of_sides).fold(0.0, f32::max)
-}
-
-/// The light of the sky beyond something large, halfway between two opposite sides. A puddle on the land has sky on no
-/// two of them.
-fn beyond(square: usize, of_squares: &[Option<[f32; 3]>], squares: &Grid) -> Vec<[f32; 3]> {
-    const AWAY: isize = 150;
-    /// So many squares of sky are on each side. With 5, all of them can be partly land, along a slope.
-    const MANY: usize = 10;
-    let light = |side| {
-        let sky = to_one_side(square, side, AWAY, of_squares, squares);
-        let mut some: Vec<_> = sky.take(MANY).collect();
-        (some.len() == MANY).then(|| of_the_brighter(&mut some))
-    };
-    let of_sides = |side: [isize; 2]| {
-        let (one, other) = (light(side)?, light(side.map(|step| -step))?);
-        Some(from_fn(|colour| 0.5 * (one[colour] + other[colour])))
-    };
-    SIDES.into_iter().filter_map(of_sides).collect()
-}
-
-/// The light of the sky closest to a square.
-fn closest(square: usize, of_squares: &[Option<[f32; 3]>], squares: &Grid) -> Option<[f32; 3]> {
-    /// The sky right at the line is partly land. So many rows of it aren't.
-    const ROWS: usize = 3;
-    let (x, y) = squares.place(square);
-    [2, 5, 10, 20].into_iter().find_map(|away| {
-        let near = squares.around(x, y, away);
-        let mut some: Vec<_> = near.filter_map(|near| of_squares[near]).collect();
-        (some.len() >= ROWS * (2 * away + 1)).then(|| of_the_brighter(&mut some))
-    })
 }
 
 /// The light that so many of all are darker than.
@@ -610,7 +616,7 @@ fn without_thin_things(
     let of_sky = |cell: usize| {
         let (x, y) = cells.place(cell);
         // Where the sky fades towards the land, its light would jump from one square to the next.
-        open_sky.behind.at(x, y)[0].max(1e-9)
+        open_sky.at_least.at(x, y)[0].max(1e-9)
     };
     let compared: Vec<_> = (0..cells.places())
         .map(|cell| brightness(calm[cell]) / of_sky(cell))
@@ -660,7 +666,7 @@ fn without_thin_things(
 
 /// Adds the small holes in the foreground to the sky: between twigs, or in a tower. They have about the light and the
 /// colours that the sky has around there, and there is something darker around them, but hardly anything brighter.
-/// Stars are hardly ever recognised in them.
+/// Stars are hardly ever recognised in them. `skies` gives the light that the sky may have at a cell's place. It can be one of several.
 fn with_small_holes<'a>(
     mut is_sky: Vec<bool>,
     light: &[[f32; 3]],
