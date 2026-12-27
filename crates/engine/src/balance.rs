@@ -492,19 +492,30 @@ mod night {
     /// What each of the chosen frames adds to the night sky: how many times its light, and how much of its glow is
     /// taken away, so that all of them have the same.
     pub fn shares<'a>(chosen: impl Iterator<Item = (&'a Look, f32)>) -> Vec<Coarse<4>> {
-        /// How many times as bright as usual a place may be to count. Otherwise a torch shone on it.
+        /// How many times as bright as in the darker quarter of the frames a place may be to count. Otherwise a torch
+        /// shone on it.
         const NOT_LIT: f32 = 1.3;
+        /// Most of the frames are lit where the middle one is so many times as bright as the darker quarter.
+        const MOSTLY_LIT: f32 = 1.15;
+        /// In a short night, at least so many frames are darker than that, or half of them. With fewer, noise shows.
+        const FEW: usize = 4;
         const HARDLY: f32 = 1e-3;
         let (times, glows): (Vec<_>, Vec<_>) = chosen
             .map(|(look, times)| (times, look.glow.map(|glow| glow.map(|glow| glow * times))))
             .unzip();
-        // Beside a busy road, most of the frames can show land that is lit.
-        let usual = Coarse::one_of(&glows, glows.len() / 4);
+        let few = (glows.len() / 4).max(FEW).min(glows.len() / 2);
+        let (middle, darker) = (Coarse::middle_of(&glows), Coarse::one_of(&glows, few));
+        let dark = middle.map_places(|square, _, _| {
+            let [middle, darker] = [&middle, &darker].map(|glow| glow.values[square]);
+            // Beside a busy road, most of the frames can show land that is lit.
+            let is_lit = brightness(middle) > MOSTLY_LIT * brightness(darker).max(0.0) + 1e-4;
+            if is_lit { darker } else { middle }
+        });
         let weights: Vec<Vec<f32>> = (glows.iter())
             .map(|glow| {
-                let places = glow.values.iter().zip(&usual.values);
-                let weight = places.map(|(glow, usual)| {
-                    let most = NOT_LIT * brightness(*usual).max(0.0) + 1e-4;
+                let places = glow.values.iter().zip(&dark.values);
+                let weight = places.map(|(glow, dark)| {
+                    let most = NOT_LIT * brightness(*dark).max(0.0) + 1e-4;
                     if brightness(*glow) > most {
                         HARDLY
                     } else {
@@ -519,9 +530,9 @@ mod night {
             .map(|((glow, weights), times)| {
                 glow.map_places(|square, _, _| {
                     let share = weights[square] / weight_of_all(square);
-                    let (glow, usual) = (glow.values[square], usual.values[square]);
+                    let (glow, dark) = (glow.values[square], dark.values[square]);
                     let [red, green, blue] =
-                        std::array::from_fn(|colour| share * (glow[colour] - usual[colour]));
+                        std::array::from_fn(|colour| share * (glow[colour] - dark[colour]));
                     [share * times, red, green, blue]
                 })
             })
