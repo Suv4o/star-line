@@ -598,7 +598,7 @@ fn without_thin_things(
     /// How much darker than the sky something has to be, as a part of its light. A mast can stand in a part of the sky
     /// that is so dark itself, such as between the glows of two towns. That has no sharp border, so then something still
     /// darker is looked for.
-    const DARKER: [f32; 3] = [0.15, 0.25, 0.4];
+    const DARKER: [f32; 4] = [0.15, 0.25, 0.4, 0.6];
     /// Where there is more noise, the first step is this many times the noise, up to the second step.
     /// With 4, leaves that move in the wind hid nearly twice as much light of the trails.
     const NOISE: f32 = 7.0;
