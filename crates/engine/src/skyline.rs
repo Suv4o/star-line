@@ -552,7 +552,7 @@ fn without_thin_things(
     /// that is so dark itself, such as between the glows of two towns. That has no sharp border, so then something still
     /// darker is looked for.
     const DARKER: [f32; 3] = [0.15, 0.25, 0.4];
-    /// Where there is more noise, the first step isn't smaller than this many times the noise, or than the second one.
+    /// Where there is more noise, the first step is this many times the noise, up to the second step.
     /// With 4, leaves that move in the wind hid nearly twice as much light of the trails.
     const NOISE: f32 = 7.0;
     /// A border is sharp where it is so much darker than the sky right beside it, as a part of the sky's light. Clouds
@@ -625,8 +625,8 @@ fn with_small_holes(
     const ALIKE: RangeInclusive<f32> = 0.88..=3.0;
     /// How many times as bright as the hole the darker quarter of its surroundings is at most.
     const SURROUNDINGS: f32 = 0.75;
-    /// How many times as bright as the hole the brighter quarter is at least if the hole is none. Around a lamp on the
-    /// ground, the light has a ring that is as bright as the sky.
+    /// How many times as bright as the hole the brighter quarter is at least if the hole is none. The light of a lamp
+    /// on the land fades outwards, and somewhere a ring of it is as bright as the sky.
     const BRIGHTER: f32 = 1.15;
     /// How many cells a hole has at most. In larger ones, stars are recognised.
     const LARGEST: usize = 4096;

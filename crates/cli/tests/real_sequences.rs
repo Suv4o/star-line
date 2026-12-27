@@ -17,8 +17,9 @@ mod command;
 #[path = "real_sequences/lost_light.rs"]
 mod lost_light;
 mod srgb;
+mod tint;
 
-use srgb::to_light;
+use tint::is_tinted;
 
 type Picture = ImageBuffer<Rgb<u16>, Vec<u16>>;
 
@@ -247,12 +248,8 @@ fn no_trail_of_the_plain_stack_is_missing() {
             }
 
             let tinted = open(&out.path().join("skyline.tif"));
-            // Where a trail is missing, the stack is dark, so the tint makes it redder.
-            let is_foreground = |x, y| {
-                let [plain, tinted] =
-                    [&stack, &tinted].map(|picture| to_light(picture.get_pixel(x, y).0[0]));
-                tinted - plain > 0.08
-            };
+            let is_foreground =
+                |x, y| is_tinted(stack.get_pixel(x, y).0[0], tinted.get_pixel(x, y).0[0]);
             let light = lost_light::compare(&plain, &stack, &report["sky_model"], is_foreground);
 
             println!(
@@ -288,26 +285,26 @@ fn the_comparison_with_the_plain_stack_notices_lost_trails() {
 
     let nothing = without(|_, _| false, |_, _| false);
     assert_eq!(nothing.trouble(), None, "{nothing}");
-    let parts: [(&str, Part); 7] = [
-        ("some pieces", |x, y| {
+    // The foreground may hide a few pieces, as twigs do, but no more.
+    let parts: [(&str, bool, Part); 7] = [
+        ("some pieces", true, |x, y| {
             (500..540).contains(&x) && (300..340).contains(&y)
         }),
-        ("the middle", |x, y| {
+        ("the middle", false, |x, y| {
             (472..728).contains(&x) && (272..528).contains(&y)
         }),
-        ("a corner on the left", |x, y| x < 400 && y < 300),
-        ("a corner on the right", |x, y| x >= 800 && y < 300),
-        ("the lowest rows", |_, y| y >= 672),
-        ("half", |x, _| x < 600),
-        ("almost all", |x, _| x < 1000),
+        ("a corner on the left", false, |x, y| x < 400 && y < 300),
+        ("a corner on the right", false, |x, y| x >= 800 && y < 300),
+        ("the lowest rows", false, |_, y| y >= 672),
+        ("half", false, |x, _| x < 600),
+        ("almost all", false, |x, _| x < 1000),
     ];
-    for (name, is_gone) in parts {
+    for (name, may_be_hidden, is_gone) in parts {
         let light = without(is_gone, |_, _| false);
         assert!(light.trouble().is_some(), "without {name}: {light}");
-        // The foreground may hide a few pieces, as twigs do, but no more.
         let light = without(is_gone, |_, _| true);
-        let is_wrong = light.trouble().is_some();
-        assert_eq!(is_wrong, name != "some pieces", "behind {name}: {light}");
+        let is_fine = light.trouble().is_none();
+        assert_eq!(is_fine, may_be_hidden, "behind {name}: {light}");
     }
 }
 

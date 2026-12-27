@@ -8,9 +8,9 @@
 //! sky, nothing there looks like sky any more, but trails break off at the edge of that part: the other stack has them for
 //! a part of their way, and in the plain stack they go on.
 //!
-//! Leaves and twigs move in the wind, and bright stars shine through them now and then. A plain stack shows all of that.
-//! Where they hide the sky most of the time, they are foreground, and no trail is laid over them. That light is counted
-//! on its own: if it is a lot, the skyline is wrong.
+//! Leaves and twigs move in the wind, and bright stars shine through them now and then. A plain stack shows all of
+//! that. Where they hide the sky most of the time, they are foreground, and no trail is laid over them. That light is
+//! counted on its own: if it is a lot, the skyline is wrong.
 
 use std::array::from_fn;
 use std::fmt::{self, Display, Formatter};
@@ -43,7 +43,7 @@ pub struct TrailLight {
 impl TrailLight {
     /// What is wrong with the stack, if anything is.
     pub fn trouble(&self) -> Option<String> {
-        /// The most light of bright trails that may be missing.
+        /// The most light of bright trails that may be missing from the sky.
         const MOST: f64 = 0.0005;
         /// And the most that the foreground may hide. Behind the trees of one real sequence it was 0.21%, and at most
         /// 0.004% in eleven others.
@@ -78,7 +78,8 @@ impl Display for TrailLight {
 /// Stars draw their lines at most about this many pixels wide.
 const WIDEST: usize = 25;
 
-/// Compares a stack with the plain one. Both are of the same photos.
+/// Compares a stack with the plain one. Both are of the same photos. What is missing where there is foreground is
+/// counted on its own.
 pub fn compare(
     plain: &Picture,
     stack: &Picture,
