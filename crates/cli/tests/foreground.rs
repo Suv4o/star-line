@@ -460,6 +460,50 @@ fn the_dusk_leaves_no_dark_patches_on_the_land() {
     }
 }
 
+/// No camera knows exactly how bright black is. In frames that collected less light, nearly black land looks darker and
+/// has other colours because of that. It is taken from those that collected the most.
+#[test]
+fn nearly_black_land_keeps_its_colours_when_the_settings_change() {
+    const CHANGE: u32 = 8;
+    for after in [8, 4] {
+        let easy_night = MadeUpSequence {
+            frames: CHANGE + after,
+            foreground: Some(Foreground {
+                top: 480,
+                light: [0.0019, 0.0006, 0.0008],
+                rocks: 0.0,
+            }),
+            sensitivity: with_iso(3200, 1.0),
+            camera: Camera {
+                noise: 0.5,
+                below_black: 1.0,
+                black_levels: vec![0],
+                ..Default::default()
+            },
+            ..MadeUpSequence::of_a_whole_sky()
+        };
+        let night = MadeUpSequence {
+            sensitivity: with_iso(800, 0.25),
+            later_sensitivity: vec![(CHANGE, with_iso(3200, 1.0))],
+            ..easy_night.clone()
+        };
+
+        let [easy, stacked] = [&easy_night, &night].map(|night| stack(night, FileType::Raw));
+
+        let expected = patches_of_land(&easy_night, &easy);
+        // Closer to the sky, the squares in which the light is measured are partly sky.
+        let all = patches_of_land(&night, &stacked).into_iter();
+        for (place, light) in all.filter(|((_, y), _)| *y > 480 + 64) {
+            let expected = expected[&place];
+            assert!(
+                (0..3).all(|colour| (light[colour] / expected[colour] - 1.0).abs() < 0.25),
+                "the land at {place:?} is {light:.2?} instead of {expected:.2?} times as bright as it \
+                 is, with {after} frames after the change"
+            );
+        }
+    }
+}
+
 /// The night sky is made from some of the frames in which the land is lit. The sky is equally bright everywhere, so
 /// right above the land it has to look like it does far away.
 #[test]
