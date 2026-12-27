@@ -498,7 +498,8 @@ mod night {
         let (times, glows): (Vec<_>, Vec<_>) = chosen
             .map(|(look, times)| (times, look.glow.map(|glow| glow.map(|glow| glow * times))))
             .unzip();
-        let usual = Coarse::middle_of(&glows);
+        // Beside a busy road, most of the frames can show land that is lit.
+        let usual = Coarse::one_of(&glows, glows.len() / 4);
         let weights: Vec<Vec<f32>> = (glows.iter())
             .map(|glow| {
                 let places = glow.values.iter().zip(&usual.values);
