@@ -15,8 +15,10 @@ use serde_json::{Value, json};
 
 mod command;
 mod srgb;
+mod tint;
 
 use srgb::to_light;
+use tint::is_tinted;
 
 type Picture = ImageBuffer<Rgb<u16>, Vec<u16>>;
 
@@ -79,11 +81,10 @@ impl Stacked {
         self.picture.get_pixel(x, y).0.map(to_light)
     }
 
-    /// Whether a point is tinted as foreground, by at least half of the whole tint. The line is a little soft.
     fn is_foreground(&self, x: u32, y: u32) -> bool {
-        let [plain, tinted] =
-            [&self.picture, &self.skyline].map(|picture| to_light(picture.get_pixel(x, y).0[0]));
-        tinted - plain > 0.08
+        let [stack, tinted] =
+            [&self.picture, &self.skyline].map(|picture| picture.get_pixel(x, y).0[0]);
+        is_tinted(stack, tinted)
     }
 }
 
@@ -542,6 +543,15 @@ fn noisy_night_with(walls: Vec<Wall>) -> MadeUpSequence {
     }
 }
 
+/// A mast on the land of the night above.
+fn mast(columns: Range<u32>) -> Wall {
+    Wall {
+        columns,
+        rows: 250..620,
+        hole: None,
+    }
+}
+
 /// The same night with land that has so many times the light of the sky, such as in the light of a town.
 fn with_bright_land(night: &MadeUpSequence, times: f64) -> MadeUpSequence {
     MadeUpSequence {
@@ -558,12 +568,7 @@ fn with_bright_land(night: &MadeUpSequence, times: f64) -> MadeUpSequence {
 fn masts_stay_intact_in_a_noisy_night() {
     /// Where they are, and how many pixels wide.
     const MASTS: [(u32, u32); 5] = [(100, 3), (300, 6), (500, 10), (700, 14), (900, 20)];
-    let mast = |(x, wide)| Wall {
-        columns: x..x + wide,
-        rows: 250..620,
-        hole: None,
-    };
-    let usual = noisy_night_with(MASTS.map(mast).to_vec());
+    let usual = noisy_night_with(MASTS.map(|(x, wide)| mast(x..x + wide)).to_vec());
     let dark = MadeUpSequence {
         frames: 8,
         sky: usual.sky.map(|light| light / 10.0),
@@ -636,14 +641,12 @@ fn windows_stay_open_in_a_noisy_night() {
 #[test]
 fn bright_masts_stay_intact_in_a_noisy_night() {
     const MASTS: [(u32, u32); 4] = [(200, 8), (450, 12), (700, 16), (950, 20)];
-    let mast = |(x, wide)| Wall {
-        columns: x..x + wide,
-        rows: 250..620,
-        hole: None,
-    };
     let night = MadeUpSequence {
         frames: 30,
-        ..with_bright_land(&noisy_night_with(MASTS.map(mast).to_vec()), 0.78)
+        ..with_bright_land(
+            &noisy_night_with(MASTS.map(|(x, wide)| mast(x..x + wide)).to_vec()),
+            0.78,
+        )
     };
 
     let stacked = stack(&night, FileType::Raw);
@@ -671,15 +674,10 @@ fn dark_sky_beside_a_mast_is_sky() {
         light: [0.030, 0.024, 0.020],
         turns: false,
     };
-    let mast = Wall {
-        columns: 600..606,
-        rows: 250..620,
-        hole: None,
-    };
     let night = MadeUpSequence {
         frames: 30,
         glows: vec![town(380.0), town(820.0)],
-        ..noisy_night_with(vec![mast])
+        ..noisy_night_with(vec![mast(600..606)])
     };
 
     let stacked = stack(&night, FileType::Raw);
@@ -739,15 +737,15 @@ fn street_lamps_are_not_holes() {
     assert!(sky < 50, "{sky} points of the lamps count as sky");
 }
 
-/// The light of a lamp on the ground fades outwards. Somewhere it is as bright as the sky, but on the inner side of that
-/// ring the ground is brighter still, so it is no hole.
+/// The light of a lamp on the land fades outwards. Somewhere it is as bright as the sky, but on the inner side of that
+/// ring the land is brighter still, so it is no hole.
 #[test]
-fn lamp_light_on_the_ground_is_not_a_hole() {
+fn lamp_light_on_the_land_is_not_a_hole() {
     /// How far it reaches, and how many pixels apart the small lamps are that it is made of.
     const REACH: f64 = 35.0;
     const STEP: f64 = 2.0;
     let steps = || (-50..=50).map(|step| STEP * f64::from(step));
-    let ground = |(left, light): (f64, f64)| {
+    let light_on_the_land = |(left, light): (f64, f64)| {
         let points = steps().flat_map(|x| steps().map(move |y| (x, y)));
         points.map(move |(x, y)| {
             let light = light * (-(x * x + y * y) / (2.0 * REACH * REACH)).exp();
@@ -760,7 +758,7 @@ fn lamp_light_on_the_ground_is_not_a_hole() {
     let night = MadeUpSequence {
         lamps: [(200.0, 0.02), (600.0, 0.05), (1000.0, 0.15)]
             .into_iter()
-            .flat_map(ground)
+            .flat_map(light_on_the_land)
             .filter(|lamp| lamp.place.1 > 625.0)
             .collect(),
         ..noisy_night_with(vec![])
@@ -770,7 +768,7 @@ fn lamp_light_on_the_ground_is_not_a_hole() {
 
     let land = (0..night.width).flat_map(|x| (632..800).map(move |y| (x, y)));
     let sky = land.filter(|&(x, y)| !stacked.is_foreground(x, y)).count();
-    assert!(sky < 50, "{sky} points on the ground count as sky");
+    assert!(sky < 50, "{sky} points on the land count as sky");
 }
 
 /// Still water in a dark valley shows the light of the sky, but no stars. It looks like a hole in the land. No star
