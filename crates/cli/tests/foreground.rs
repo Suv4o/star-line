@@ -977,28 +977,30 @@ fn bright_masts_stay_intact_in_a_noisy_night() {
 /// Between the glows of two towns, the sky is darker than on both sides. A mast that stands there is still darker.
 #[test]
 fn dark_sky_beside_a_mast_is_sky() {
-    let town = |x| Glow {
-        place: (x, 520.0),
-        reach: (110.0, 200.0),
-        light: [0.030, 0.024, 0.020],
-        turns: false,
-    };
-    let night = MadeUpSequence {
-        frames: 30,
-        glows: vec![town(380.0), town(820.0)],
-        ..noisy_night_with(vec![mast(600..606)])
-    };
+    for (reach, light) in [(110.0, 1.0), (80.0, 1.0), (80.0, 2.0)] {
+        let town = |x| Glow {
+            place: (x, 420.0),
+            reach: (reach, 290.0),
+            light: [0.030, 0.024, 0.020].map(|colour| light * colour),
+            turns: false,
+        };
+        let night = MadeUpSequence {
+            frames: 30,
+            glows: vec![town(600.0 - 2.0 * reach), town(600.0 + 2.0 * reach)],
+            ..noisy_night_with(vec![mast(600..606)])
+        };
 
-    let stacked = stack(&night, FileType::Raw);
+        let stacked = stack(&night, FileType::Raw);
 
-    for (x, y) in (0..1200).flat_map(|x| (0..612).map(move |y| (x, y))) {
-        let is_foreground = stacked.is_foreground(x, y);
-        let from_mast = x.abs_diff(603);
-        assert!(!is_foreground || from_mast < 10, "({x}, {y}) is sky");
-        assert!(
-            is_foreground || from_mast > 1 || y < 254,
-            "the mast is missing at ({x}, {y})"
-        );
+        for (x, y) in (0..1200).flat_map(|x| (0..612).map(move |y| (x, y))) {
+            let is_foreground = stacked.is_foreground(x, y);
+            let from_mast = x.abs_diff(603);
+            assert!(!is_foreground || from_mast < 10, "({x}, {y}) is sky");
+            assert!(
+                is_foreground || from_mast > 1 || y < 254,
+                "the mast is missing at ({x}, {y})"
+            );
+        }
     }
 }
 
