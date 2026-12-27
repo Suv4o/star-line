@@ -9,7 +9,7 @@ use crate::photo::{FinishedFrame, Frame};
 use crate::raw::{RawFrame, colour_at, times};
 
 /// How many points wide and high the squares are.
-pub(crate) const SQUARE: usize = 16;
+const SQUARE: usize = 16;
 
 /// The glow of a frame that has room for a few squares, in linear sRGB light and before the picture is turned
 /// upright.

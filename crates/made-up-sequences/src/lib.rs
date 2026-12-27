@@ -178,11 +178,11 @@ pub struct MadeUpSequence {
     pub moon: Option<(u32, [f64; 3])>,
     pub clouds: Vec<Clouds>,
     /// How much darker than the rest the sky is right above the land, as a part of its light. It fades slowly from
-    /// 60 pixels above.
+    /// 60 pixels above. Without a foreground there is none.
     pub haze: f64,
     pub sea: Option<Sea>,
     pub foreground: Option<Foreground>,
-    /// What stands on the foreground.
+    /// What stands on the foreground, if there is one.
     pub walls: Vec<Wall>,
     /// The frames in which a torch or a car lights up the foreground, with all its leaves and stones.
     pub lit_frames: Vec<u32>,

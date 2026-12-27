@@ -154,7 +154,7 @@ _Avoid_: Using it for photos taken with the lens cap on
 
 **Skyline**:
 The line between the sky and the foreground. It is found from where stars were seen, how steady each part of the picture is, and edges. There is none without a sky model.
-_Avoid_: Mask, horizon (that's only where the land or the sea ends in the distance)
+_Avoid_: Mask (that's only a file that shows the skyline to other programs), horizon (that's only where the land or the sea ends in the distance)
 
 **Foreground frame**:
 A frame the photographer picks to supply the foreground, in place of the usual average of the dark frames.

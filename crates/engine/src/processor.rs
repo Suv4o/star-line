@@ -44,6 +44,8 @@ impl Stacker for Processor {
     }
 
     fn add_to_foreground(&mut self, share: &ForegroundShare) -> Result<(), Trouble> {
+        /// A light that moves is at least so many times as bright as the night. `stacking.wgsl` has it too.
+        const MOVING: f32 = 1.5;
         let developed = self.developed.as_ref().expect("a frame was developed");
         let width = developed.width as usize;
         let night = self.night.as_ref().expect("the night sky comes first");
@@ -58,7 +60,7 @@ impl Stacker for Processor {
                 let points = sums.iter_mut().zip(light).zip(night).zip(shares);
                 for (((sums, light), night), [weight, times, most]) in points {
                     let light = light.map(|light| *times * light);
-                    if brightness(light) > 1.5 * brightness(*night).max(0.0) + *most {
+                    if brightness(light) > MOVING * brightness(*night).max(0.0) + *most {
                         continue;
                     }
                     let [red, green, blue] = light;

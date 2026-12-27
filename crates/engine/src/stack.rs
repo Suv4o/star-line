@@ -25,7 +25,7 @@ pub enum Hardware {
 }
 
 /// Develops the frames of a sequence and stacks them. Each kind of hardware has its own, and all of them
-/// have to give the same picture. [`Share`] says how much of a frame goes into it.
+/// have to give the same picture. [`Share`] and [`ForegroundShare`] say how much of a frame goes into it.
 pub(crate) trait Stacker {
     /// Turns a frame into light, for the next step.
     fn develop(&mut self, frame: &Frame) -> Result<(), Trouble>;
@@ -81,7 +81,8 @@ pub enum Step {
     Stacking,
 }
 
-/// Makes the stack of a project's photos: the brightest starlight at each point, over the night sky.
+/// Makes the stack of a project's photos: the brightest starlight at each point, over the night sky, joined to a clean
+/// foreground.
 ///
 /// `on` says what has to do the work. If it is `None`, the graphics card does it if there is one, and the
 /// processor if there isn't or if the card can't finish.

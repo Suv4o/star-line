@@ -127,6 +127,9 @@ fn add_to_night(@builtin(global_invocation_id) id: vec3<u32>) {
     night[at + 2] += light.b;
 }
 
+// The same as in `processor.rs`.
+const MOVING = 1.5;
+
 @compute @workgroup_size(8, 8)
 fn add_to_foreground(@builtin(global_invocation_id) id: vec3<u32>) {
     if !is_in_strip(id.xy) {
@@ -137,7 +140,7 @@ fn add_to_foreground(@builtin(global_invocation_id) id: vec3<u32>) {
     let share = foreground_share_at(vec2(id.x, id.y + strip.top));
     let light = share.y * vec3(developed[at], developed[at + 1], developed[at + 2]);
     let of_night = brightness(vec3(night[at], night[at + 1], night[at + 2]));
-    if brightness(light) <= 1.5 * max(of_night, 0) + share.z {
+    if brightness(light) <= MOVING * max(of_night, 0) + share.z {
         foreground[point] += share.x * vec4(light, 1);
     }
 }
