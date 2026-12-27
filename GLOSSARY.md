@@ -137,7 +137,7 @@ _Avoid_: Comet stacking (in astronomy, aligning frames on a real comet)
 The part of the picture where stars move.
 
 **Glow**:
-The light of the empty sky in a frame: dusk, moonlight, town lights and haze. It changes slowly across the picture and from frame to frame, and is taken away before the brightest light is kept.
+The light of the empty sky in a frame: dusk, moonlight, town lights, haze and the Milky Way. It changes slowly across the picture and from frame to frame, and is taken away before the brightest light is kept.
 _Avoid_: Background, gradient, sky level
 
 **Night sky**:

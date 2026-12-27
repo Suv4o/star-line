@@ -287,8 +287,8 @@ fn assert_rows_are_as_dark_as_ever(
     );
 }
 
-/// Headlights far away light up the mist on the land: some frames only a little, others three times as bright. Mist is
-/// smooth, so there is no more noise than usual that could tell. Light is measured in squares of 16 pixels, and in the
+/// Headlights far away light up the mist on the land: in one night only a little, in the other it is almost three times as
+/// bright. Mist is smooth, so it is no reason to take the frame for a noisy one. Light is measured in squares of 16 pixels, and in the
 /// first row of them, which is mostly sky, it hardly shows.
 #[test]
 fn dim_light_on_the_land_is_left_out() {
@@ -300,7 +300,7 @@ fn dim_light_on_the_land_is_left_out() {
                 ..LAND
             }),
             lit_frames: (0..24).step_by(3).collect(),
-            lit_by: mist..mist,
+            lit_by: (mist, mist),
             camera: noisy(),
             ..Default::default()
         };

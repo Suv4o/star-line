@@ -504,7 +504,7 @@ mod night {
             .map(|(look, times)| (times, look.glow.map(|glow| glow.map(|glow| glow * times))))
             .unzip();
         let few = (glows.len() / 4).max(FEW).min(glows.len() / 2);
-        let (middle, darker) = (Coarse::middle_of(&glows), Coarse::one_of(&glows, few));
+        let (middle, darker) = (Coarse::middle_of(&glows), Coarse::nth_smallest(&glows, few));
         let dark = middle.map_places(|square, _, _| {
             let [middle, darker] = [&middle, &darker].map(|glow| glow.values[square]);
             // Beside a busy road, most of the frames can show land that is lit.

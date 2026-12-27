@@ -26,7 +26,7 @@ pub struct Clouds {
     pub light: [f64; 3],
 }
 
-/// Light in the sky that fades slowly on all sides, such as that of a town or a part of the Milky Way.
+/// A part of the sky's glow that fades slowly on all sides, such as that of a town or a piece of the Milky Way.
 #[derive(Clone, Copy, Debug)]
 pub struct Glow {
     /// Its middle when the first frame starts.
