@@ -497,17 +497,24 @@ mod night {
         let (times, glows): (Vec<_>, Vec<_>) = chosen
             .map(|(look, times)| (times, look.glow.map(|glow| glow.map(|glow| glow * times))))
             .unzip();
+        let black_is_off = BLACK_IS_OFF * times.iter().copied().fold(0.0, f32::max);
         let brightest_unlit = glows[0].map_places(|square, _, _| {
             let lights = glows.iter().map(|glow| brightness(glow.values[square]));
-            [brightest_unlit(lights.collect())]
+            [brightest_unlit(lights.collect(), black_is_off)]
         });
         let is_unlit = |glow: &Coarse<3>, square: usize| {
             brightness(glow.values[square]) <= brightest_unlit.values[square][0]
         };
         let dark: Coarse<3> = glows[0].map_places(|square, _, _| {
+            let unlit = || {
+                glows
+                    .iter()
+                    .zip(&times)
+                    .filter(|(glow, _)| is_unlit(glow, square))
+            };
             std::array::from_fn(|colour| {
-                let unlit = glows.iter().filter(|glow| is_unlit(glow, square));
-                middle(unlit.map(|glow| glow.values[square][colour]).collect())
+                let lights = unlit().map(|(glow, times)| (glow.values[square][colour], *times));
+                weighed_middle(lights.collect())
             })
         });
         let weights: Vec<Vec<f32>> = (glows.iter())
@@ -536,7 +543,7 @@ mod night {
     /// From each frame to the next brighter one, the dusk, clouds and waves change its light only a little. A torch and
     /// headlights change it a lot at once. How much it changes in all says nothing: where waves break, some unlit frames
     /// have more than twice the light of others. So does nearly black land if the settings of the camera change.
-    fn brightest_unlit(mut lights: Vec<f32>) -> f32 {
+    fn brightest_unlit(mut lights: Vec<f32>, black_is_off: f32) -> f32 {
         /// With 1.1, the sea has dark patches where waves break.
         const AT_ONCE: f32 = 1.2;
         lights.sort_unstable_by(f32::total_cmp);
@@ -545,12 +552,31 @@ mod night {
         let (darkest, others) = lights.split_at((lights.len() - 1) / 4 + 1);
         let mut brightest = darkest[darkest.len() - 1];
         for &light in others {
-            if light > AT_ONCE * brightest.max(0.0) + BLACK_IS_OFF {
+            if light > AT_ONCE * brightest.max(0.0) + black_is_off {
                 break;
             }
             brightest = light;
         }
         brightest
+    }
+
+    /// The middle one of some lights that come with what each was multiplied by.
+    ///
+    /// The larger that number, the less light the frame collected, and the less its light weighs here. If the land is
+    /// nearly black, such a frame shows it too dark and in other colours.
+    fn weighed_middle(mut lights: Vec<(f32, f32)>) -> f32 {
+        lights.sort_unstable_by(|(a, _), (b, _)| a.total_cmp(b));
+        let weight = |times: f32| 1.0 / times;
+        let half = 0.5 * lights.iter().map(|(_, times)| weight(*times)).sum::<f32>();
+        let mut sum = 0.0;
+        let middle = lights.iter().find(|(_, times)| {
+            sum += weight(*times);
+            sum > half
+        });
+        middle
+            .or(lights.last())
+            .expect("the darkest frame is always unlit")
+            .0
     }
 
     fn middle(mut values: Vec<f32>) -> f32 {
