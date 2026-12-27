@@ -87,6 +87,13 @@ impl Stacked {
             [&self.picture, &self.skyline].map(|picture| picture.get_pixel(x, y).0[0]);
         is_tinted(stack, tinted)
     }
+
+    /// How many points of a window count as foreground. Its border doesn't count.
+    fn closed_in(&self, columns: Range<u32>, rows: Range<u32>) -> usize {
+        let inside = |all: Range<u32>| all.start + 5..all.end - 5;
+        let points = inside(columns).flat_map(|x| inside(rows.clone()).map(move |y| (x, y)));
+        points.filter(|&(x, y)| self.is_foreground(x, y)).count()
+    }
 }
 
 /// Everything further than `close` pixels from where the land was drawn has to be on the right side of the skyline.
@@ -726,6 +733,20 @@ fn mast(columns: Range<u32>) -> Wall {
     }
 }
 
+/// The light that a lamp throws on what is around it, fading outwards. It is made of small lamps two pixels apart, so that
+/// a test can leave out those that don't shine on the land. They overlap: in the middle, the light is 1.27 times `light`.
+fn light_around(place: (f64, f64), reach: f64, light: [f64; 3]) -> impl Iterator<Item = Lamp> {
+    let steps = || (-60..=60).map(|step| 2.0 * f64::from(step));
+    let points = steps().flat_map(move |x| steps().map(move |y| (x, y)));
+    points.map(move |(x, y)| {
+        let part = (-(x * x + y * y) / (2.0 * reach * reach)).exp();
+        Lamp {
+            place: (place.0 + x, place.1 + y),
+            light: light.map(|light| part * light),
+        }
+    })
+}
+
 /// The same night with land that has so many times the light of the sky, such as in the light of a town.
 fn with_bright_land(night: &MadeUpSequence, times: f64) -> MadeUpSequence {
     MadeUpSequence {
@@ -799,9 +820,7 @@ fn windows_stay_open_in_a_noisy_night() {
         let stacked = stack(&night, FileType::Raw);
 
         for (left, size) in WINDOWS {
-            let inside = |first: u32| first + 5..first + size - 5;
-            let points = inside(left).flat_map(|x| inside(TOP).map(move |y| (x, y)));
-            let closed = points.filter(|&(x, y)| stacked.is_foreground(x, y)).count();
+            let closed = stacked.closed_in(left..left + size, TOP..TOP + size);
             let most = hidden * f64::from((size - 10).pow(2));
             assert!(
                 closed as f64 <= most,
@@ -809,6 +828,122 @@ fn windows_stay_open_in_a_noisy_night() {
             );
         }
     }
+}
+
+/// A ruin that is so wide and high that there is no open sky anywhere near its windows. Haze makes the sky darker
+/// towards the horizon, so the sky in the lower window looks like that on both sides of the ruin, and not like that
+/// above it.
+#[test]
+fn windows_deep_inside_a_ruin_stay_open() {
+    const WINDOWS: [(u32, u32); 2] = [(450, 460), (700, 575)];
+    const SIZE: u32 = 30;
+    let part = |columns, hole| Wall {
+        columns,
+        rows: 200..620,
+        hole,
+    };
+    let window = |(x, y)| part(x..x + SIZE, Some((x..x + SIZE, y..y + SIZE)));
+    let [first, second] = WINDOWS.map(|(x, _)| x);
+    let night = MadeUpSequence {
+        haze: 0.5,
+        ..noisy_night_with(vec![
+            part(130..first, None),
+            window(WINDOWS[0]),
+            part(first + SIZE..second, None),
+            window(WINDOWS[1]),
+            part(second + SIZE..1070, None),
+        ])
+    };
+
+    let stacked = stack(&night, FileType::Raw);
+
+    for (left, top) in WINDOWS {
+        let closed = stacked.closed_in(left..left + SIZE, top..top + SIZE);
+        assert_eq!(closed, 0, "points of the window at {left} are closed");
+    }
+}
+
+/// A tower at the border of the picture, so there is hardly any sky on one side of its window. Close to it, there is.
+#[test]
+fn windows_at_the_border_of_the_picture_stay_open() {
+    const COLUMNS: Range<u32> = 80..110;
+    const ROWS: Range<u32> = 500..530;
+    let part = |columns, hole| Wall {
+        columns,
+        rows: 440..620,
+        hole,
+    };
+    let night = noisy_night_with(vec![
+        part(0..COLUMNS.start, None),
+        part(COLUMNS.start..160, Some((COLUMNS, ROWS))),
+    ]);
+
+    let stacked = stack(&night, FileType::Raw);
+
+    let closed = stacked.closed_in(COLUMNS, ROWS);
+    assert_eq!(closed, 0, "points of the window are closed");
+}
+
+/// A ruin stands in front of the glow of a town, so the sky behind it is brighter than the sky beside it. Around a lamp
+/// on its wall, a ring of light is as bright as the sky beside it, and touches a window. The window shows the brighter
+/// sky, so it is still a hole of its own.
+#[test]
+fn a_window_beside_a_lamp_in_the_glow_of_a_town_stays_open() {
+    const WALL: Range<u32> = 450..750;
+    const COLUMNS: Range<u32> = 588..612;
+    const ROWS: Range<u32> = 520..550;
+    let night = noisy_night_with(vec![Wall {
+        columns: WALL,
+        rows: 420..620,
+        hole: Some((COLUMNS, ROWS)),
+    }]);
+    let lamp = light_around((688.0, 535.0), 40.0, night.sky.map(|light| 5.1 * light));
+    let is_on_the_wall = |lamp: &Lamp| {
+        let columns = f64::from(COLUMNS.end + 1)..f64::from(WALL.end - 1);
+        columns.contains(&lamp.place.0) && lamp.place.1 > 421.0
+    };
+    let night = MadeUpSequence {
+        glows: vec![Glow {
+            place: (600.0, 460.0),
+            reach: (100.0, 200.0),
+            light: night.sky,
+            turns: false,
+        }],
+        lamps: lamp.filter(is_on_the_wall).collect(),
+        ..night
+    };
+
+    let stacked = stack(&night, FileType::Raw);
+
+    let closed = stacked.closed_in(COLUMNS, ROWS);
+    assert_eq!(closed, 0, "points of the window are closed");
+}
+
+/// A puddle shows the light of the sky too, but there is no sky beside it.
+#[test]
+fn puddles_far_below_the_horizon_are_foreground() {
+    let puddle = |left: f64| {
+        let steps = |count: u32| (0..count).map(|step| 2.0 * f64::from(step));
+        steps(40).flat_map(move |x| steps(12).map(move |y| (left + x, 700.0 + y)))
+    };
+    let night = noisy_night_with(vec![]);
+    // The spots are two pixels apart and overlap, so together they are brighter than each.
+    let light = night.sky.map(|light| light / 1.27);
+    let night = MadeUpSequence {
+        lamps: [200.0, 600.0, 1000.0]
+            .into_iter()
+            .flat_map(puddle)
+            .map(|place| Lamp { place, light })
+            .collect(),
+        foreground: night.foreground.map(|land| Foreground { top: 420, ..land }),
+        ..night
+    };
+
+    let stacked = stack(&night, FileType::Raw);
+
+    let land = (0..night.width).flat_map(|x| (440..800).map(move |y| (x, y)));
+    let sky = land.filter(|&(x, y)| !stacked.is_foreground(x, y)).count();
+    assert!(sky < 50, "{sky} points on the land count as sky");
 }
 
 /// In the light of a town, a mast is only a little darker than the sky, and noise blurs its border.
@@ -915,19 +1050,12 @@ fn street_lamps_are_not_holes() {
 /// ring the land is brighter still, so it is no hole.
 #[test]
 fn lamp_light_on_the_land_is_not_a_hole() {
-    /// How far it reaches, and how many pixels apart the small lamps are that it is made of.
-    const REACH: f64 = 35.0;
-    const STEP: f64 = 2.0;
-    let steps = || (-50..=50).map(|step| STEP * f64::from(step));
     let light_on_the_land = |(left, light): (f64, f64)| {
-        let points = steps().flat_map(|x| steps().map(move |y| (x, y)));
-        points.map(move |(x, y)| {
-            let light = light * (-(x * x + y * y) / (2.0 * REACH * REACH)).exp();
-            Lamp {
-                place: (left + x, 700.0 + y),
-                light: [0.5 * light, 0.6 * light, light],
-            }
-        })
+        light_around(
+            (left, 700.0),
+            35.0,
+            [0.5, 0.6, 1.0].map(|part| part * light),
+        )
     };
     let night = MadeUpSequence {
         lamps: [(200.0, 0.02), (600.0, 0.05), (1000.0, 0.15)]
