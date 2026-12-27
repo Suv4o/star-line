@@ -553,7 +553,8 @@ fn without_thin_things(
     /// darker is looked for.
     const DARKER: [f32; 3] = [0.15, 0.25, 0.4];
     /// Where there is more noise, the first step isn't smaller than this many times the noise, or than the second one.
-    const NOISE: f32 = 4.0;
+    /// With 4, leaves that move in the wind hid nearly twice as much light of the trails.
+    const NOISE: f32 = 7.0;
     /// A border is sharp where it is so much darker than the sky right beside it, as a part of the sky's light. Clouds
     /// are softer.
     const EDGE: f32 = 0.1;
