@@ -619,6 +619,42 @@ fn windows_stay_open_in_a_noisy_night() {
     }
 }
 
+/// In the light of a town, a mast is only a little darker than the sky, and noise blurs its border.
+#[test]
+fn bright_masts_stay_intact_in_a_noisy_night() {
+    const MASTS: [(u32, u32); 4] = [(200, 8), (450, 12), (700, 16), (950, 20)];
+    let mast = |(x, wide)| Wall {
+        columns: x..x + wide,
+        rows: 250..620,
+        hole: None,
+    };
+    let night = noisy_night_with(MASTS.map(mast).to_vec());
+    let sky = night.sky;
+    let night = MadeUpSequence {
+        frames: 30,
+        foreground: night.foreground.map(|land| Foreground {
+            light: sky.map(|light| 0.72 * light),
+            ..land
+        }),
+        ..night
+    };
+
+    let stacked = stack(&night, FileType::Raw);
+
+    for (left, wide) in MASTS {
+        let points = (left + 2..left + wide - 2).flat_map(|x| (260..610).map(move |y| (x, y)));
+        let missing = points
+            .clone()
+            .filter(|&(x, y)| !stacked.is_foreground(x, y))
+            .count();
+        let all = points.count();
+        assert!(
+            20 * missing < all,
+            "{missing} of {all} points of the mast at {left} are missing"
+        );
+    }
+}
+
 /// Between the glows of two towns, the sky is darker than on both sides. A mast that stands there is still darker.
 #[test]
 fn dark_sky_beside_a_mast_is_sky() {
