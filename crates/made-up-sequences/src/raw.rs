@@ -11,7 +11,7 @@ use crate::photo::{Photo, field, text, tiff};
 use crate::random::Random;
 
 /// The camera that takes the photos. Only RAW files show more of it than its maker and model.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Camera {
     pub maker: &'static str,
     pub model: &'static str,

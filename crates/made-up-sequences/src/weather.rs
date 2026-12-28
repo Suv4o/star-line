@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 /// Daylight that is left when the sequence starts.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Dusk {
     /// The linear light it adds to the bottom of the first frame, where the horizon is. At the top it is a
     /// quarter of that. The sky is white where it reaches 1.
@@ -16,7 +16,7 @@ pub struct Dusk {
 const DRIFT: f64 = 45.0;
 
 /// Clouds that drift over the picture. They hide the stars behind them and glow a little themselves.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Clouds {
     /// The frames that they are in.
     pub frames: Range<u32>,
@@ -27,7 +27,7 @@ pub struct Clouds {
 }
 
 /// A part of the sky's glow that fades slowly on all sides, such as that of a town or a piece of the Milky Way.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Glow {
     /// Its middle when the first frame starts.
     pub place: (f64, f64),
@@ -37,6 +37,17 @@ pub struct Glow {
     pub light: [f64; 3],
     /// Whether it turns with the stars. Only for a sequence without a [`View`](crate::View).
     pub turns: bool,
+}
+
+/// A glow that moves or changes from frame to frame, such as that of the moon, or of a town below thin clouds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MovingGlow {
+    /// How it is in the first frame, at full strength.
+    pub glow: Glow,
+    /// How far it moves from one frame to the next, in pixels to the right and down.
+    pub step: (f64, f64),
+    /// How strong it is in each frame. After the last one it is gone.
+    pub strengths: Vec<f64>,
 }
 
 impl Dusk {
@@ -68,6 +79,22 @@ impl Glow {
                 *value += left * glow;
             }
         }
+    }
+}
+
+impl MovingGlow {
+    pub(crate) fn add_to(&self, light: &mut [[f64; 3]], width: u32, frame: u32) {
+        let Some(strength) = self.strengths.get(frame as usize) else {
+            return;
+        };
+        let glow = Glow {
+            light: self.glow.light.map(|light| strength * light),
+            ..self.glow
+        };
+        let (right, down) = self.step;
+        let moved = f64::from(frame);
+        let place = (glow.place.0 + moved * right, glow.place.1 + moved * down);
+        glow.add_to(light, width, place);
     }
 }
 

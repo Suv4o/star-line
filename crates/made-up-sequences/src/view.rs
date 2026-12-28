@@ -2,7 +2,7 @@
 //! lens shows.
 
 /// Where the camera looks, and through which lens.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct View {
     /// The direction of the sky's northern pole, as the camera sees it: how far to the right, how far down and
     /// how far ahead. Only the direction counts. In the south that pole is behind the camera or below it, and
@@ -11,7 +11,7 @@ pub struct View {
     pub lens: Lens,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lens {
     pub projection: Projection,
     /// In pixels.
@@ -24,7 +24,7 @@ pub struct Lens {
 }
 
 /// A turn of the camera, as the stars show it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rotation {
     /// How far to the right, down and ahead it points, as the camera sees it. Only the direction counts.
     pub axis: [f64; 3],

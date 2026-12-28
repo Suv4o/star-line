@@ -13,6 +13,7 @@
 //! What only changes the details, such as a wrong clock, needs no field: use [`MadeUpSequence::write_with`].
 
 mod details;
+mod painted_land;
 mod photo;
 mod random;
 mod raw;
@@ -25,12 +26,13 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 pub use details::Details;
+pub use painted_land::{LightOnLand, PaintedLand};
 pub use photo::FileType;
 use photo::Photo;
 pub use random::Random;
 pub use raw::{Camera, Mosaic, Turned};
 pub use view::{Lens, Projection, Rotation, View};
-pub use weather::{Clouds, Dusk, Glow};
+pub use weather::{Clouds, Dusk, Glow, MovingGlow};
 
 /// The time the sky takes to turn around once.
 const SIDEREAL_DAY_SECONDS: f64 = 86_164.090_5;
@@ -39,7 +41,7 @@ const SIDEREAL_DAY_SECONDS: f64 = 86_164.090_5;
 const STAR_SPREAD: f64 = 0.9;
 
 /// One star, placed by its distance and direction from the pole.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Star {
     /// Distance from the pole, in pixels. If the sequence has a [`View`], it is in degrees from the northern
     /// pole, up to 180.
@@ -74,7 +76,7 @@ impl Star {
 }
 
 /// The land below the sky. It hides the stars behind it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Foreground {
     /// The first row of the picture that belongs to it.
     pub top: u32,
@@ -95,7 +97,7 @@ impl Foreground {
 }
 
 /// The sea in front of the sky. It has the sky's light, so only its waves tell the two apart.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sea {
     /// The first row of the picture that belongs to it.
     pub top: u32,
@@ -124,7 +126,7 @@ impl Sea {
 }
 
 /// Something with straight sides that stands on the land, such as a wall or a mast. It has the light of the land.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Wall {
     pub columns: Range<u32>,
     pub rows: Range<u32>,
@@ -143,7 +145,7 @@ impl Wall {
 }
 
 /// A spot of light that stays where it is, such as a street lamp far away.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lamp {
     pub place: (f64, f64),
     /// Its linear light at the centre.
@@ -151,7 +153,7 @@ pub struct Lamp {
 }
 
 /// How sensitive the camera is, as its settings say and as it really is.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sensitivity {
     pub iso: Option<u32>,
     pub aperture: Option<f64>,
@@ -162,7 +164,7 @@ pub struct Sensitivity {
 
 /// The settings for one made-up sequence. Positions are in pixels from the centre of the top-left
 /// pixel, and light is linear, from 0 (black) to 1 (white).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MadeUpSequence {
     pub width: u32,
     pub height: u32,
@@ -177,6 +179,7 @@ pub struct MadeUpSequence {
     /// The first frame after the moon rises, and the linear light that it adds to the whole sky.
     pub moon: Option<(u32, [f64; 3])>,
     pub glows: Vec<Glow>,
+    pub moving_glows: Vec<MovingGlow>,
     pub clouds: Vec<Clouds>,
     /// How much darker than the rest the sky is right above the land, as a part of its light. It fades slowly from
     /// 60 pixels above. Without a foreground there is none.
@@ -185,6 +188,8 @@ pub struct MadeUpSequence {
     pub foreground: Option<Foreground>,
     /// What stands on the foreground, if there is one.
     pub walls: Vec<Wall>,
+    /// Painted land. It hides the sea and the foreground behind it.
+    pub painted_land: Option<PaintedLand>,
     /// The frames in which a torch or a car lights up the foreground, with all its leaves and stones.
     pub lit_frames: Vec<u32>,
     /// How much light the darkest and the brightest leaf send back then.
@@ -250,11 +255,13 @@ impl Default for MadeUpSequence {
             dusk: None,
             moon: None,
             glows: Vec::new(),
+            moving_glows: Vec::new(),
             clouds: Vec::new(),
             haze: 0.0,
             sea: None,
             foreground: None,
             walls: Vec::new(),
+            painted_land: None,
             lit_frames: Vec::new(),
             lit_by: (0.0, 0.4),
             lamps: Vec::new(),
@@ -440,6 +447,9 @@ impl MadeUpSequence {
             };
             glow.add_to(&mut light, self.width, place);
         }
+        for glow in &self.moving_glows {
+            glow.add_to(&mut light, self.width, frame);
+        }
         for clouds in &self.clouds {
             if clouds.frames.contains(&frame) {
                 clouds.draw_over(&mut light, self.width, frame);
@@ -467,6 +477,9 @@ impl MadeUpSequence {
             if self.lit_frames.contains(&frame) {
                 self.light_up(&mut light[first..]);
             }
+        }
+        if let Some(painted_land) = &self.painted_land {
+            painted_land.draw_over(&mut light, frame);
         }
         if self.lamps_lit.is_empty() || self.lamps_lit.contains(&frame) {
             for lamp in &self.lamps {

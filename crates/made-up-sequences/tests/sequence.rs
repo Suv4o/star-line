@@ -2,7 +2,10 @@ use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
 
-use made_up_sequences::{FileType, Lens, MadeUpSequence, Projection, Rotation, Star, View};
+use made_up_sequences::{
+    FileType, Glow, Lens, LightOnLand, MadeUpSequence, MovingGlow, PaintedLand, Projection, Random,
+    Rotation, Star, View,
+};
 
 /// Two frames, a quarter of a sidereal day (21,541 s) apart, with one star 40 px right of the pole.
 fn quarter_turn() -> MadeUpSequence {
@@ -254,4 +257,123 @@ fn glitter_is_somewhere_else_in_each_frame() {
         [true, false, false, true]
     );
     assert_ne!(brightest_point(&files[1]), brightest_point(&files[2]));
+}
+
+#[test]
+fn painted_land_has_soft_borders_masts_that_taper_and_rough_patches() {
+    const LAND: [f64; 3] = [0.1; 3];
+    let new = || PaintedLand::new(400, 100);
+    let hidden =
+        |land: &PaintedLand, row: usize| -> f32 { land.hides()[row * 400..][..400].iter().sum() };
+
+    let mut soft = new();
+    soft.paint(LAND, 20.0, |x, _| x - 200.0);
+    let at = |x: usize| soft.hides()[50 * 400 + x];
+    assert_eq!([at(180), at(200), at(220)], [1.0, 0.5, 0.0]);
+    assert!((at(195) - 0.75).abs() < 1e-6, "it is {}", at(195));
+
+    let mut mast = new();
+    mast.stick(LAND, (200.0, 99.0), (200.0, 0.0), (20.0, 2.0));
+    let widths = [90, 10].map(|row| hidden(&mast, row));
+    assert!(
+        (widths[0] - 18.4).abs() < 0.5 && (widths[1] - 3.8).abs() < 0.5,
+        "{widths:?}"
+    );
+
+    let light_of = |by: f64| {
+        let mut land = new();
+        land.paint(LAND, 1.0, |_, _| -9.0);
+        land.roughen(by, 10.0, &mut Random::new(1));
+        let night = MadeUpSequence {
+            width: 400,
+            height: 100,
+            stars: Vec::new(),
+            painted_land: Some(land),
+            ..quarter_turn()
+        };
+        let light = night.light(0);
+        let off = light.iter().map(|light| (light[0] / LAND[0]).ln().powi(2));
+        (off.sum::<f64>() / light.len() as f64).sqrt()
+    };
+    assert!(light_of(0.0) < 1e-6);
+    let spread = light_of(0.2);
+    assert!(
+        (0.1..0.2).contains(&spread),
+        "smooth patches spread a little less: {spread}"
+    );
+}
+
+/// The land is half as bright as the sky: a hill from row 200 on, a leaning mast on it, and a window in the hill.
+#[test]
+fn painted_land_hides_the_sky_except_in_its_windows() {
+    const LAND: [f64; 3] = [0.1, 0.05, 0.025];
+    let mut night = MadeUpSequence {
+        width: 320,
+        height: 300,
+        stars: Vec::new(),
+        sky: [0.2, 0.1, 0.05],
+        ..quarter_turn()
+    };
+    let (width, height) = (night.width, night.height);
+    let mut painted_land = PaintedLand::new(width, height);
+    painted_land.paint(LAND, 1.0, |_, y| 200.0 - y);
+    painted_land.stick(LAND, (100.0, 205.0), (140.0, 100.0), (6.0, 6.0));
+    // The borders are at 200 and, at the round tip of the mast, at 97. There, just half of the sky is hidden.
+    assert_eq!([50.0, 140.0].map(|x| painted_land.top_at(x)), [201.0, 98.0]);
+    painted_land.cut(|x, y| (x - 280.0).hypot(y - 240.0) - 10.0);
+    // A torch lights up its left side in the second frame, and a lamp its right side in both.
+    painted_land.lights.push(LightOnLand {
+        frames: vec![1],
+        place: (20.0, 240.0),
+        reach: 10.0,
+        light: LAND,
+    });
+    painted_land.light_up((200.0, 240.0), 10.0, LAND);
+    night.painted_land = Some(painted_land);
+
+    let places = [
+        ("sky", (50, 150), [2.0, 2.0]),
+        ("beside the mast", (110, 150), [2.0, 2.0]),
+        ("mast", (120, 152), [1.0, 1.0]),
+        ("window", (280, 240), [2.0, 2.0]),
+        ("hill", (250, 280), [1.0, 1.0]),
+        ("torch", (20, 240), [1.0, 2.0]),
+        ("lamp", (200, 240), [2.0, 2.0]),
+    ];
+    for (what, (x, y), times) in places {
+        let light = [0, 1].map(|frame| night.light(frame)[(y * width + x) as usize]);
+        for (light, times) in light.iter().zip(times) {
+            let is_right = |colour: usize| (light[colour] / LAND[colour] - times).abs() < 1e-4;
+            assert!(
+                (0..3).all(is_right),
+                "{what} is {light:?}, not {times} times {LAND:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_glow_can_move_and_change() {
+    let night = MadeUpSequence {
+        stars: Vec::new(),
+        sky: [0.0; 3],
+        frames: 3,
+        moving_glows: vec![MovingGlow {
+            glow: Glow {
+                place: (20.0, 30.0),
+                reach: (10.0, 10.0),
+                light: [0.4, 0.2, 0.1],
+                turns: false,
+            },
+            step: (80.0, 40.0),
+            strengths: vec![1.0, 0.5],
+        }],
+        ..quarter_turn()
+    };
+    let light = |frame: u32, x: u32, y: u32| night.light(frame)[(y * night.width + x) as usize];
+    assert_eq!(light(0, 20, 30), [0.4, 0.2, 0.1]);
+    assert_eq!(light(1, 100, 70), [0.2, 0.1, 0.05]);
+    let left = light(1, 20, 30);
+    assert!(left.iter().all(|light| *light < 1e-6), "it has moved on");
+    assert_eq!(light(2, 100, 70), [0.0; 3], "it is gone");
 }
