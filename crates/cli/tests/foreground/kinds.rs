@@ -2,7 +2,7 @@
 
 use std::f64::consts::{FRAC_PI_2, TAU};
 
-use made_up_sequences::{LightOnLand, MovingGlow};
+use made_up_sequences::{Clouds, LightOnLand, MovingGlow};
 
 use super::*;
 
@@ -171,6 +171,36 @@ pub const KINDS: &[Kind<RandomNight>] = &[
         what: "the moon rises, and the photographer changes the ISO",
         tested: Tested::Always,
         change: moonrise,
+    },
+    Kind {
+        name: "notches",
+        what: "deep notches in the land, and a sky that is brighter in some frames",
+        tested: KNOWN_LIMIT,
+        change: notches,
+    },
+    Kind {
+        name: "bright-windows",
+        what: "windows deep inside a ruin, and a sky that is brighter in some frames",
+        tested: KNOWN_LIMIT,
+        change: bright_windows,
+    },
+    Kind {
+        name: "pale-ruin",
+        what: "the same in walls that are about as bright as the sky",
+        tested: KNOWN_LIMIT,
+        change: pale_ruin,
+    },
+    Kind {
+        name: "moonlit-clouds",
+        what: "clouds that pass after the moon has risen",
+        tested: KNOWN_LIMIT,
+        change: moonlit_clouds,
+    },
+    Kind {
+        name: "hazy-clouds",
+        what: "such clouds between towers, where haze makes the sky darker or brighter",
+        tested: KNOWN_LIMIT,
+        change: hazy_clouds,
     },
     Kind {
         name: "everything",
@@ -483,9 +513,14 @@ fn windows(night: &mut RandomNight, random: &mut Random) {
 }
 
 fn ruin(night: &mut RandomNight, random: &mut Random) {
+    ruin_as_bright(night, 0.15..0.5, random);
+}
+
+/// `light` is that of the walls, as parts of the sky's.
+fn ruin_as_bright(night: &mut RandomNight, light: Range<f64>, random: &mut Random) {
     let (x, half) = (random.between(450.0, 750.0), random.between(230.0, 400.0));
     let height = random.between(250.0, 400.0);
-    let own = night.like_the_sky(random.between(0.15, 0.5));
+    let own = night.like_the_sky(random.between(light.start, light.end));
     let land = night.build_wall(x, half, height, own);
     for number in 0..5 {
         let side = -0.7 + 0.35 * f64::from(number) + random.between(-0.05, 0.05);
@@ -848,15 +883,119 @@ fn settings(night: &mut RandomNight, random: &mut Random) {
     another_iso(night, random);
 }
 
-fn moonrise(night: &mut RandomNight, random: &mut Random) {
+/// The first frame with the moon, and its light: at least so many times that of the sky.
+fn moon_that_rises(night: &mut RandomNight, least: f64, random: &mut Random) -> (u32, [f64; 3]) {
     let frames = night.sequence.frames;
     let first = frames / 4 + random.below(frames / 2);
-    let times = random.between(0.5, 4.0);
-    night.sequence.moon = Some((first, night.like_the_sky(times)));
+    let times = random.between(least, 4.0);
     night.say(format!(
         "the moon rises at {first}, {times:.1} times the sky"
     ));
+    (first, night.like_the_sky(times))
+}
+
+fn moonrise(night: &mut RandomNight, random: &mut Random) {
+    let (first, light) = moon_that_rises(night, 0.5, random);
+    night.sequence.moon = Some((first, light));
     change_iso(night, first + 1, random.one_of(&[0.25, 0.5]));
+}
+
+/// The dusk, or the moon. The photographer changes the ISO a few frames after it has risen, or not at all. Its light is the
+/// same everywhere, or strongest on one side of the picture.
+fn brighter_sky(night: &mut RandomNight, random: &mut Random) {
+    if random.happens(0.3) {
+        return dusk(night, random);
+    }
+    let (first, light) = moon_that_rises(night, 0.2, random);
+    if random.happens(0.5) {
+        change_iso(night, first + 1 + random.below(4), 0.5);
+    }
+    if random.happens(0.5) {
+        night.sequence.moon = Some((first, light));
+        return;
+    }
+    let (side, reach) = (random.one_of(&[0.0, WIDTH]), random.between(300.0, 900.0));
+    let glow = Glow {
+        place: (side, 400.0),
+        reach: (reach, 2000.0),
+        light,
+        turns: false,
+    };
+    let glow = MovingGlow::of_the_moon(glow, first, night.sequence.frames);
+    night.sequence.moving_glows.push(glow);
+    night.say(format!("at {side:.0}, reaches {reach:.0}"));
+}
+
+fn notches(night: &mut RandomNight, random: &mut Random) {
+    for number in 0..5 {
+        let x = 120.0 + 240.0 * f64::from(number) + random.between(-60.0, 60.0);
+        let (half, depth) = (random.between(4.0, 25.0), random.between(20.0, 120.0));
+        let top = night.top_of_land(x);
+        let is_narrower = random.happens(0.5);
+        night.land().cut(|right, down| {
+            let depth_left = 1.0 - (down - top) / depth;
+            let half_there = if is_narrower { half * depth_left } else { half };
+            ((right - x).abs() - half_there).max(down - top - depth)
+        });
+        night.say(format!(
+            "notch at {x:.0},{top:.0}, {:.0} x {depth:.0}",
+            2.0 * half
+        ));
+    }
+    brighter_sky(night, random);
+}
+
+fn bright_windows(night: &mut RandomNight, random: &mut Random) {
+    ruin(night, random);
+    brighter_sky(night, random);
+}
+
+/// The moon is so bright that only stars are added to the picture, so none of the clouds may show in it.
+fn moonlit_clouds(night: &mut RandomNight, random: &mut Random) {
+    let (moon, light) = moon_that_rises(night, 2.0, random);
+    night.sequence.moon = Some((moon, light));
+    let first = moon + random.below(night.sequence.frames - moon);
+    let frames = first..first + 1 + random.below(6);
+    let (cover, times) = (random.between(0.15, 0.5), random.between(1.0, 2.5));
+    night.say(format!(
+        "clouds in {frames:?} cover {cover:.2} of the sky, {times:.1} times as bright"
+    ));
+    let bright_sky = std::array::from_fn(|n| night.sequence.sky[n] + light[n]);
+    night.sequence.clouds.push(Clouds {
+        frames,
+        cover,
+        light: bright_sky.map(|light| times * light),
+    });
+}
+
+fn hazy_clouds(night: &mut RandomNight, random: &mut Random) {
+    for number in 0..random.below(4) {
+        let x = 200.0 + 270.0 * f64::from(number) + random.between(-60.0, 60.0);
+        let (half, height) = (random.between(15.0, 70.0), random.between(60.0, 250.0));
+        let light = night.like_the_sky(random.between(0.2, 0.6));
+        night.build_wall(x, half, height, light);
+    }
+    let brighter = if random.happens(0.5) {
+        random.between(-0.7, -0.2)
+    } else {
+        random.between(0.3, 2.0)
+    };
+    let (row, reach) = (night.top_of_land(600.0), random.between(20.0, 60.0));
+    night.sequence.glows.push(Glow {
+        place: (600.0, row),
+        reach: (5000.0, reach),
+        light: night.like_the_sky(brighter),
+        turns: false,
+    });
+    night.say(format!(
+        "haze at row {row:.0} reaches {reach:.0}, {brighter:.1} times the sky brighter"
+    ));
+    moonlit_clouds(night, random);
+}
+
+fn pale_ruin(night: &mut RandomNight, random: &mut Random) {
+    ruin_as_bright(night, 0.8..1.2, random);
+    brighter_sky(night, random);
 }
 
 fn another_iso(night: &mut RandomNight, random: &mut Random) {

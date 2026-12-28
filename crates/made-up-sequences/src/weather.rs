@@ -50,6 +50,19 @@ pub struct MovingGlow {
     pub strengths: Vec<f64>,
 }
 
+impl MovingGlow {
+    /// The light of a moon that rises in a frame and stays, stronger in one part of the sky than in others. For one that
+    /// is the same everywhere, see [`MadeUpSequence::moon`](crate::MadeUpSequence::moon).
+    pub fn of_the_moon(glow: Glow, first: u32, frames: u32) -> Self {
+        let strengths = (0..frames).map(|frame| if frame < first { 0.0 } else { 1.0 });
+        Self {
+            glow,
+            step: (0.0, 0.0),
+            strengths: strengths.collect(),
+        }
+    }
+}
+
 impl Dusk {
     pub(crate) fn add_to(&self, light: &mut [[f64; 3]], width: u32, frame: u32) {
         let left = 0.5_f64.powf(f64::from(frame) / self.halves_after);

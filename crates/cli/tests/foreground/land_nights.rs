@@ -76,6 +76,9 @@ impl Truth {
             sea: night.sea.map(|sea| Sea { waves: 0.0, ..sea }),
             ..night.clone()
         };
+        // A glow that comes and stays is the moon, and the night sky is taken without it.
+        let rises = |glow: &MovingGlow| glow.strengths[0] == 0.0 && glow.strengths.is_sorted();
+        still.moving_glows.retain(|glow| !rises(glow));
         let painted_land = still.painted_land.as_mut().unwrap();
         painted_land.lights.clear();
         let hides = painted_land.hides().to_vec();
@@ -93,7 +96,7 @@ impl Truth {
         let last = night.frames - 1;
         let first = night.dusk.as_ref().map_or(0, |_| night.frames / 2);
         const LOOKS: u32 = 8;
-        let looks = match (&night.dusk, night.moving_glows.is_empty()) {
+        let looks = match (&night.dusk, still.moving_glows.is_empty()) {
             (None, true) => 0..=0,
             _ => 0..=LOOKS,
         };
@@ -852,6 +855,11 @@ fn a_changing_sky_may_have_only_the_light_it_had() {
     let below_the_glow = [night.light(4)[place(100)], night.light(0)[place(100)]];
     assert_eq!(most_and_least(&night, 100), below_the_glow);
     assert_eq!(most_and_least(&night, 1100), still, "far from the glow");
+
+    // If it comes and stays, it is the moon that has risen. The night sky is taken without it.
+    night.moving_glows = vec![MovingGlow::of_the_moon(glow, 4, 10)];
+    let before = [night.light(0)[place(100)]; 2];
+    assert_eq!(most_and_least(&night, 100), before);
 
     // The night sky is taken from the darker half of a dusk.
     night.moving_glows.clear();
