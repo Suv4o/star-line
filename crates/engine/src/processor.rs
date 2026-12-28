@@ -158,3 +158,10 @@ pub(crate) fn average([red, green, blue, weight]: [f32; 4], night: [f32; 3]) -> 
 pub(crate) fn brightness([red, green, blue]: [f32; 3]) -> f32 {
     0.2126 * red + 0.7152 * green + 0.0722 * blue
 }
+
+/// How light is compared: by how many times brighter one place is than another. In nearly black places, noise alone
+/// changes it many times over, so a small part of what is `usual` in the sky is added.
+pub(crate) fn logarithm(usual: f32) -> impl Fn(f32) -> f32 {
+    let faint = 0.02 * usual.max(1e-6);
+    move |light| (light.max(0.0) + faint).ln()
+}

@@ -206,12 +206,17 @@ impl<const N: usize> Coarse<N> {
         })
     }
 
+    /// The point in the middle of a square.
+    pub fn middle(&self, square: usize) -> (usize, usize) {
+        let middle = |place: usize| place * self.size + self.size / 2;
+        (middle(square % self.across), middle(square / self.across))
+    }
+
     /// Other values for the same squares, from the number of each and the point in its middle.
     pub fn map_places<const M: usize>(
         &self,
         mut value: impl FnMut(usize, usize, usize) -> [f32; M],
     ) -> Coarse<M> {
-        let middle = |square: usize| square * self.size + self.size / 2;
         let squares = 0..self.values.len();
         Coarse {
             across: self.across,
@@ -219,11 +224,8 @@ impl<const N: usize> Coarse<N> {
             size: self.size,
             values: squares
                 .map(|square| {
-                    value(
-                        square,
-                        middle(square % self.across),
-                        middle(square / self.across),
-                    )
+                    let (x, y) = self.middle(square);
+                    value(square, x, y)
                 })
                 .collect(),
         }

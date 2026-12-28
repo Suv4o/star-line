@@ -19,9 +19,10 @@ use serde::Serialize;
 use crate::balance::ForegroundShare;
 use crate::coarse::Coarse;
 use crate::cut::Costs;
+use crate::grid::Grid;
 use crate::known_stars::PieceOfTrail;
 use crate::photo::Frame;
-use crate::processor::brightness;
+use crate::processor::{brightness, logarithm};
 use crate::sky_model::median;
 use crate::{Picture, glow, stars};
 
@@ -29,6 +30,21 @@ use crate::{Picture, glow, stars};
 const CELL: usize = 2;
 const CELLS: usize = 4;
 const SQUARE: usize = CELLS * CELL;
+
+impl Grid {
+    fn of_cells<const N: usize>(squares: &Coarse<N>) -> Self {
+        Self {
+            across: squares.across * CELLS,
+            down: squares.down * CELLS,
+            size: CELL,
+        }
+    }
+
+    /// The square that a cell is in.
+    fn of_cell(&self, x: usize, y: usize) -> usize {
+        y / CELLS * self.across + x / CELLS
+    }
+}
 
 /// An edge has to be so many times as strong as what usually changes from one place to the next in the sky.
 const STRONGER: f32 = 6.0;
@@ -95,11 +111,7 @@ impl Glimpse {
     ) -> Self {
         let light = glow::light_in_squares::<SQUARE>(frame);
         let grid = Grid::of_cells(&light);
-        let mut starry: Vec<_> = (pieces.iter())
-            .flat_map(|&piece| grid.along(piece))
-            .collect();
-        starry.sort_unstable();
-        starry.dedup();
+        let starry = grid.passed_by(pieces);
         // The light of a star would hide what is behind it.
         let squares = Grid::of(&light);
         let mut has_star = vec![false; light.values.len()];
@@ -329,13 +341,6 @@ fn without_bright_islands(
         is_sky[square] = true;
     }
     is_sky
-}
-
-/// How light is compared: by how many times brighter one place is than another. In nearly black places, noise alone
-/// changes it many times over, so a small part of what is `usual` in the sky is added.
-fn logarithm(usual: f32) -> impl Fn(f32) -> f32 {
-    let faint = 0.02 * usual.max(1e-6);
-    move |light| (light.max(0.0) + faint).ln()
 }
 
 /// The light of the picture in each cell.
@@ -808,138 +813,6 @@ fn nearest(grid: &Grid, is_good: impl Fn(usize) -> bool, value: impl Fn(usize) -
         }
     };
     (0..grid.places()).into_par_iter().map(average).collect()
-}
-
-/// Places in rows and columns.
-struct Grid {
-    across: usize,
-    down: usize,
-    /// How many points wide and high each is.
-    size: usize,
-}
-
-impl Grid {
-    fn of<const N: usize>(squares: &Coarse<N>) -> Self {
-        Self {
-            across: squares.across,
-            down: squares.down,
-            size: squares.size,
-        }
-    }
-
-    fn of_cells<const N: usize>(squares: &Coarse<N>) -> Self {
-        Self {
-            across: squares.across * CELLS,
-            down: squares.down * CELLS,
-            size: CELL,
-        }
-    }
-
-    fn places(&self) -> usize {
-        self.across * self.down
-    }
-
-    fn place(&self, number: usize) -> (usize, usize) {
-        (number % self.across, number / self.across)
-    }
-
-    /// The square that a cell is in.
-    fn of_cell(&self, x: usize, y: usize) -> usize {
-        y / CELLS * self.across + x / CELLS
-    }
-
-    /// Those at most so many columns and rows away.
-    fn around(&self, x: usize, y: usize, away: usize) -> impl Iterator<Item = usize> + use<> {
-        let across = self.across;
-        let columns = x.saturating_sub(away)..(x + away + 1).min(across);
-        let rows = y.saturating_sub(away)..(y + away + 1).min(self.down);
-        rows.flat_map(move |row| columns.clone().map(move |column| row * across + column))
-    }
-
-    /// The place so many columns to the right and so many rows down, if it is inside the picture.
-    fn step(&self, place: usize, right: isize, down: isize) -> Option<usize> {
-        let (x, y) = self.place(place);
-        let [x, y] = [x.checked_add_signed(right)?, y.checked_add_signed(down)?];
-        (x < self.across && y < self.down).then(|| y * self.across + x)
-    }
-
-    /// How much a value changes between two neighbours, apart from what it changes by on both sides of them too. Smooth
-    /// light, such as the glow of a town, goes on changing there. Beside an edge, nothing does.
-    fn sudden_change(&self, plane: &[f32], a: usize, b: usize) -> f32 {
-        /// Over how many steps the change on each side is measured.
-        const STEPS: isize = 3;
-        let [from, to] = [a, b].map(|place| self.place(place));
-        let right = to.0 as isize - from.0 as isize;
-        let down = to.1 as isize - from.1 as isize;
-        let at = |steps: isize| Some(plane[self.step(a, steps * right, steps * down)?]);
-        let change = plane[b] - plane[a];
-        // From the first number of steps on, in the direction of the second. Nobody knows what is outside the picture.
-        let beside = |first: isize, way: isize| {
-            let far = |steps: isize| Some((steps, at(first + way * steps)?));
-            let (steps, far) = (1..=STEPS).rev().find_map(far)?;
-            Some((far - at(first)?) * way as f32 * change.signum() / steps as f32)
-        };
-        let goes_on = match (beside(-1, -1), beside(2, 1)) {
-            (Some(before), Some(after)) => before.min(after),
-            (before, after) => before.or(after).unwrap_or(0.0),
-        };
-        (change.abs() - goes_on.max(0.0)).max(0.0)
-    }
-
-    /// Those at most two columns and rows away from any of a group. Many come up more than once.
-    fn beside(&self, group: &[usize]) -> impl Iterator<Item = usize> {
-        group.iter().flat_map(|&place| {
-            let (x, y) = self.place(place);
-            self.around(x, y, 2)
-        })
-    }
-
-    /// Those that a line between two points passes. Some can come up twice.
-    fn along(&self, [from, to]: PieceOfTrail) -> impl Iterator<Item = u32> + use<> {
-        let length = (to[0] - from[0]).hypot(to[1] - from[1]);
-        let steps = length.ceil().max(1.0) as usize;
-        let (across, down, size) = (self.across, self.down, self.size as f64);
-        (0..steps).filter_map(move |step| {
-            let share = (step as f64 + 0.5) / steps as f64;
-            let place = [0, 1].map(|side| from[side] + share * (to[side] - from[side]) + 0.5);
-            let [column, row] = place.map(|side| (side / size).floor());
-            let is_inside =
-                column >= 0.0 && row >= 0.0 && column < across as f64 && row < down as f64;
-            is_inside.then(|| row as u32 * across as u32 + column as u32)
-        })
-    }
-
-    /// All places in those groups that `fits` chooses. Places in a group touch each other, at a corner too.
-    fn in_groups(
-        &self,
-        is_in: impl Fn(usize) -> bool,
-        fits: impl Fn(&[usize]) -> bool,
-    ) -> Vec<usize> {
-        let mut chosen = Vec::new();
-        let mut open: Vec<_> = (0..self.places()).map(is_in).collect();
-        let mut group = Vec::new();
-        for first in 0..self.places() {
-            if !std::mem::take(&mut open[first]) {
-                continue;
-            }
-            group.clear();
-            group.push(first);
-            let mut done = 0;
-            while done < group.len() {
-                let (x, y) = self.place(group[done]);
-                done += 1;
-                for near in self.around(x, y, 1) {
-                    if std::mem::take(&mut open[near]) {
-                        group.push(near);
-                    }
-                }
-            }
-            if fits(&group) {
-                chosen.extend_from_slice(&group);
-            }
-        }
-        chosen
-    }
 }
 
 /// Sums over whole rectangles, however large they are.
