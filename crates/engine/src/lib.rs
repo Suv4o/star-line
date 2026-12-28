@@ -2,6 +2,7 @@
 //! in, and a [`Picture`] and a [`Report`] come out. [`Tiles`] are what a window needs to show the picture.
 
 mod balance;
+mod closest_sky;
 mod coarse;
 mod cut;
 mod cut_off;

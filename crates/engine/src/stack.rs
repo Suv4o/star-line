@@ -4,6 +4,7 @@ use std::time::Instant;
 use serde::Serialize;
 
 use crate::balance::{self, Balance, ForegroundShare, Look, Share};
+use crate::closest_sky::ClosestSky;
 use crate::coarse::Coarse;
 use crate::graphics_card::GraphicsCard;
 use crate::names::file_name;
@@ -277,10 +278,15 @@ fn run(
     let pieces = measure(&mut seconds.following_the_stars, || {
         Some(known_stars.as_ref()?.pieces_of_trails(reader.turn()))
     });
+    let closest_sky = measure(&mut seconds.following_the_stars, || {
+        ClosestSky::find(night_glow.as_ref()?, pieces.as_ref()?)
+    });
     let measured = |number, frame: Frame| {
         let glow = balance.map(|_| glow::measure(&frame));
         let share = match balance.zip(glow.as_ref()).zip(night_glow.as_ref()) {
-            Some(((balance, glow), night)) => balance.of_frame(number, glow, night),
+            Some(((balance, glow), night)) => {
+                balance.of_frame(number, glow, night, closest_sky.as_ref())
+            }
             None => balance::plain(),
         };
         // Without a sky model nobody knows which spots are stars, so all count that can hardly be anything else.

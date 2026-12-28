@@ -6,13 +6,17 @@
 //!    if they collected enough light to show it.
 //! 3. From every frame, that night sky is taken away with the frame's own glow in place of the usual one. What is
 //!    left is the light of the stars, and of whatever else wasn't there all the time.
+//!    Beside the land, in windows and in notches, the light of the land hides what the sky does. The closest square
+//!    that shows only sky tells it.
 //! 4. Of that, the brightest is kept. Where a frame is noisier than the night, as at dusk, only spots that look
-//!    like stars count, because its noise would win everywhere else.
+//!    like stars count, because its noise would win everywhere else. Deep in the land, in windows and notches, other
+//!    light counts too, but less.
 //!
 //! The foreground is the average of all frames, each only where the land is as dark as in the night.
 
 use libraw::Turn;
 
+use crate::closest_sky::ClosestSky;
 use crate::coarse::Coarse;
 use crate::exposure::Exposures;
 use crate::known_stars::{FrameSpots, KnownStars, Spots};
@@ -212,17 +216,31 @@ impl<'a> Balance<'a> {
     }
 
     /// What a frame adds to the trails. `glows` are its own, and `night_glows` those of the night sky.
-    pub fn of_frame(&self, frame: usize, glows: &Coarse<3>, night_glows: &Coarse<3>) -> Share {
-        /// A frame counts everywhere if it is at most so many times as noisy as the night.
+    /// `closest_sky` is `None` if no star shows where the sky is.
+    pub fn of_frame(
+        &self,
+        frame: usize,
+        glows: &Coarse<3>,
+        night_glows: &Coarse<3>,
+        closest_sky: Option<&ClosestSky>,
+    ) -> Share {
+        /// In open sky, all of a frame counts if it is at most so many times as noisy as the night.
         const CALM: f32 = 1.2;
         /// Noise that is a smaller part of the night's light than this can't be seen in it.
         const SEEN: f32 = 0.02;
-        /// From here on, only its stars count.
+        /// From so many times the noise on, only its stars count in open sky.
         const NOISY: f32 = 1.6;
+        /// So many steps from the sky, a square is deep in the land, where the sky only shows in windows and notches.
+        /// With fewer, clouds and ships that pass right above the skyline would be in the picture. With more, trails
+        /// would end where they get into a notch.
+        const DEEP: usize = 4;
         let (times, noise) = (&self.times[frame], &self.looks[frame].noise);
-        glows.map_places(|square, x, y| {
-            let of_trails =
-                (self.trails_times[frame].as_ref()).map_or(1.0, |times| times.at(x, y)[0]);
+        let change = |square: usize| {
+            brightness(glows.values[square]) * times - brightness(night_glows.values[square])
+        };
+        // A share that goes by the light of one square, so many steps away if it isn't the share's own.
+        let with_light_of = |square: usize, of_trails: f32, steps: Option<usize>| {
+            let (x, y) = glows.middle(square);
             let night_glow = night_glows.values[square];
             let brighter = times_as_bright(glows.values[square], *times, night_glow);
             let ([noise], [night_noise]) = (noise.at(x, y), self.night_noise.at(x, y));
@@ -231,23 +249,29 @@ impl<'a> Balance<'a> {
             let noisier = (noise * times + unseen) / (night_noise + unseen);
             // The noise of light grows with its square root.
             let noisier = of_trails * noisier.max(brighter.max(0.0).sqrt());
-            let only_stars = ((noisier - CALM) / (NOISY - CALM)).clamp(0.0, 1.0);
+            let in_open_sky = ((noisier - CALM) / (NOISY - CALM)).clamp(0.0, 1.0);
+            // Beside the land, stronger noise than the night's would stay: `finish.rs` measures it in squares that are
+            // larger than a window. So the noisier light is, the less it counts, as when measurements are averaged.
+            let beside_the_land = 1.0 - 1.0 / noisier.max(1.0).powi(2);
+            let only_stars = match steps {
+                None => in_open_sky,
+                Some(..DEEP) => in_open_sky.max(beside_the_land),
+                // Many stars aren't recognised there. If only those counted that are, trails would have gaps.
+                Some(DEEP..) => beside_the_land,
+            };
             // On land, all details are as many times as bright as their surroundings. In the sky there is nothing but
             // some faint starlight, which was in the night's frames. It is laid below the trails again just once.
             let night = 1.0 + (1.0 - only_stars) * (brighter.clamp(0.0, NOISY * NOISY) - 1.0);
             // Stars are in the sky. Close to the land, squares are half land, and some of a bright dusk would be left
             // around the stars there. The sky is what changed the most since the night: snow or a lit house can be
             // brighter, but they always are.
-            let change = |&square: &usize| {
-                brightness(glows.values[square]) * times - brightness(night_glows.values[square])
-            };
             let of_sky = (glows.around_an_edge(square, brightness))
-                .max_by(|a, b| change(a).total_cmp(&change(b)))
+                .max_by(|a, b| change(*a).total_cmp(&change(*b)))
                 .unwrap_or(square);
             let taken = |square: usize, colour: usize| {
                 glows.values[square][colour] * times - night * night_glows.values[square][colour]
             };
-            let amounts = Amounts {
+            Amounts {
                 frame: of_trails * times,
                 glow: std::array::from_fn(|colour| {
                     let [own, of_sky] = [square, of_sky].map(|square| taken(square, colour));
@@ -255,6 +279,18 @@ impl<'a> Balance<'a> {
                 }),
                 night: of_trails * night,
                 only_stars,
+            }
+        };
+        glows.map_places(|square, x, y| {
+            let of_trails =
+                (self.trails_times[frame].as_ref()).map_or(1.0, |times| times.at(x, y)[0]);
+            // If the land changed more than the sky, something lit it up. Its light would be left if only the sky's was
+            // taken away.
+            let sky = closest_sky.and_then(|closest| closest.of(square));
+            let sky = sky.filter(|&(sky, _)| change(sky) > change(square));
+            let amounts = match sky {
+                Some((sky, steps)) => with_light_of(sky, of_trails, Some(steps)),
+                None => with_light_of(square, of_trails, None),
             };
             amounts.values()
         })
