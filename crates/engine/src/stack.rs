@@ -274,6 +274,9 @@ fn run(
         }
     }
     let known_stars = balance.and_then(Balance::known_stars);
+    let pieces = measure(&mut seconds.following_the_stars, || {
+        Some(known_stars.as_ref()?.pieces_of_trails(reader.turn()))
+    });
     let measured = |number, frame: Frame| {
         let glow = balance.map(|_| glow::measure(&frame));
         let share = match balance.zip(glow.as_ref()).zip(night_glow.as_ref()) {
@@ -289,11 +292,10 @@ fn run(
             .filter(|_| balance::needs_stars(&share))
             .map(|_| stars::places(&frame, reader.turn(), is_star));
         let foreground = balance.zip(glow).zip(night_glow.as_ref());
-        let foreground = foreground.zip(known_stars.as_ref());
-        let foreground = foreground.map(|(((balance, glow), night), known_stars)| {
+        let foreground = foreground.zip(pieces.as_ref());
+        let foreground = foreground.map(|(((balance, glow), night), pieces)| {
             let share = balance.of_foreground(number, &glow, night);
-            let lines = known_stars.lines(number);
-            let glimpse = Glimpse::of(&frame, &glow, &share, lines, reader.turn());
+            let glimpse = Glimpse::of(&frame, &glow, &share, &pieces[number]);
             (share, glimpse)
         });
         (frame, share, stars, foreground)
