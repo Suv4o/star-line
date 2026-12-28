@@ -11,7 +11,8 @@ Star Line is a free, open-source desktop app for macOS, Windows and Linux that t
 - `crates/made-up-sequences/`: draws test sequences with a known right answer.
 - `scripts/check.sh`: every check in one command. Go by its last line.
 - `scripts/plant-mistakes.sh`: plants mistakes in the engine and lists those that no test notices.
-- `scripts/random-nights.sh`: draws nights with many faults at once, and lists those where the sky model is wrong and the report doesn't say so.
+- `scripts/random-nights.sh`: draws nights with many faults at once (`sky`) or with all kinds of land (`land`), lists those that come out wrong, and fails if one is worse than with an older version.
+- `scripts/one-colour.sh`: lists Rust tests that look at a single colour, as far as it can tell from how they are written. `scripts/check.sh` runs it.
 - `scripts/red-first.sh`: lists the new tests that pass with an older version too.
 - `CODING_STANDARDS.md`: the rules code review checks.
 - `CONTRIBUTING.md`: how to build and test, the workflow, test images, and branch/commit/PR conventions.
@@ -24,12 +25,13 @@ Star Line is a free, open-source desktop app for macOS, Windows and Linux that t
 `/grill-with-docs` → `/to-spec` → `/to-tickets` → `/implement` → `/mattpocock-skills:code-review` → `/retro`; `/research` for investigations, `/prototype` for throwaway POCs.
 
 - Claude Code also has a built-in `/code-review`. Whenever a skill calls for `code-review`, invoke `mattpocock-skills:code-review`.
-- Before that review, run `scripts/red-first.sh main`. Sharpen each test that it lists until it fails there, or say in the PR what it guards.
-- In that review, have the spec reviewer run the command and try to break each acceptance criterion. Then have it plant one mistake for each criterion in a copy of the repo, and report every mistake that `scripts/check.sh` doesn't catch. For the engine, `scripts/plant-mistakes.sh` does most of this by itself: run it on the files that the ticket changes.
-- When fixing the review's findings changes what the app does, have a reviewer try to break those fixes too: `git diff <last reviewed commit>`. Have it plant again the mistakes that went unnoticed.
-- The round ends when a review finds nothing new. If commits come after the last review, the PR names them and says that nobody reviewed them.
-- After a change to how stars are found or how the sky is measured, stack every real night with the version before it too, and look at the places that differ the most. Some faults show only there.
-- When a review finds a second fault of the same kind, write down the rule that both break. Test that rule with random made-up input before you fix single cases: for the sky model with `scripts/random-nights.sh`, to which you add a kind of night that has the fault, and for anything else as `a_wrong_order_is_never_called_certain` does.
+- Before every review, also one of fixes, all of `scripts/check.sh` passes. Before the first, run `scripts/red-first.sh main` too. Sharpen each test that it lists until it fails there, or say in the PR what it guards.
+- In the first review, have the spec reviewer run the command and try to break each acceptance criterion. Then have it plant one mistake for each criterion in a copy of the repo, and report every mistake that `scripts/check.sh` doesn't catch. For the engine, `scripts/plant-mistakes.sh` does most of this by itself: run it on the files that the ticket changes.
+- When fixing the review's findings changes what the app does, have a reviewer try to break those fixes too: `git diff <last reviewed commit>`. Have it plant again the mistakes that went unnoticed. After two such reviews, show the user what they found and let them decide whether to go on.
+- The round ends when every acceptance criterion holds, every finding is fixed or a known limit, and `scripts/random-nights.sh` finds no night that is worse than with `main` or with the last reviewed commit (`sky all 10` and `land all 10`, for changes that can reach them). A fault that `main` has too can stay as a known limit: a line in the PR and, for the sky and the land, a kind of night in `kinds.rs`. If a few nights get worse and many better, or the branch causes a fault that only rarer nights show, show the user how it looks and how rare it is, and let them decide.
+- Fixes during the review are new commits, and reviewers judge only the code. Once the round has ended, tidy the commits once, without changing the code. Then the Rust tests pass on every commit (`git rebase --exec 'cargo test --workspace' main`) and all of `scripts/check.sh` on the last, and one reviewer reads the commits and their messages. If the code changes after the last review, the PR names those commits and says that nobody reviewed them.
+- After a change to how stars are found, how the sky is measured, or how the land is found and averaged, stack every real night with the version before it too, and look at the places that differ the most. Give the reviewers those pictures. Some faults show only there.
+- When a review finds a second fault of the same kind, write down the rule that both break. Test that rule with random made-up input before you fix single cases: for the sky model and the land with `scripts/random-nights.sh`, to which you add a kind of night that has the fault, and for anything else as `a_wrong_order_is_never_called_certain` does.
 - Agent instructions live in `AGENTS.md`; `CLAUDE.md` only imports it. Edit `AGENTS.md`.
 
 ## Agent skills
