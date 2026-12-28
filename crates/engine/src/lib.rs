@@ -13,6 +13,7 @@ mod exposure;
 mod finish;
 mod glow;
 mod graphics_card;
+mod grid;
 mod known_stars;
 mod least_squares;
 mod lens;
