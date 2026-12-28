@@ -8,7 +8,8 @@ cd "$(dirname "$0")/.."
 
 # With Perl, because awk and grep understand patterns differently on macOS and Linux. This knows the usual ways to pick a
 # colour, not all of them.
-found=$(find crates/*/tests -name '*.rs' -exec perl -0777 -ne '
+# Through xargs, because find on Linux takes every {} in the Perl text for its own.
+found=$(find crates/*/tests -name '*.rs' -print0 | xargs -0 perl -0777 -ne '
   BEGIN {
     $inside = qr/(?:[^()]|\((?:[^()]|\([^()]*\))*\))*/;
     $one = qr/
@@ -32,7 +33,7 @@ found=$(find crates/*/tests -name '*.rs' -exec perl -0777 -ne '
     my $number = 1 + ($before =~ tr/\n//);
     print "$ARGV:$number: $line\n" if !$seen{"$ARGV:$number"}++;
   }
-' {} +)
+')
 if [[ -n $found ]]; then
   echo "$found"
   echo "These look at a single colour. Compare all three, or say why one is enough: // one colour: <why>"
