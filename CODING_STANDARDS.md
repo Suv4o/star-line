@@ -38,8 +38,8 @@ Code review checks a change against these rules. `cargo fmt` and `cargo clippy` 
 - Test the page in a browser with the stand-in engine (`crates/app/page/tests/`), and by what the screen shows. Whether the window, the page and the real engine work together is checked by starting the app (`crates/app/tests/start_up.rs`).
 - Expected values come from somewhere other than the code under test: a known star position, a number worked out by hand, or the spec.
 - Prefer made-up sequences, which run anywhere. Tests on real sequences read `STAR_LINE_TEST_DATA` and skip cleanly without it.
-- Tests check final colours, not brightness alone.
-- When a change loosens a limit, in a test or in the engine, the comment next to it or the pull request says what was measured to justify it.
+- Tests check final colours, not brightness alone. `scripts/one-colour.sh` finds most of those that don't.
+- When a change loosens a limit, in a test or in the engine, the pull request says what was measured to justify it. The comment next to the limit says what goes wrong on either side of it. Measured numbers stay out of comments, because the next change makes them wrong.
 - A new test that waits for something, such as the window or the page, has passed 20 times in a row while every core was busy. The pull request says so.
 - A passing test is not enough for image processing: look at the result too, as `CONTRIBUTING.md` describes.
 
