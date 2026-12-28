@@ -1079,7 +1079,7 @@ fn the_moon_leaves_only_trails_in_windows_and_gaps() {
     };
     // Close to such a moon, the sky is much brighter than on the other side of the picture.
     let with_a_moon_at = |x| MadeUpSequence {
-        moving_glows: vec![MovingGlow::of_the_moon(
+        moving_glows: vec![MovingGlow::that_stays(
             Glow {
                 place: (x, 400.0),
                 reach: (300.0, 2000.0),
@@ -1189,7 +1189,7 @@ fn the_low_moon_leaves_no_bright_rim_in_an_arch() {
         turns: false,
     };
     let night = MadeUpSequence {
-        moving_glows: vec![MovingGlow::of_the_moon(moon, 10, night.frames)],
+        moving_glows: vec![MovingGlow::that_stays(moon, 10, night.frames)],
         ..night
     };
 

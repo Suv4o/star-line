@@ -203,6 +203,12 @@ pub const KINDS: &[Kind<RandomNight>] = &[
         change: hazy_clouds,
     },
     Kind {
+        name: "ship",
+        what: "a ship that passes behind walls after the moon has risen",
+        tested: KNOWN_LIMIT,
+        change: ship,
+    },
+    Kind {
         name: "everything",
         what: "several of these at once",
         tested: KNOWN_LIMIT,
@@ -887,11 +893,20 @@ fn settings(night: &mut RandomNight, random: &mut Random) {
 fn moon_that_rises(night: &mut RandomNight, least: f64, random: &mut Random) -> (u32, [f64; 3]) {
     let frames = night.sequence.frames;
     let first = frames / 4 + random.below(frames / 2);
+    (first, light_of_the_moon(night, first, least, random))
+}
+
+fn light_of_the_moon(
+    night: &mut RandomNight,
+    first: u32,
+    least: f64,
+    random: &mut Random,
+) -> [f64; 3] {
     let times = random.between(least, 4.0);
     night.say(format!(
         "the moon rises at {first}, {times:.1} times the sky"
     ));
-    (first, night.like_the_sky(times))
+    night.like_the_sky(times)
 }
 
 fn moonrise(night: &mut RandomNight, random: &mut Random) {
@@ -921,7 +936,7 @@ fn brighter_sky(night: &mut RandomNight, random: &mut Random) {
         light,
         turns: false,
     };
-    let glow = MovingGlow::of_the_moon(glow, first, night.sequence.frames);
+    let glow = MovingGlow::that_stays(glow, first, night.sequence.frames);
     night.sequence.moving_glows.push(glow);
     night.say(format!("at {side:.0}, reaches {reach:.0}"));
 }
@@ -991,6 +1006,45 @@ fn hazy_clouds(night: &mut RandomNight, random: &mut Random) {
         "haze at row {row:.0} reaches {reach:.0}, {brighter:.1} times the sky brighter"
     ));
     moonlit_clouds(night, random);
+}
+
+fn ship(night: &mut RandomNight, random: &mut Random) {
+    let horizon = random.between(500.0, 650.0);
+    let light = night.like_the_sky(random.between(0.2, 0.5));
+    let mut land = PaintedLand::new(1200, 800);
+    land.paint(light, 1.0, |_, y| horizon - y);
+    night.sequence.painted_land = Some(land);
+    night.say(format!("a level horizon at row {horizon:.0}"));
+    let mut left = 0.0;
+    while left < WIDTH {
+        let (half, height) = (random.between(15.0, 60.0), random.between(60.0, 200.0));
+        night.build_wall(left + half, half, height, light);
+        left += 2.0 * half + random.between(60.0, 250.0);
+    }
+
+    // The night sky comes from the darker half of the frames. The moon rises after that half and is bright, so only
+    // stars are added from then on, and none of the ship may show.
+    let half = night.sequence.frames / 2;
+    let moon = half + 1 + random.below(half / 2);
+    night.sequence.moon = Some((moon, light_of_the_moon(night, moon, 2.0, random)));
+    let (start, step) = (random.between(-50.0, 400.0), random.between(10.0, 40.0));
+    let (above, times) = (random.between(5.0, 8.0), random.between(20.0, 60.0));
+    // It shines from moonrise to the end, so the judge leaves it out like the moon.
+    let mut lamps = MovingGlow::that_stays(
+        Glow {
+            place: (start - step * f64::from(moon), horizon - above),
+            reach: (12.0, random.between(1.2, 2.5)),
+            light: night.lamp_light(times),
+            turns: false,
+        },
+        moon,
+        night.sequence.frames,
+    );
+    lamps.step = (step, 0.0);
+    night.sequence.moving_glows.push(lamps);
+    night.say(format!(
+        "a ship from {start:.0}, {step:.0} further in each frame, {above:.0} above the horizon, {times:.0} times the sky"
+    ));
 }
 
 fn pale_ruin(night: &mut RandomNight, random: &mut Random) {
