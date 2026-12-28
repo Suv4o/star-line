@@ -9,8 +9,8 @@ use std::thread;
 
 use image::{ImageBuffer, Rgb};
 use made_up_sequences::{
-    Camera, Dusk, FileType, Foreground, Glow, Lamp, MadeUpSequence, Random, Sea, Sensitivity, Star,
-    Turned, Wall,
+    Camera, Clouds, Dusk, FileType, Foreground, Glow, Lamp, LightOnLand, MadeUpSequence,
+    MovingGlow, PaintedLand, Random, Sea, Sensitivity, Star, Turned, Wall,
 };
 use serde_json::{Value, json};
 
@@ -39,6 +39,22 @@ fn noisy() -> Camera {
         noise: 15.0,
         noise_of_light: 90_000.0,
         ..Default::default()
+    }
+}
+
+/// All points in some columns and rows.
+fn points(columns: Range<u32>, rows: Range<u32>) -> impl Iterator<Item = (u32, u32)> {
+    columns.flat_map(move |x| rows.clone().map(move |y| (x, y)))
+}
+
+/// Where a point of the sensor is in the upright picture.
+fn upright(night: &MadeUpSequence, turned: Turned, (x, y): (u32, u32)) -> (u32, u32) {
+    let [last_x, last_y] = [night.width - 1, night.height - 1];
+    match turned {
+        Turned::No => (x, y),
+        Turned::Left => (y, last_x - x),
+        Turned::Right => (last_y - y, x),
+        Turned::UpsideDown => (last_x - x, last_y - y),
     }
 }
 
@@ -85,6 +101,16 @@ impl Stacked {
         self.picture.get_pixel(x, y).0.map(to_light)
     }
 
+    /// The middle light of some points. Of many in the sky, that one is never on a star.
+    fn middle_light(&self, points: impl Iterator<Item = (u32, u32)>) -> [f64; 3] {
+        let light: Vec<_> = points.map(|(x, y)| self.light(x, y)).collect();
+        std::array::from_fn(|colour| {
+            let mut light: Vec<_> = light.iter().map(|light| light[colour]).collect();
+            light.sort_by(f64::total_cmp);
+            light[light.len() / 2]
+        })
+    }
+
     fn is_foreground(&self, x: u32, y: u32) -> bool {
         let [stack, tinted] =
             [&self.picture, &self.skyline].map(|picture| picture.get_pixel(x, y).0);
@@ -93,7 +119,7 @@ impl Stacked {
 
     /// How many points of some rows count as foreground.
     fn foreground_in(&self, rows: Range<u32>) -> usize {
-        let points = (0..self.picture.width()).flat_map(|x| rows.clone().map(move |y| (x, y)));
+        let points = points(0..self.picture.width(), rows);
         points.filter(|&(x, y)| self.is_foreground(x, y)).count()
     }
 
@@ -106,7 +132,7 @@ impl Stacked {
     /// How many points of a window count as foreground. Its border doesn't count.
     fn closed_in(&self, columns: Range<u32>, rows: Range<u32>) -> usize {
         let inside = |all: Range<u32>| all.start + 5..all.end - 5;
-        let points = inside(columns).flat_map(|x| inside(rows.clone()).map(move |y| (x, y)));
+        let points = points(inside(columns), inside(rows));
         points.filter(|&(x, y)| self.is_foreground(x, y)).count()
     }
 }
@@ -216,19 +242,13 @@ fn the_skyline_is_found_in_pictures_that_were_turned() {
 
         let stacked = stack(&night, FileType::Raw);
 
-        let [last_x, last_y] = [night.width - 1, night.height - 1];
-        for (x, y) in (0..=last_x).flat_map(|x| (0..=last_y).map(move |y| (x, y))) {
+        for (x, y) in points(0..night.width, 0..night.height) {
             // Everything from here down is land. How far its rocks reach above that differs from place to place.
             let is_land = y > LAND.top + 3;
             if !is_land && y + 63 > LAND.top {
                 continue;
             }
-            let (column, row) = match turned {
-                Turned::No => (x, y),
-                Turned::Left => (y, last_x - x),
-                Turned::Right => (last_y - y, x),
-                Turned::UpsideDown => (last_x - x, last_y - y),
-            };
+            let (column, row) = upright(&night, turned, (x, y));
             let found = stacked.is_foreground(column, row);
             assert_eq!(found, is_land, "{turned:?}: ({x}, {y}) on the sensor");
         }
@@ -533,11 +553,14 @@ fn nearly_black_land_keeps_its_colours_when_the_settings_change() {
 /// right above the land it has to look like it does far away.
 #[test]
 fn lit_land_leaves_no_halo_in_the_sky() {
-    // Once the land starts in the middle of a square in which the light is measured.
     let mut nights = nights_with_lit_land((0.0, 0.2));
-    let mut other = nights[0].clone();
-    other.foreground.as_mut().unwrap().top += 4;
-    nights.push(other);
+    // Once the land starts in the middle of a square in which the light is measured. In a long and a short night, it starts
+    // just below the top of one of the larger squares, in each of which other frames can make the night sky.
+    for (night, lower) in [(0, 4), (0, 20), (3, 28)] {
+        let mut other = nights[night].clone();
+        other.foreground.as_mut().unwrap().top += lower;
+        nights.push(other);
+    }
     for mut night in nights {
         night.camera = noisy();
         let land = night.foreground.as_mut().unwrap();
@@ -546,15 +569,7 @@ fn lit_land_leaves_no_halo_in_the_sky() {
 
         let stacked = stack(&night, FileType::Raw);
 
-        // The middle one of all points is never on a star.
-        let light = |rows: Range<u32>| -> [f64; 3] {
-            std::array::from_fn(|colour| {
-                let points = (0..night.width).flat_map(|x| rows.clone().map(move |y| (x, y)));
-                let mut light: Vec<_> = points.map(|(x, y)| stacked.light(x, y)[colour]).collect();
-                light.sort_by(f64::total_cmp);
-                light[light.len() / 2]
-            })
-        };
+        let light = |rows| stacked.middle_light(points(0..night.width, rows));
         let far_away = light(60..120);
         for rows in [top - 4..top - 1, top - 8..top - 4, top - 30..top - 8] {
             let light = light(rows.clone());
@@ -566,6 +581,156 @@ fn lit_land_leaves_no_halo_in_the_sky() {
                 night.frames
             );
         }
+    }
+}
+
+/// Once the sky is much brighter than at night, only stars are added to the picture. Clouds and ships that pass right
+/// above the skyline aren't, so the sky there looks as if nothing had passed.
+#[test]
+fn what_passes_above_the_skyline_leaves_nothing() {
+    const FRAMES: u32 = 24;
+    const MOON: u32 = 6;
+    let night = MadeUpSequence {
+        foreground: None,
+        frames: FRAMES,
+        ..noisy_night_with(Vec::new())
+    };
+    let like_the_sky = |times: f64| night.sky.map(|light| times * light);
+    let hills = |x: f64| 600.0 - 40.0 * (x / 130.0).sin().abs() - 12.0 * (x / 17.0).sin().abs();
+    let sea = |_: f64| 600.0;
+    let clouds = |frames, times| {
+        vec![Clouds {
+            frames,
+            cover: 0.35,
+            light: like_the_sky(times),
+        }]
+    };
+    let ship = MovingGlow {
+        glow: Glow {
+            place: (100.0, 597.0),
+            reach: (12.0, 1.2),
+            light: [0.25, 0.15, 0.2],
+            turns: false,
+        },
+        step: (24.0, 0.0),
+        strengths: (0..FRAMES)
+            .map(|frame| if frame < MOON { 0.0 } else { 1.0 })
+            .collect(),
+    };
+    let moon = Some((MOON, like_the_sky(3.0)));
+    // It makes the sky dark right above the hills.
+    let haze = Glow {
+        place: (600.0, 590.0),
+        reach: (5000.0, 40.0),
+        light: like_the_sky(-0.6),
+        turns: false,
+    };
+    let nights: [(&dyn Fn(f64) -> f64, MadeUpSequence); 4] = [
+        (
+            &hills,
+            MadeUpSequence {
+                moon,
+                clouds: clouds(12..18, 7.0),
+                ..night.clone()
+            },
+        ),
+        (
+            &hills,
+            MadeUpSequence {
+                glows: vec![haze],
+                moon,
+                clouds: clouds(12..18, 7.0),
+                ..night.clone()
+            },
+        ),
+        (
+            &hills,
+            MadeUpSequence {
+                dusk: Some(Dusk {
+                    light: like_the_sky(12.0),
+                    halves_after: 2.0,
+                }),
+                clouds: clouds(0..4, 13.0),
+                ..night.clone()
+            },
+        ),
+        (
+            &sea,
+            MadeUpSequence {
+                moon,
+                moving_glows: vec![ship],
+                ..night.clone()
+            },
+        ),
+    ];
+    for (top, mut night) in nights {
+        let mut land = PaintedLand::new(night.width, night.height);
+        land.paint(like_the_sky(0.3), 1.0, |x, y| top(x) - y);
+        night.painted_land = Some(land);
+
+        let calm = MadeUpSequence {
+            clouds: Vec::new(),
+            moving_glows: Vec::new(),
+            ..night.clone()
+        };
+
+        let [stacked, calm] = [night, calm].map(|night| stack(&night, FileType::Raw));
+
+        for first in (0..1200).step_by(40) {
+            for above in [2..6, 6..20] {
+                let [light, calm] = [&stacked, &calm].map(|stacked| {
+                    let points = points(first..first + 40, above.clone());
+                    stacked.middle_light(points.map(|(x, up)| (x, top(f64::from(x)) as u32 - up)))
+                });
+                let compared: [f64; 3] = std::array::from_fn(|n| light[n] / calm[n]);
+                assert!(
+                    compared.iter().all(|light| (0.75..1.35).contains(light)),
+                    "{above:?} points above the land at {first}, it is {compared:.2?} times as bright"
+                );
+            }
+        }
+    }
+}
+
+/// Along the edge of a hill, points are half sky and half land. The headlights on the hill leave no bright rim there, so
+/// each point has about the light that both have without them.
+#[test]
+fn lit_land_has_no_bright_rim() {
+    const HILL: f64 = 0.3;
+    let edge = |x: f64| 600.0 + 15.0 * (x / 40.0).sin();
+    let mut night = MadeUpSequence {
+        foreground: None,
+        frames: 8,
+        ..noisy_night_with(Vec::new())
+    };
+    let like_the_sky = |times: f64| night.sky.map(|light| times * light);
+    let mut land = PaintedLand::new(night.width, night.height);
+    land.paint(like_the_sky(HILL), 1.0, |x, y| edge(x) - y);
+    let hides = land.hides().to_vec();
+    land.lights = vec![LightOnLand {
+        frames: vec![0, 2, 3, 5, 6],
+        place: (600.0, 700.0),
+        reach: 1e6,
+        light: like_the_sky(3.0),
+    }];
+    night.painted_land = Some(land);
+
+    let stacked = stack(&night, FileType::Raw);
+
+    let below_the_edge = |down: i32| {
+        (0..night.width).map(move |x| (x, (edge(f64::from(x)).round() as i32 + down) as u32))
+    };
+    let sky = stacked.middle_light(below_the_edge(-100));
+    for down in -4..4 {
+        let light = stacked.middle_light(below_the_edge(down));
+        let compared: [f64; 3] = std::array::from_fn(|colour| light[colour] / sky[colour]);
+        let hidden = below_the_edge(down).map(|(x, y)| hides[(y * night.width + x) as usize]);
+        let hidden = f64::from(hidden.sum::<f32>()) / f64::from(night.width);
+        let drawn = 1.0 - hidden * (1.0 - HILL);
+        assert!(
+            compared.iter().all(|light| (light - drawn).abs() < 0.2),
+            "{down} points below the edge, it is {compared:.2?} times as bright as the sky, and not {drawn:.2}"
+        );
     }
 }
 
@@ -882,6 +1047,177 @@ fn windows_deep_inside_a_ruin_stay_open() {
     for (left, top) in WINDOWS {
         let closed = stacked.closed_in(left..left + SIZE, top..top + SIZE);
         assert_eq!(closed, 0, "points of the window at {left} are closed");
+    }
+}
+
+/// The moon rises, and in some nights the photographer changes the ISO after that. In a window of a ruin, and in a gap
+/// between its walls, the sky looks almost like it does above, where the moon's light is taken away. Only the noise is a
+/// little stronger there. A star that passes another window still leaves a trail after the moon has risen. One night is
+/// short with few stars, and the camera stood on its side.
+#[test]
+fn the_moon_leaves_only_trails_in_windows_and_gaps() {
+    const WINDOW: (Range<u32>, Range<u32>) = (400..430, 480..510);
+    const GAP: (Range<u32>, Range<u32>) = (600..620, 350..480);
+    const WINDOW_WITH_A_STAR: (Range<u32>, Range<u32>) = (800..830, 480..510);
+    let part = |columns, top, hole| Wall {
+        columns,
+        rows: top..620,
+        hole,
+    };
+    let night = noisy_night_with(vec![
+        part(150..WINDOW.0.start, GAP.1.start, None),
+        part(WINDOW.0, GAP.1.start, Some(WINDOW)),
+        part(WINDOW.0.end..GAP.0.start, GAP.1.start, None),
+        part(GAP.0, GAP.1.end, None),
+        part(GAP.0.end..WINDOW_WITH_A_STAR.0.start, GAP.1.start, None),
+        part(WINDOW_WITH_A_STAR.0, GAP.1.start, Some(WINDOW_WITH_A_STAR)),
+        part(WINDOW_WITH_A_STAR.0.end..1050, GAP.1.start, None),
+    ]);
+    let with_a_moon = |first, moon| MadeUpSequence {
+        moon: Some((first, night.sky.map(|light| moon * light))),
+        ..night.clone()
+    };
+    // Close to such a moon, the sky is much brighter than on the other side of the picture.
+    let with_a_moon_at = |x| MadeUpSequence {
+        moving_glows: vec![MovingGlow::of_the_moon(
+            Glow {
+                place: (x, 400.0),
+                reach: (300.0, 2000.0),
+                light: night.sky.map(|light| 3.0 * light),
+                turns: false,
+            },
+            20,
+            night.frames,
+        )],
+        ..night.clone()
+    };
+    let nights = [
+        MadeUpSequence {
+            later_sensitivity: vec![(21, with_iso(200, 0.25))],
+            ..with_a_moon(20, 3.0)
+        },
+        MadeUpSequence {
+            later_sensitivity: vec![(40, with_iso(200, 0.25))],
+            ..with_a_moon(20, 0.4)
+        },
+        // The ruin is brighter than the sky.
+        MadeUpSequence {
+            foreground: Some(Foreground {
+                light: night.sky.map(|light| 1.5 * light),
+                ..night.foreground.unwrap()
+            }),
+            ..with_a_moon(20, 0.4)
+        },
+        MadeUpSequence {
+            frames: 14,
+            stars: Star::all_over_the_sky(1500, 0.02, 1),
+            camera: Camera {
+                turned: vec![Turned::Left],
+                ..noisy()
+            },
+            ..with_a_moon(6, 3.0)
+        },
+        with_a_moon_at(0.0),
+        with_a_moon_at(1200.0),
+    ];
+    for mut night in nights {
+        // Of very many stars, the one that is closest to the middle of the window long after the moon has risen.
+        let later = night.middle(night.frames * 3 / 4);
+        let to_the_window = |star: &Star| {
+            let (x, y) = night.star_position(star, later);
+            (x - 815.0).hypot(y - 495.0)
+        };
+        let passing = Star {
+            colour: [1.0; 3],
+            ..*(Star::all_over_the_sky(200_000, 1.0, 2).iter())
+                .min_by(|a, b| to_the_window(a).total_cmp(&to_the_window(b)))
+                .unwrap()
+        };
+        night.stars.push(passing.clone());
+
+        let stacked = stack(&night, FileType::Raw);
+
+        let light = |columns, rows| {
+            let turned = night.camera.turned[0];
+            let points = points(columns, rows).map(|point| upright(&night, turned, point));
+            stacked.middle_light(points)
+        };
+        let compared = |columns: Range<u32>, rows, above: Range<u32>| {
+            let (light, above) = (light(columns, rows), light(above, 100..200));
+            std::array::from_fn::<_, 3, _>(|colour| light[colour] / above[colour])
+        };
+        let inside = |all: Range<u32>| all.start + 4..all.end - 4;
+        for (columns, rows) in [WINDOW, GAP] {
+            let light = compared(inside(columns.clone()), inside(rows), columns.clone());
+            assert!(
+                light.iter().all(|light| (0.9..1.3).contains(light)),
+                "of {} frames, the sky at {columns:?} is {light:.2?} times as bright as above",
+                night.frames
+            );
+        }
+        let (x, y) = night.star_position(&passing, later);
+        let [x, y] = [x, y].map(|side| side.round() as u32);
+        let trail = compared(x..x + 1, y..y + 1, WINDOW_WITH_A_STAR.0);
+        assert!(
+            trail.iter().all(|light| *light > 3.0),
+            "of {} frames, the trail in the window is only {trail:.2?} times as bright as the sky",
+            night.frames
+        );
+    }
+}
+
+/// The low moon makes the sky brighter close to the horizon than above the ruin. So the sky right below an arch and right
+/// beside its pillars needs the closest sky, which is below the arch too, and not the sky above.
+#[test]
+fn the_low_moon_leaves_no_bright_rim_in_an_arch() {
+    // Of each square along its top and its sides, only a quarter is sky.
+    const ARCH: (Range<u32>, Range<u32>) = (412..788, 364..600);
+    let part = |columns, hole| Wall {
+        columns,
+        rows: 200..620,
+        hole,
+    };
+    let night = noisy_night_with(vec![
+        part(0..ARCH.0.start, None),
+        part(ARCH.0, Some(ARCH)),
+        part(ARCH.0.end..1200, None),
+    ]);
+    let moon = Glow {
+        place: (600.0, 620.0),
+        reach: (5000.0, 180.0),
+        light: night.sky.map(|light| 1.2 * light),
+        turns: false,
+    };
+    let night = MadeUpSequence {
+        moving_glows: vec![MovingGlow::of_the_moon(moon, 10, night.frames)],
+        ..night
+    };
+
+    let stacked = stack(&night, FileType::Raw);
+
+    // Each place is compared with the sky further inside, close to the same height.
+    for (place, columns, rows, inside) in [
+        ("below the arch", 440..760, 365..370, (440..760, 420..500)),
+        (
+            "beside the left pillar",
+            413..418,
+            420..560,
+            (560..640, 420..560),
+        ),
+        (
+            "beside the right pillar",
+            782..787,
+            420..560,
+            (560..640, 420..560),
+        ),
+    ] {
+        let light = stacked.middle_light(points(columns, rows));
+        let inside = stacked.middle_light(points(inside.0, inside.1));
+        let compared: [f64; 3] = std::array::from_fn(|colour| light[colour] / inside[colour]);
+        assert!(
+            compared.iter().all(|light| (0.9..1.15).contains(light)),
+            "{place}, the sky is {compared:.2?} times as bright as further inside"
+        );
     }
 }
 

@@ -77,7 +77,8 @@ pub struct StepSeconds {
     /// Fetching the layers from the graphics card, finding the skyline, joining the layers and turning the picture
     /// upright.
     pub finishing: f64,
-    /// Finding out from the stars how the sky turned, and how much light each frame collected.
+    /// Finding out from the stars how the sky turned, how much light each frame collected, and which parts of the
+    /// picture show only sky.
     pub following_the_stars: f64,
 }
 
