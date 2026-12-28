@@ -15,6 +15,9 @@ use made_up_sequences::{
 use serde_json::{Value, json};
 
 mod command;
+#[path = "foreground/land_nights.rs"]
+mod land_nights;
+mod random_nights;
 mod srgb;
 mod tint;
 
@@ -84,7 +87,7 @@ impl Stacked {
 
     fn is_foreground(&self, x: u32, y: u32) -> bool {
         let [stack, tinted] =
-            [&self.picture, &self.skyline].map(|picture| picture.get_pixel(x, y).0[0]);
+            [&self.picture, &self.skyline].map(|picture| picture.get_pixel(x, y).0);
         is_tinted(stack, tinted)
     }
 

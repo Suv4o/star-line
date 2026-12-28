@@ -248,8 +248,7 @@ fn no_trail_of_the_plain_stack_is_missing() {
             }
 
             let tinted = open(&out.path().join("skyline.tif"));
-            let is_foreground =
-                |x, y| is_tinted(stack.get_pixel(x, y).0[0], tinted.get_pixel(x, y).0[0]);
+            let is_foreground = |x, y| is_tinted(stack.get_pixel(x, y).0, tinted.get_pixel(x, y).0);
             let light = lost_light::compare(&plain, &stack, &report["sky_model"], is_foreground);
 
             println!(

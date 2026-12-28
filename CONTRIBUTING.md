@@ -91,10 +91,18 @@ From the stars in the frames, the engine also works out the [sky model](GLOSSARY
 After changing how it is worked out, compare it with `main` on random nights with moved cameras, wrong clocks, clouds and more. The script lists every night with a wrong step that the report doesn't mention:
 
 ```bash
-scripts/random-nights.sh all 10 main
+scripts/random-nights.sh sky all 10 main
 ```
 
 Where the sky ends, the [skyline](GLOSSARY.md#picture) separates it from the foreground, which is an average of all dark frames. To check it by eye, add `--draw-skyline`. `skyline.tif` is then the same picture with the foreground tinted red.
+
+After changing how the land is found or averaged, compare that with `main` too, on random nights with masts, trees, windows, lamps, headlights, dusk and more. The script lists every night where the skyline is in the wrong place, where the sky or the foreground has the wrong light, or where trails are missing. It doesn't see noise, lines up to 3 points thick, very small windows that are closed, a skyline up to 3 points beside its place, or light and colours that are off by less than about a third in the sky or a quarter in the foreground, and in a night with a large known fault it can miss a new small one:
+
+```bash
+scripts/random-nights.sh land all 10 main
+```
+
+Both searches fail if a night is worse than with the older version.
 
 No photos at hand? Draw a made-up night first and stack that:
 

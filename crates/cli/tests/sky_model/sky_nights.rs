@@ -1,19 +1,15 @@
 //! Nights that are drawn at random but are the same in every run, to test the rule that every step between two
 //! frames is right in the report, or listed as unconfirmed.
 //!
-//! `cargo test` checks a few of them. `scripts/random-nights.sh` checks as many as you like, and can compare them with
+//! `cargo test` checks a few of them. `scripts/random-nights.sh sky` checks as many as you like, and can compare them with
 //! an older version.
 
-use std::env;
 use std::f64::consts::TAU;
-use std::fs::File;
-use std::path::PathBuf;
-use std::sync::Mutex;
 
 use super::*;
+use crate::random_nights::{self, Kind, Tested};
 
 mod kinds;
-use kinds::{KINDS, Kind, Tested};
 
 /// Everything about a night that can be wrong.
 struct RandomNight {
@@ -45,21 +41,6 @@ fn leave_out_stars_never_seen(night: &mut MadeUpSequence) {
 }
 
 impl RandomNight {
-    /// The same number always gives the same night.
-    fn draw(kind: &Kind, number: u32) -> Self {
-        // The kind counts too, or the first night of every kind would have the same sky and lens.
-        let seed = kind.name.bytes().fold(number, |seed, letter| {
-            seed.wrapping_mul(31).wrapping_add(u32::from(letter))
-        });
-        let mut random = Random::new(seed);
-        let mut night = Self::with_a_right_clock(kinds::clear_night(&mut random));
-        (kind.change)(&mut night, &mut random);
-        leave_out_stars_never_seen(&mut night.sequence);
-        // Nobody could tell a change of a few seconds from a camera that needed a little longer.
-        night.clock_changes.retain(|(_, by)| by.abs() > 5.0);
-        night
-    }
-
     fn with_a_right_clock(sequence: MadeUpSequence) -> Self {
         Self {
             sequence,
@@ -88,14 +69,56 @@ struct Judged {
     seconds: f64,
 }
 
-impl Judged {
-    fn is_worse_than(&self, before: &Judged) -> bool {
-        let has_lost_model = before.has_model && !self.has_model;
-        before.wrong.is_empty() && (has_lost_model || !self.wrong.is_empty())
+impl random_nights::Judged for Judged {
+    fn wrong(&self) -> &[String] {
+        &self.wrong
+    }
+
+    fn worse_than(&self, before: &Self) -> Option<String> {
+        if !before.wrong.is_empty() {
+            None
+        } else if !self.wrong.is_empty() {
+            Some("it was right before".to_owned())
+        } else {
+            let has_lost_model = before.has_model && !self.has_model;
+            has_lost_model.then(|| "it has no model any more".to_owned())
+        }
+    }
+
+    fn also(&self) -> Option<String> {
+        Some(format!("listed: {:?}", self.listed))
+    }
+
+    fn sum_up(all: &[&Self]) -> String {
+        let count = |is_so: fn(&Judged) -> bool| all.iter().filter(|night| is_so(night)).count();
+        format!(
+            "{} nights, {} wrong, {} with a model, {} certain, {} right steps listed, slowest {:.1} s",
+            all.len(),
+            count(|night| !night.wrong.is_empty()),
+            count(|night| night.has_model),
+            count(|night| night.has_model && night.listed.is_empty()),
+            all.iter()
+                .map(|night| night.right_but_listed)
+                .sum::<usize>(),
+            all.iter().map(|night| night.seconds).fold(0.0, f64::max),
+        )
     }
 }
 
-impl RandomNight {
+impl random_nights::Night for RandomNight {
+    const KINDS: &'static [Kind<Self>] = kinds::KINDS;
+    type Judged = Judged;
+
+    fn draw(kind: &Kind<Self>, number: u32) -> Self {
+        let mut random = kind.random(number);
+        let mut night = Self::with_a_right_clock(kinds::clear_night(&mut random));
+        (kind.change)(&mut night, &mut random);
+        leave_out_stars_never_seen(&mut night.sequence);
+        // Nobody could tell a change of a few seconds from a camera that needed a little longer.
+        night.clock_changes.retain(|(_, by)| by.abs() > 5.0);
+        night
+    }
+
     fn write(&self, folder: &Path) {
         let night = &self.sequence;
         let file_type = if night.camera.noise > 0.0 {
@@ -113,7 +136,6 @@ impl RandomNight {
         }
     }
 
-    /// Everything that makes it different from a clear night, in one line.
     fn describe(&self) -> String {
         let night = &self.sequence;
         let view = night.view.as_ref().unwrap();
@@ -192,32 +214,16 @@ impl RandomNight {
         said
     }
 
-    /// Stacks its photos with a `star-line` command and compares the report with what really happened.
-    fn judge(&self, photos: &Path, star_line: &Path) -> Judged {
+    fn judge(&self, photos: &Path, star_line: &Path) -> Result<Judged, String> {
         let out = tempfile::tempdir().unwrap();
-        let started = Instant::now();
-        let output = Command::new(star_line)
-            .args(["stack", "--on", "processor"])
-            .arg(photos)
-            .arg("--out")
-            .arg(out.path())
-            .env("RAYON_NUM_THREADS", "2") // because many of them run at once
-            .output()
-            .unwrap();
-        let seconds = started.elapsed().as_secs_f64();
-        let judged = if output.status.success() {
-            let report = fs::read_to_string(out.path().join("report.json")).unwrap();
-            self.compare(&serde_json::from_str(&report).unwrap())
-        } else {
-            let said = String::from_utf8_lossy(&output.stderr);
-            Judged {
-                wrong: vec![format!("the command failed: {said}")],
-                ..Default::default()
-            }
-        };
-        Judged { seconds, ..judged }
+        let seconds = random_nights::stack(star_line, &[], photos, out.path())?;
+        let report = fs::read_to_string(out.path().join("report.json")).unwrap();
+        let judged = self.compare(&serde_json::from_str(&report).unwrap());
+        Ok(Judged { seconds, ..judged })
     }
+}
 
+impl RandomNight {
     /// Compares a report with what really happened.
     fn compare(&self, report: &serde_json::Value) -> Judged {
         /// How far off stars may be without a word about it, if the time or the lens is wrong.
@@ -302,55 +308,16 @@ impl RandomNight {
     }
 }
 
-/// Does some work for each number, several at once: as many as `cargo test` runs tests at once.
-fn for_each(numbers: Range<u32>, work: impl Fn(u32) + Sync) {
-    let asked = env::var("RUST_TEST_THREADS").ok();
-    let asked = asked.and_then(|threads| threads.parse().ok());
-    let at_once = asked.unwrap_or_else(|| thread::available_parallelism().map_or(1, usize::from));
-    let next = AtomicU32::new(numbers.start);
-    thread::scope(|scope| {
-        for _ in 0..at_once {
-            scope.spawn(|| {
-                loop {
-                    let number = next.fetch_add(1, Ordering::Relaxed);
-                    if number >= numbers.end {
-                        return;
-                    }
-                    work(number);
-                }
-            });
-        }
-    });
-}
-
-/// One night of each kind that is always tested. `scripts/random-nights.sh` tries more.
+/// One night of each kind that is always tested. `scripts/random-nights.sh sky` tries more.
 #[test]
 fn a_wrong_step_is_never_called_right_on_random_nights() {
-    /// These nights are quick to stack, and most of them have a model without any doubt.
-    const NUMBER: u32 = 0;
-    let kinds: Vec<_> = KINDS
-        .iter()
-        .filter(|kind| kind.tested == Tested::Always)
-        .collect();
-    let certain = AtomicU32::new(0);
-    for_each(0..kinds.len() as u32, |place| {
-        let kind = kinds[place as usize];
-        let night = RandomNight::draw(kind, NUMBER);
-        let photos = tempfile::tempdir().unwrap();
-        night.write(photos.path());
-        let judged = night.judge(photos.path(), &command::path());
-        let what = night.describe();
-        assert!(
-            judged.wrong.is_empty(),
-            "{} {NUMBER}: {:?}\n{what}",
-            kind.name,
-            judged.wrong
-        );
-        let is_certain = judged.has_model && judged.listed.is_empty();
-        certain.fetch_add(u32::from(is_certain), Ordering::Relaxed);
-    });
-    // Otherwise this would pass without looking at any step.
-    let (certain, all) = (certain.into_inner(), kinds.len() as u32);
+    let all = random_nights::assert_nothing_is_wrong::<RandomNight>();
+
+    // These nights are quick to stack, and most of them have a model without any doubt. Otherwise this would pass
+    // without looking at any step.
+    let is_certain = |night: &&Judged| night.has_model && night.listed.is_empty();
+    let certain = all.iter().filter(is_certain).count();
+    let all = all.len();
     assert!(certain > all / 2, "only {certain} of {all} are certain");
 }
 
@@ -395,110 +362,9 @@ fn a_wrong_report_is_judged_wrong() {
     }
 }
 
-/// The wide search behind `scripts/random-nights.sh`, which sets the variables: the kind (or `all`) with the first
-/// number and the one after the last, an older command to compare with, and a folder to keep the photos in. Without
-/// a kind, it lists them.
+/// The wide search behind `scripts/random-nights.sh sky`.
 #[test]
 #[ignore = "for scripts/random-nights.sh"]
 fn search() {
-    let asked = env::var("RANDOM_NIGHTS").expect("scripts/random-nights.sh sets this");
-    let against = env::var_os("RANDOM_NIGHTS_AGAINST").map(PathBuf::from);
-    let kept = env::var_os("RANDOM_NIGHTS_KEPT").map(PathBuf::from);
-    let asked: Vec<_> = asked.split_whitespace().collect();
-    let [name, first, end] = asked[..] else {
-        for Kind { name, what, .. } in KINDS {
-            println!("{name:16} {what}");
-        }
-        return;
-    };
-    let numbers = first.parse().unwrap()..end.parse().unwrap();
-    let kinds: Vec<_> = KINDS
-        .iter()
-        .filter(|kind| name == "all" || name == kind.name)
-        .collect();
-    assert!(!kinds.is_empty(), "there is no kind of night called {name}");
-
-    // Two searches at once would slow each other down, also from two copies of the repo.
-    let lock = File::create(env::temp_dir().join("star-line-random-nights.lock")).unwrap();
-    if lock.try_lock().is_err() {
-        println!("Waiting until another search has finished");
-        lock.lock().unwrap();
-    }
-    let worse = AtomicU32::new(0);
-    let nights: Vec<_> = kinds
-        .iter()
-        .flat_map(|kind| numbers.clone().map(move |number| (*kind, number)))
-        .collect();
-    let judged = Mutex::new(Vec::new());
-    for_each(0..nights.len() as u32, |place| {
-        let (kind, number) = nights[place as usize];
-        let night = RandomNight::draw(kind, number);
-        let kind = kind.name;
-        let temporary = tempfile::tempdir().unwrap();
-        let photos = match &kept {
-            Some(kept) => kept.join(format!("{kind}-{number}")),
-            None => temporary.path().to_owned(),
-        };
-        fs::create_dir_all(&photos).unwrap();
-        night.write(&photos);
-        let now = night.judge(&photos, &command::path());
-        let before = against.as_ref().map(|older| night.judge(&photos, older));
-        let mut lines = Vec::new();
-        for (version, night) in [("now", Some(&now)), ("before", before.as_ref())] {
-            const SHOWN: usize = 4;
-            let wrong = night.map_or(&[][..], |night| &night.wrong);
-            for wrong in wrong.iter().take(SHOWN) {
-                lines.push(format!("    {version}: {wrong}"));
-            }
-            if wrong.len() > SHOWN {
-                let more = wrong.len() - SHOWN;
-                lines.push(format!("    {version}: and {more} more"));
-            }
-        }
-        if before
-            .as_ref()
-            .is_some_and(|before| now.is_worse_than(before))
-        {
-            worse.fetch_add(1, Ordering::Relaxed);
-            if !now.has_model {
-                lines.push("    now: no model any more".to_owned());
-            }
-        }
-        let mut judged = judged.lock().unwrap();
-        if !lines.is_empty() {
-            let (what, listed) = (night.describe(), &now.listed);
-            println!("{kind} {number}: {what}\n    listed: {listed:?}");
-            lines.iter().for_each(|line| println!("{line}"));
-        }
-        judged.push((kind, now, before));
-    });
-    let judged = judged.into_inner().unwrap();
-    for kind in kinds.iter().map(|kind| kind.name) {
-        let of_kind = judged.iter().filter(|(one, ..)| *one == kind);
-        let (now, before): (Vec<_>, Vec<_>) = of_kind
-            .map(|(_, now, before)| (now, before.as_ref()))
-            .unzip();
-        println!("{kind}: {}", sum_up(&now));
-        let before: Vec<_> = before.into_iter().flatten().collect();
-        if !before.is_empty() {
-            println!("{kind} before: {}", sum_up(&before));
-        }
-    }
-    let worse = worse.into_inner();
-    assert_eq!(worse, 0, "so many nights are worse than before");
-}
-
-fn sum_up(all: &[&Judged]) -> String {
-    let count = |is_so: fn(&Judged) -> bool| all.iter().filter(|night| is_so(night)).count();
-    format!(
-        "{} nights, {} wrong, {} with a model, {} certain, {} right steps listed, slowest {:.1} s",
-        all.len(),
-        count(|night| !night.wrong.is_empty()),
-        count(|night| night.has_model),
-        count(|night| night.has_model && night.listed.is_empty()),
-        all.iter()
-            .map(|night| night.right_but_listed)
-            .sum::<usize>(),
-        all.iter().map(|night| night.seconds).fold(0.0, f64::max),
-    )
+    random_nights::search::<RandomNight>();
 }

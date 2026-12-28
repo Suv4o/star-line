@@ -2,31 +2,18 @@
 
 use super::*;
 
-pub struct Kind {
-    pub name: &'static str,
-    /// What happens in its nights, for those who choose one.
-    pub what: &'static str,
-    pub tested: Tested,
-    /// Makes a clear night one of this kind.
-    pub change: fn(&mut RandomNight, &mut Random),
-}
+/// The stars alone can't always tell what happened there. A camera that rolls around the pole, for example, looks like a
+/// sky that turns.
+const KNOWN_LIMIT: Tested = Tested::OnlyInSearches("a few wrong steps aren't listed");
 
-/// Whether `cargo test` checks a night of this kind. `scripts/random-nights.sh` can check them all.
-#[derive(PartialEq)]
-pub enum Tested {
-    Always,
-    /// A wide search still finds a few wrong steps that aren't listed. The stars alone can't always tell what
-    /// happened there. A camera that rolls around the pole, for example, looks like a sky that turns.
-    KnownLimit,
-    /// Its nights have many frames, or so many stars that they take long to draw.
-    Slow,
-}
+/// They have many frames, or so many stars that they take long to draw.
+const SLOW: Tested = Tested::OnlyInSearches("slow");
 
-pub const KINDS: &[Kind] = &[
+pub const KINDS: &[Kind<RandomNight>] = &[
     Kind {
         name: "everything",
         what: "any lens and any trouble, several at once",
-        tested: Tested::KnownLimit,
+        tested: KNOWN_LIMIT,
         change: everything,
     },
     Kind {
@@ -56,7 +43,7 @@ pub const KINDS: &[Kind] = &[
     Kind {
         name: "hidden-pause",
         what: "the clock is set back by about as long as a pause",
-        tested: Tested::KnownLimit,
+        tested: KNOWN_LIMIT,
         change: hidden_pause,
     },
     Kind {
@@ -68,13 +55,13 @@ pub const KINDS: &[Kind] = &[
     Kind {
         name: "long-pause",
         what: "hours or days between two parts",
-        tested: Tested::KnownLimit,
+        tested: KNOWN_LIMIT,
         change: long_pause,
     },
     Kind {
         name: "few-frames",
         what: "3 to 9 frames",
-        tested: Tested::KnownLimit,
+        tested: KNOWN_LIMIT,
         change: few_frames,
     },
     Kind {
@@ -92,7 +79,7 @@ pub const KINDS: &[Kind] = &[
     Kind {
         name: "few-stars",
         what: "12 to 45 stars in the picture",
-        tested: Tested::KnownLimit,
+        tested: KNOWN_LIMIT,
         change: few_stars,
     },
     Kind {
@@ -110,13 +97,13 @@ pub const KINDS: &[Kind] = &[
     Kind {
         name: "murk",
         what: "a long night that ends in clouds, with spots that aren't stars",
-        tested: Tested::Slow,
+        tested: SLOW,
         change: murk,
     },
     Kind {
         name: "battery",
         what: "a pause, a clock that starts again, and a camera that was nudged",
-        tested: Tested::KnownLimit,
+        tested: KNOWN_LIMIT,
         change: battery,
     },
     Kind {
@@ -128,7 +115,7 @@ pub const KINDS: &[Kind] = &[
     Kind {
         name: "short-and-moved",
         what: "a short sequence with a moved camera",
-        tested: Tested::KnownLimit,
+        tested: KNOWN_LIMIT,
         change: short_and_moved,
     },
     Kind {
@@ -146,25 +133,25 @@ pub const KINDS: &[Kind] = &[
     Kind {
         name: "sinking",
         what: "the camera sinks slowly",
-        tested: Tested::KnownLimit,
+        tested: KNOWN_LIMIT,
         change: sinking,
     },
     Kind {
         name: "trembling",
         what: "a camera that trembles, and frames without a time",
-        tested: Tested::KnownLimit,
+        tested: KNOWN_LIMIT,
         change: trembling,
     },
     Kind {
         name: "real-scatter",
         what: "stars scatter as in real photos, with long pauses and a changed clock",
-        tested: Tested::KnownLimit,
+        tested: KNOWN_LIMIT,
         change: real_scatter,
     },
     Kind {
         name: "short-exposures",
         what: "short exposures at odd times, in a little wind",
-        tested: Tested::Slow,
+        tested: SLOW,
         change: short_exposures,
     },
     Kind {
@@ -176,7 +163,7 @@ pub const KINDS: &[Kind] = &[
     Kind {
         name: "pole-long-lens",
         what: "a long lens that points at the pole",
-        tested: Tested::Slow,
+        tested: SLOW,
         change: pole_long_lens,
     },
     Kind {
@@ -194,7 +181,7 @@ pub const KINDS: &[Kind] = &[
     Kind {
         name: "pole-battery",
         what: "the camera points at the pole and rolls, and the clock starts again",
-        tested: Tested::KnownLimit,
+        tested: KNOWN_LIMIT,
         change: pole_battery,
     },
 ];
