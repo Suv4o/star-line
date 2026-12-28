@@ -46,6 +46,7 @@ check_real_sequences() { # a name for them, then which tests
 }
 
 check "formatting" cargo fmt --check
+check "all colours tested" scripts/one-colour.sh
 # The browser tests also build the page, and the window can't be compiled without it.
 check "page packages" in_page ci --no-audit --no-fund
 check "page types" in_page run types

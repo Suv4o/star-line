@@ -176,6 +176,7 @@ fn assert_every_trail_from_raw(night: &MadeUpSequence, picture: &Picture) {
             continue; // mostly outside the picture
         }
         for light in &trail {
+            // one colour: this only finds out whether the star is there. Its colour is compared below.
             let share = (light[1] - night.sky[1]) / star.colour[1];
             assert!(share > 0.25, "{star:?} is missing from a frame: {light:?}");
         }

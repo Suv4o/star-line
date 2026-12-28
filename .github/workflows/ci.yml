@@ -76,6 +76,7 @@ jobs:
         working-directory: crates/app/page
       - run: rustup toolchain install
       - run: cargo fmt --check
+      - run: scripts/one-colour.sh
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # Licences, as set in deny.toml
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
