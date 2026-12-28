@@ -51,9 +51,9 @@ pub struct MovingGlow {
 }
 
 impl MovingGlow {
-    /// The light of a moon that rises in a frame and stays, stronger in one part of the sky than in others. For one that
-    /// is the same everywhere, see [`MadeUpSequence::moon`](crate::MadeUpSequence::moon).
-    pub fn of_the_moon(glow: Glow, first: u32, frames: u32) -> Self {
+    /// A light that comes in a frame and stays, such as that of a moon that is stronger in one part of the sky than in
+    /// others. For one that is the same everywhere, see [`MadeUpSequence::moon`](crate::MadeUpSequence::moon).
+    pub fn that_stays(glow: Glow, first: u32, frames: u32) -> Self {
         let strengths = (0..frames).map(|frame| if frame < first { 0.0 } else { 1.0 });
         Self {
             glow,

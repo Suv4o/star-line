@@ -50,8 +50,8 @@ struct Truth {
     is_sky: Vec<bool>,
     is_foreground: Vec<bool>,
     /// The least and the most light without the stars. They are the same where nothing moves or changes. What lights up
-    /// the land in some frames is left out. So are the moon and clouds that pass, because the night sky is taken without
-    /// them.
+    /// the land in some frames is left out. So are the moon, a ship in its light and clouds that pass, because the night
+    /// sky is taken without them.
     least: Vec<[f64; 3]>,
     most: Vec<[f64; 3]>,
     /// The light of the trails, and of those that are bright enough to be there in any case.
@@ -76,7 +76,7 @@ impl Truth {
             sea: night.sea.map(|sea| Sea { waves: 0.0, ..sea }),
             ..night.clone()
         };
-        // A glow that comes and stays is the moon, and the night sky is taken without it.
+        // A glow that comes and stays is the moon, or a ship in its light. The night sky is taken without either.
         let rises = |glow: &MovingGlow| glow.strengths[0] == 0.0 && glow.strengths.is_sorted();
         still.moving_glows.retain(|glow| !rises(glow));
         let painted_land = still.painted_land.as_mut().unwrap();
@@ -857,7 +857,7 @@ fn a_changing_sky_may_have_only_the_light_it_had() {
     assert_eq!(most_and_least(&night, 1100), still, "far from the glow");
 
     // If it comes and stays, it is the moon that has risen. The night sky is taken without it.
-    night.moving_glows = vec![MovingGlow::of_the_moon(glow, 4, 10)];
+    night.moving_glows = vec![MovingGlow::that_stays(glow, 4, 10)];
     let before = [night.light(0)[place(100)]; 2];
     assert_eq!(most_and_least(&night, 100), before);
 
