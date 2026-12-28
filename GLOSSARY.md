@@ -148,6 +148,9 @@ _Avoid_: Background, base
 Everything in the picture that isn't sky, water included. In the finished picture it is the average of all dark frames, without what lit it up in some of them.
 _Avoid_: Ground, landscape
 
+**Land**:
+The foreground without its water: hills, rocks, trees, houses, masts.
+
 **Dark frame**:
 A frame in which the land is about as bright as in the night sky's frames: not from the dusk, and not lit up by headlights or a torch. A frame can be dark in one part of the picture and lit in another.
 _Avoid_: Using it for photos taken with the lens cap on

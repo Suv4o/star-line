@@ -5,8 +5,6 @@ use std::fs;
 use std::ops::Range;
 use std::path::Path;
 use std::process::{Command, Output};
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::thread;
 use std::time::Instant;
 
 use made_up_sequences::{
@@ -16,8 +14,9 @@ use made_up_sequences::{
 use serde_json::json;
 
 mod command;
-#[path = "sky_model/random_nights.rs"]
 mod random_nights;
+#[path = "sky_model/sky_nights.rs"]
+mod sky_nights;
 
 /// How many seconds the sky takes to turn around once.
 const DAY: f64 = 86_164.090_5;
