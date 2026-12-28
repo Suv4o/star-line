@@ -40,9 +40,9 @@ jobs:
         working-directory: crates/app/page
       - run: rustup toolchain install
       - if: runner.os == 'Linux'
-        run: xvfb-run --auto-servernum cargo test --workspace --locked
+        run: xvfb-run --auto-servernum cargo test --workspace --locked --no-fail-fast
       - if: runner.os != 'Linux'
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
 
   # The page in the window, with a stand-in engine
   page:
