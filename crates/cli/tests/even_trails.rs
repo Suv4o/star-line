@@ -203,6 +203,7 @@ fn holes(night: &MadeUpSequence, picture: &Picture, faintest: f64) -> usize {
                     .into_iter()
                     .all(|x| y + 3.0 < f64::from(land.top_at(x)))
             });
+            // one colour: this only counts where a trail is. Other tests compare its colours.
             let Some([_, green, _]) = light(picture, (x, y)).filter(|_| is_above_land) else {
                 missing = None;
                 continue;
@@ -970,7 +971,10 @@ fn scraps_of_cloud_hours_later_are_no_stars() {
     let [clean, night] = [clean, night].map(|night| stack(&night, FileType::Tiff16));
 
     let pairs = clean.picture.pixels().zip(night.picture.pixels());
-    let added = pairs.map(|(clean, with_scraps)| to_light(with_scraps[1]) - to_light(clean[1]));
+    let added = pairs.map(|(clean, with_scraps)| {
+        let added = (0..3).map(|colour| to_light(with_scraps[colour]) - to_light(clean[colour]));
+        added.fold(0.0, f64::max)
+    });
     // A scrap covers about 20 pixels.
     let scraps = added.filter(|added| *added > 0.05).count() / 20;
     assert!(
@@ -1417,11 +1421,11 @@ fn a_plain_stack_keeps_the_dusk() {
     for frame in fs::read_dir(photos.path()).unwrap() {
         let frame = image::open(frame.unwrap().path()).unwrap().into_rgb16();
         for (most, pixel) in brightest.pixels_mut().zip(frame.pixels()) {
-            // Green counts the most for how bright something looks.
-            *most = [*most, *pixel]
-                .into_iter()
-                .max_by_key(|pixel| pixel[1])
-                .unwrap();
+            // one colour: green counts the most for how bright something looks.
+            let is_brighter = pixel[1] >= most[1];
+            if is_brighter {
+                *most = *pixel;
+            }
         }
     }
     let elsewhere = tempfile::tempdir().unwrap();

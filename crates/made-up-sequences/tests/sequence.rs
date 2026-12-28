@@ -30,6 +30,7 @@ fn brightest_point(file: &Path) -> (u32, u32) {
     let picture = image::open(file).unwrap().into_rgb16();
     let (x, y, _) = picture
         .enumerate_pixels()
+        // one colour: the stars here are white.
         .max_by_key(|(_, _, pixel)| pixel[1])
         .unwrap();
     (x, y)
@@ -214,6 +215,7 @@ fn wind_moves_all_stars_together_and_scatter_each_on_its_own() {
         let mut picture = image::open(&files[0]).unwrap().into_rgb16();
         let mut brightest = || {
             let (x, y, _) = (picture.enumerate_pixels())
+                // one colour: the stars here are white.
                 .max_by_key(|(_, _, pixel)| pixel[1])
                 .unwrap();
             for (_, _, pixel) in (picture.enumerate_pixels_mut())
@@ -292,6 +294,7 @@ fn painted_land_has_soft_borders_masts_that_taper_and_rough_patches() {
             ..quarter_turn()
         };
         let light = night.light(0);
+        // one colour: the land is grey.
         let off = light.iter().map(|light| (light[0] / LAND[0]).ln().powi(2));
         (off.sum::<f64>() / light.len() as f64).sqrt()
     };

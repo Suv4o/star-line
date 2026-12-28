@@ -235,12 +235,15 @@ fn the_skyline_is_found_in_pictures_that_were_turned() {
     }
 }
 
-/// How far the light of the land is spread around what it should be, in green (the sigma of a Gaussian).
+/// How far the light of the land is spread around what it should be, in all three colours (the sigma of a Gaussian).
 fn noise_of_land(night: &MadeUpSequence, stacked: &Stacked) -> f64 {
     let land = night.foreground.unwrap();
     let places = (0..night.width).flat_map(|x| (land.top..night.height).map(move |y| (x, y)));
     let mut off: Vec<_> = places
-        .map(|(x, y)| (stacked.light(x, y)[1] - land.light[1]).abs())
+        .flat_map(|(x, y)| {
+            let light = stacked.light(x, y);
+            (0..3).map(move |colour| (light[colour] - land.light[colour]).abs())
+        })
         .collect();
     off.sort_by(f64::total_cmp);
     1.48 * off[off.len() / 2]
@@ -669,13 +672,14 @@ fn a_thin_mast_and_a_small_hole_stay_intact() {
     let is_land = |x, y| y >= 180 || night.walls.iter().any(|wall| wall.is_at(x, y));
     // The trails go right up to the land: next to it, as much of the light of the frames is left as elsewhere.
     let frames: Vec<_> = (0..night.frames).map(|frame| night.light(frame)).collect();
-    let brightest = |x: u32, y: u32| {
+    let brightest = |x: u32, y: u32, colour: usize| {
         let light = frames
             .iter()
-            .map(|frame| frame[(y * night.width + x) as usize][1]);
+            .map(|frame| frame[(y * night.width + x) as usize][colour]);
         light.fold(0.0, f64::max)
     };
-    let (mut close, mut others) = ([0.0; 2], [0.0; 2]);
+    // In each colour, what the picture and the frames have.
+    let (mut close, mut others) = ([[0.0; 2]; 3], [[0.0; 2]; 3]);
     for (x, y) in (3..night.width - 3).flat_map(|x| (3..177).map(move |y| (x, y))) {
         let light = stacked.light(x, y);
         if is_land(x, y) {
@@ -688,13 +692,16 @@ fn a_thin_mast_and_a_small_hole_stay_intact() {
         }
         let is_close = (x - 2..=x + 2).any(|x| (y - 2..=y + 2).any(|y| is_land(x, y)));
         let sums = if is_close { &mut close } else { &mut others };
-        sums[0] += light[1];
-        sums[1] += brightest(x, y);
+        for (colour, [stacked, frames]) in sums.iter_mut().enumerate() {
+            *stacked += light[colour];
+            *frames += brightest(x, y, colour);
+        }
     }
-    let [close, others] = [close, others].map(|[stacked, brightest]| stacked / brightest);
+    let [close, others] =
+        [close, others].map(|colours| colours.map(|[stacked, frames]| stacked / frames));
     assert!(
-        (close / others - 1.0).abs() < 0.02,
-        "{close:.3} of the light is left next to the wreck, and {others:.3} elsewhere"
+        (0..3).all(|colour| (close[colour] / others[colour] - 1.0).abs() < 0.02),
+        "{close:.3?} of the light is left next to the wreck, and {others:.3?} elsewhere"
     );
 }
 
