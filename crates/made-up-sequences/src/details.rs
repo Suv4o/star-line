@@ -5,7 +5,7 @@ use exif::{Context, Field, Rational, Tag, Value};
 use crate::photo::{field, text};
 
 /// What the camera writes into one frame's file, next to the picture. The picture doesn't depend on it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Details {
     /// The file's name, without its ending.
     pub name: String,
