@@ -11,6 +11,7 @@ use libraw::{Layout, Turn};
 use crate::coarse::{Coarse, EDGE};
 use crate::known_stars::Spots;
 use crate::photo::{FinishedFrame, Frame};
+use crate::picture::turned_size;
 use crate::raw::RawFrame;
 
 /// A spot of light that may be a star.
@@ -249,8 +250,14 @@ pub(crate) fn upright([x, y]: [f64; 2], (width, height): (f64, f64), turn: Turn)
     }
 }
 
+/// Finds the place in a photo as it was taken from the one in the upright picture, which is so many points wide and high.
+pub(crate) fn undo_turn(upright: (usize, usize), turn: Turn) -> impl Fn([f64; 2]) -> [f64; 2] {
+    let (width, height) = turned_size(upright, turn); // turning twice gives the size from before
+    move |place| as_taken(place, (width as f64, height as f64), turn)
+}
+
 /// Where a place in the upright picture was before that was turned. The size is that from before too.
-pub(crate) fn as_taken([x, y]: [f64; 2], (width, height): (f64, f64), turn: Turn) -> [f64; 2] {
+fn as_taken([x, y]: [f64; 2], (width, height): (f64, f64), turn: Turn) -> [f64; 2] {
     match turn {
         Turn::None => [x, y],
         Turn::Half => [width - 1.0 - x, height - 1.0 - y],

@@ -19,8 +19,8 @@ use serde::Serialize;
 use crate::balance::ForegroundShare;
 use crate::coarse::Coarse;
 use crate::cut::Costs;
+use crate::known_stars::PieceOfTrail;
 use crate::photo::Frame;
-use crate::picture::turned_size;
 use crate::processor::brightness;
 use crate::sky_model::median;
 use crate::{Picture, glow, stars};
@@ -52,12 +52,12 @@ impl Skyline {
         const TINT: f32 = 0.5;
         let width = picture.width as usize;
         let size = [picture.width, picture.height].map(|side| side as usize);
-        let size = turned_size((size[0], size[1]), self.turn); // turning twice gives the size from before
+        let as_taken = stars::undo_turn((size[0], size[1]), self.turn);
         (picture.light.par_iter_mut())
             .enumerate()
             .for_each(|(place, light)| {
                 let place = [place % width, place / width].map(|side| side as f64);
-                let [x, y] = stars::as_taken(place, (size.0 as f64, size.1 as f64), self.turn);
+                let [x, y] = as_taken(place);
                 let [sky] = self.sky.at(x as usize, y as usize);
                 for (light, colour) in light.iter_mut().zip(COLOUR) {
                     *light += TINT * (1.0 - sky) * (colour - *light);
@@ -86,21 +86,17 @@ pub(crate) struct Evidence {
 }
 
 impl Glimpse {
-    /// `lines` are those that the frame's stars draw in the upright picture, and `turn` is how it is turned to get
-    /// that.
+    /// `pieces` are those of the trails in the frame.
     pub fn of(
         frame: &Frame,
         glow: &Coarse<3>,
         share: &ForegroundShare,
-        lines: impl Iterator<Item = [[f64; 2]; 2]>,
-        turn: Turn,
+        pieces: &[PieceOfTrail],
     ) -> Self {
         let light = glow::light_in_squares::<SQUARE>(frame);
         let grid = Grid::of_cells(&light);
-        let (width, height) = frame.size();
-        let as_taken = |place| stars::as_taken(place, (width as f64, height as f64), turn);
-        let mut starry: Vec<_> = (lines.map(|line| line.map(as_taken)))
-            .flat_map(|line| grid.along(line))
+        let mut starry: Vec<_> = (pieces.iter())
+            .flat_map(|&piece| grid.along(piece))
             .collect();
         starry.sort_unstable();
         starry.dedup();
@@ -899,7 +895,7 @@ impl Grid {
     }
 
     /// Those that a line between two points passes. Some can come up twice.
-    fn along(&self, [from, to]: [[f64; 2]; 2]) -> impl Iterator<Item = u32> + use<> {
+    fn along(&self, [from, to]: PieceOfTrail) -> impl Iterator<Item = u32> + use<> {
         let length = (to[0] - from[0]).hypot(to[1] - from[1]);
         let steps = length.ceil().max(1.0) as usize;
         let (across, down, size) = (self.across, self.down, self.size as f64);

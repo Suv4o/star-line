@@ -4,9 +4,15 @@
 
 use std::f64::consts::PI;
 
+use libraw::Turn;
+use rayon::prelude::*;
+
 use crate::SkyModel;
 use crate::sky_model::distance;
-use crate::stars::Star;
+use crate::stars::{self, Star};
+
+/// The two ends of a piece of trail, in the photo as it was taken.
+pub(crate) type PieceOfTrail = [[f64; 2]; 2];
 
 /// What a frame shows that is as small as a star.
 pub(crate) struct Spots {
@@ -166,9 +172,18 @@ impl KnownStars<'_> {
         })
     }
 
-    /// The lines that the stars of a frame draw in the upright picture while the shutter is open. Spots that can be
-    /// anything else are left out, even if they are at the right place.
-    pub fn lines(&self, frame: usize) -> impl Iterator<Item = [[f64; 2]; 2]> {
+    /// The pieces of trails in each frame. `turn` is how it is turned to get the upright picture. Spots that can be
+    /// anything else than a star are left out, even if they are at the right place.
+    pub fn pieces_of_trails(&self, turn: Turn) -> Vec<Vec<PieceOfTrail>> {
+        let frames = (0..self.frames.len()).into_par_iter();
+        frames
+            .map(|frame| self.pieces_of_trails_in(frame, turn).collect())
+            .collect()
+    }
+
+    fn pieces_of_trails_in(&self, frame: usize, turn: Turn) -> impl Iterator<Item = PieceOfTrail> {
+        let [width, height] = self.size.map(|side| side as usize);
+        let as_taken = stars::undo_turn((width, height), turn);
         let one = &self.frames[frame];
         one.spots.all().filter_map(move |(place, light)| {
             let spot = Star {
@@ -177,8 +192,9 @@ impl KnownStars<'_> {
                 whole_light: None,
                 can_be_a_bump: true,
             };
-            let is_star = self.is_star(frame, &spot);
-            (is_star.then(|| self.model.line_at(place, one.seconds.unwrap_or(0.0)))).flatten()
+            let line = || self.model.line_at(place, one.seconds.unwrap_or(0.0));
+            let line = self.is_star(frame, &spot).then(line).flatten()?;
+            Some(line.map(&as_taken))
         })
     }
 
