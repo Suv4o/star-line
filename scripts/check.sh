@@ -52,7 +52,8 @@ check "page packages" in_page ci --no-audit --no-fund
 check "page types" in_page run types
 check "page in browsers" in_page test
 check "code warnings" cargo clippy --workspace --all-targets --locked -- -D warnings
-check "tests" env -u STAR_LINE_TEST_DATA cargo test --workspace --locked -- --show-output
+# The window's tests run early and fail when nobody can see the screen. The others still have to run then.
+check "tests" env -u STAR_LINE_TEST_DATA cargo test --workspace --locked --no-fail-fast -- --show-output
 if grep -q '^skipped: .*graphics card' "$output"; then
   skip "graphics card" "there is none that can be used"
 fi
