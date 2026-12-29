@@ -1,4 +1,5 @@
 import { expect, test, type Locator } from "@playwright/test";
+import { reportOn } from "./nights.ts";
 import { positions, StandInEngine } from "./stand-in-engine.ts";
 
 // The smallest that the window can be (`minWidth` and `minHeight` in `tauri.conf.json`).
@@ -7,38 +8,47 @@ test.use({ viewport: { width: 640, height: 480 } });
 const picture = { width: 900, height: 600, paint: positions };
 const box = async (element: Locator) => (await element.boundingBox())!;
 
-test("a long folder name leaves room for what the engine says, and can be read in full", async ({ page }) => {
+test("a long folder name leaves room for the number of frames, and can be read in full", async ({ page }) => {
   const engine = await StandInEngine.start(page);
   const name = "The night with the long name by the lake below the mountain with the two old telescopes";
 
   await engine.drop(`/photos/${name}`);
-  await engine.finish({ ...picture, report: { files_ignored: ["notes.txt"] } });
+  await engine.finish({ ...picture, report: reportOn(264, { leftOut: { 1: { reason: "test_shot" } } }) });
   await page.locator("canvas[data-sharp=true]").waitFor();
 
   const heading = page.getByRole("heading", { name });
   await expect(heading).toHaveAttribute("title", name);
   expect((await box(heading)).width).toBeGreaterThan(80);
-  expect((await box(page.locator(".notes"))).width).toBeGreaterThan(80);
+  await expect(page.getByText("263 of 264 frames")).toBeInViewport({ ratio: 1 });
   const open = await box(page.getByRole("button", { name: "Open…" }));
   expect(open.x + open.width).toBeLessThanOrEqual(640);
 });
 
-test("notes that don't fit can be read by pointing at them", async ({ page }) => {
+test("everything has its place, and the picture most of it", async ({ page }) => {
   const engine = await StandInEngine.start(page);
+  await engine.show({ ...picture, report: reportOn(264, { leftOut: { 1: { reason: "test_shot" } }, pauses: { 9: 45 }, missing: { 40: 1 }, newSettings: [90], newClock: [120] }) });
 
-  await engine.show({
-    ...picture,
-    report: {
-      files_ignored: ["notes.txt"],
-      cameras: [{ name: "Canon EOS 6D Mark II", tested: false }],
-      graphics_card_trouble: "the card has too little memory",
-    },
-  });
+  const [area, panel, line] = await Promise.all([".surround", "aside", "footer"].map((part) => box(page.locator(part))));
+  expect([area!.width, area!.height]).toEqual([420, 320]);
+  expect(panel!.x + panel!.width).toBe(640);
+  expect(panel!.y + panel!.height).toBeLessThanOrEqual(line!.y);
+  expect(line!.y + line!.height).toBe(480);
+  // What the marks mean, down to the last one.
+  const key = await box(page.getByText("clock changed", { exact: true }));
+  const end = await box(page.locator(".scale > span").last());
+  expect(key.x + key.width).toBeLessThan(end.x);
+  expect(end.x + end.width).toBeLessThanOrEqual(640);
+});
 
-  await expect(page.locator(".notes")).toHaveAttribute(
-    "title",
-    "3 frames · 1 file not used · Canon EOS 6D Mark II: not tested yet · Stacked without the graphics card",
-  );
+test("a long list can be scrolled, and the button for the next stack stays in reach", async ({ page }) => {
+  const engine = await StandInEngine.start(page);
+  const cameras = Array.from({ length: 9 }, (_, number) => ({ name: `Canon EOS ${number}D`, tested: false }));
+  await engine.show({ ...picture, report: { ...reportOn(20), cameras } });
+  await page.getByRole("button", { name: "Leave out", exact: true }).click();
+
+  await page.getByText("Canon EOS 8D").scrollIntoViewIfNeeded();
+  await expect(page.getByText("Canon EOS 8D")).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole("button", { name: "Stack again" })).toBeInViewport({ ratio: 1 });
 });
 
 test("a long message stays inside the window, and can be closed", async ({ page }) => {

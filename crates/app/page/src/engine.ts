@@ -20,33 +20,67 @@ export interface Picture {
   sizes: [width: number, height: number][];
 }
 
-/** A photo that isn't in the stack, and why. */
-export type LeftOutFrame = { file: string } & (
-  | { reason: "same_frame"; /** The one that is used. */ as: string }
-  | { reason: "other_camera" | "maybe_other_camera" }
-);
+/** Why a photo isn't in the stack. */
+export type Reason =
+  | { reason: "same_frame"; /** The other photo. */ as: string }
+  | { reason: "test_shot" | "stray_frame" | "other_camera" | "maybe_other_camera" | "your_choice" };
+
+/** A photo and what it says about itself. */
+export interface PhotoTaken {
+  file: string;
+  /** When the exposure started, by the camera's clock, such as "2026-01-31 22:15:00". */
+  taken: string | null;
+  exposure_seconds: number | null;
+  aperture: number | null;
+  iso: number | null;
+  /** Why the engine leaves it out by itself, or `null` if it uses it. */
+  automatic: Reason | null;
+}
+
+/** The names of the photos before and after something that happened. */
+type Between = [before: string, after: string];
+
+/** A place where the camera didn't go straight on. What is `null` isn't known. */
+export interface Break {
+  between: Between;
+  missing_frames: number | null;
+  pause_seconds: number | null;
+}
 
 /** The parts of the engine's report that the page uses. */
 export interface Report {
   frames_used: string[];
   order: { sure: boolean };
-  frames_left_out: LeftOutFrame[];
+  /** Every photo in the order it was taken, those that aren't used included. */
+  time_line: PhotoTaken[];
+  photos_are_raw: boolean;
+  breaks: Break[];
+  /** `cut_short` is the frame of the two that somebody stopped, or started by hand. Then it is no settings change. */
+  settings_changes: { between: Between; cut_short: string | null }[];
+  clock_changes: { between: Between }[];
   files_ignored: string[];
   cameras: { name: string; tested: boolean }[];
   graphics_card_trouble: string | null;
 }
 
-export interface Opened {
+export interface Stacked {
   picture: Picture;
   report: Report;
+}
+
+/** What to stack: the photos of a folder. The two lists name those that the user has decided about. */
+export interface Project {
+  photos: string;
+  leave_out: string[];
+  bring_back: string[];
 }
 
 /** Asks for a folder. `null` if the user closes the dialog without choosing one. */
 export const chooseFolder = () => invoke<string | null>("choose_folder");
 
-/** Stacks a folder of photos. If that isn't possible, the promise is rejected with the reason as text. */
-export const openFolder = (folder: string, onProgress: (progress: Progress) => void) =>
-  invoke<Opened>("open_folder", { folder, progress: new Channel(onProgress) });
+/** Stacks photos. If that isn't possible, the promise is rejected with the reason as text. */
+export const stackPhotos = (project: Project, onProgress: (progress: Progress) => void) =>
+  invoke<Stacked>("stack_photos", { project, progress: new Channel(onProgress) });
 
 /** Where a tile is in a picture. */
 export interface Address {

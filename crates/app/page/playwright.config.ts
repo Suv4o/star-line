@@ -11,7 +11,7 @@ export default defineConfig({
   reporter: "list",
   timeout: 20_000 * patience,
   expect: { timeout: 3_000 * patience },
-  use: { baseURL: `http://localhost:${port}`, viewport: { width: 1000, height: 700 } },
+  use: { baseURL: `http://localhost:${port}`, viewport: { width: 1280, height: 812 } },
   // The engines that the window has on Windows, and on macOS and Linux.
   projects: [
     { name: "chromium", use: { browserName: "chromium", userAgent: devices["Desktop Edge"].userAgent } },
