@@ -38,6 +38,7 @@ Code review checks a change against these rules. `cargo fmt` and `cargo clippy` 
 - Test the engine by running the `star-line` command: photos and settings go in, and the picture and the report are checked. Don't test the steps in between, so the inside can change freely.
 - Test the page in a browser with the stand-in engine (`crates/app/page/tests/`), and by what the screen shows. Whether the window, the page and the real engine work together is checked by starting the app (`crates/app/tests/start_up.rs`).
 - Expected values come from somewhere other than the code under test: a known star position, a number worked out by hand, or the spec.
+- A test with random input compares in both directions: nothing that was put in is missing from the result, and nothing is in the result that wasn't put in.
 - Prefer made-up sequences, which run anywhere. Tests on real sequences read `STAR_LINE_TEST_DATA` and skip cleanly without it.
 - Tests check final colours, not brightness alone. `scripts/one-colour.sh` finds most of those that don't.
 - When a change loosens a limit, in a test or in the engine, the pull request says what was measured to justify it. The comment next to the limit says what goes wrong on either side of it. Measured numbers stay out of comments, because the next change makes them wrong.
