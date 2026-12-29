@@ -1,10 +1,10 @@
 use std::fs::File;
 use std::io::BufReader;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use made_up_sequences::{
-    FileType, Glow, Lens, LightOnLand, MadeUpSequence, MovingGlow, PaintedLand, Projection, Random,
-    Rotation, Star, View,
+    FileType, Glow, Lens, LightOnLand, ListedNight, MadeUpSequence, MovingGlow, PaintedLand,
+    Projection, Random, Rotation, Star, View,
 };
 
 /// Two frames, a quarter of a sidereal day (21,541 s) apart, with one star 40 px right of the pole.
@@ -48,19 +48,21 @@ fn stars_turn_anticlockwise_around_the_pole_once_per_sidereal_day() {
     assert_eq!(brightest_point(&files[1]), (60, 10));
 }
 
-/// `DateTimeOriginal` and `SubSecTimeOriginal`, as a photo tool shows them.
-fn capture_time(file: &Path) -> (String, String) {
+/// What the camera wrote down, as a photo tool shows it.
+fn written(file: &Path, tag: exif::Tag) -> Option<String> {
     let mut reader = BufReader::new(File::open(file).unwrap());
     let details = exif::Reader::new()
         .read_from_container(&mut reader)
         .unwrap();
-    let text = |tag| {
-        let field = details.get_field(tag, exif::In::PRIMARY).unwrap();
-        field.display_value().to_string().replace('"', "")
-    };
+    let field = details.get_field(tag, exif::In::PRIMARY)?;
+    Some(field.display_value().to_string().replace('"', ""))
+}
+
+/// `DateTimeOriginal` and `SubSecTimeOriginal`.
+fn capture_time(file: &Path) -> (String, String) {
     (
-        text(exif::Tag::DateTimeOriginal),
-        text(exif::Tag::SubSecTimeOriginal),
+        written(file, exif::Tag::DateTimeOriginal).unwrap(),
+        written(file, exif::Tag::SubSecTimeOriginal).unwrap(),
     )
 }
 
@@ -379,4 +381,97 @@ fn a_glow_can_move_and_change() {
     let left = light(1, 20, 30);
     assert!(left.iter().all(|light| *light < 1e-6), "it has moved on");
     assert_eq!(light(2, 100, 70), [0.0; 3], "it is gone");
+}
+
+#[test]
+fn a_mistake_in_a_list_is_explained() {
+    let lists = [
+        ("", "the list is empty"),
+        ("exposure\n", "the list has no photos"),
+        (
+            "exposure, exposure\n30, 20",
+            "the column exposure is there twice",
+        ),
+        (
+            "exposure, time\n30, 2",
+            "there is no column called \"time\", only ",
+        ),
+        (
+            "# a night\ncount, exposure\n\n3, 30\n3, long",
+            "line 5: \"long\" isn't a number for exposure",
+        ),
+        ("count, exposure\n3", "line 2: it has no exposure"),
+        (
+            "count, exposure\n0, 30",
+            "line 2: it needs at least one photo",
+        ),
+        (
+            "exposure\ninf",
+            "line 2: \"inf\" isn't a number for exposure",
+        ),
+        (
+            "exposure\n0.0004",
+            "line 2: the exposure has to be at least 0.001 seconds",
+        ),
+        (
+            "exposure, aperture\n30, 0",
+            "line 2: the aperture and the ISO have to be more than 0",
+        ),
+        (
+            "exposure\n30, 2",
+            "line 2: it has more numbers than the list has columns",
+        ),
+    ];
+    for (list, expected) in lists {
+        let said = ListedNight::read(list).unwrap_err();
+        assert!(said.starts_with(expected), "{list:?}: {said}");
+    }
+}
+
+#[test]
+fn a_list_gives_each_photo_its_time_and_settings() {
+    let folder = tempfile::tempdir().unwrap();
+    // The second photo starts 30 + 2 seconds after the first, the third 20 seconds later than usual, and two are missing
+    // before the last.
+    let list = "iso, exposure, count, pause, missing\n1600, 30, 2\n800, 10, 1, 20\n, 10, 1, , 2";
+    let look = MadeUpSequence {
+        width: 48,
+        height: 32,
+        ..Default::default()
+    };
+    let night = ListedNight::read(list).unwrap();
+
+    let files = night.write(folder.path(), look, FileType::Tiff16).unwrap();
+
+    let names: Vec<_> = files.iter().map(|file| file.file_name().unwrap()).collect();
+    assert_eq!(
+        names,
+        [
+            "DSC_0001.tif",
+            "DSC_0002.tif",
+            "DSC_0003.tif",
+            "DSC_0006.tif"
+        ]
+    );
+    let times: Vec<_> = files.iter().map(|file| capture_time(file).0).collect();
+    let expected = ["20:00:00", "20:00:32", "20:01:24", "20:02:00"];
+    assert_eq!(times, expected.map(|time| format!("2024-01-10 {time}")));
+    let settings = |file: &PathBuf| {
+        let tags = [
+            exif::Tag::ExposureTime,
+            exif::Tag::PhotographicSensitivity,
+            exif::Tag::FNumber,
+        ];
+        tags.map(|tag| written(file, tag))
+    };
+    let of = |exposure: &str, iso: Option<&str>| {
+        [Some(exposure), iso, None].map(|text| text.map(str::to_owned))
+    };
+    let expected = [
+        of("30", Some("1600")),
+        of("30", Some("1600")),
+        of("10", Some("800")),
+        of("10", None),
+    ];
+    assert_eq!(files.iter().map(settings).collect::<Vec<_>>(), expected);
 }

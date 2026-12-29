@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use made_up_sequences::{Details, FileType, MadeUpSequence, Random, Star};
+use made_up_sequences::{Details, FileType, ListedNight, MadeUpSequence, Random};
 use serde_json::{Value, json};
 
 mod command;
@@ -65,20 +65,11 @@ fn write_with(
         clocks.push(clock);
         clock += shots.seconds + 2.2;
     }
-    // A star that moves about a point from each photo to the next, so that no two are the same.
     let drawn = MadeUpSequence {
-        width: 48,
-        height: 32,
-        pole: (-500.0, 24.0),
-        stars: vec![Star {
-            distance: 520.0,
-            angle: 0.0,
-            colour: [0.8; 3],
-        }],
         frames: each.len() as u32,
         exposure_seconds: 30.0,
         dead_seconds: 2.2,
-        ..Default::default()
+        ..MadeUpSequence::of_one_star()
     };
     let described = |frame: u32, details: &mut Details| {
         let (_, shots) = each[frame as usize];
@@ -374,6 +365,64 @@ fn the_report_lists_what_happened_around_left_out_frames() {
         "{said}"
     );
     assert!(!said.contains("clock was changed"), "{said}");
+}
+
+/// The night for photos of the window. Its list says what happened, and the report has to say the same.
+#[test]
+fn the_eventful_night_has_everything_that_the_time_line_marks() {
+    let list = include_str!("../../made-up-sequences/nights/eventful.csv");
+    let photos = tempfile::tempdir().unwrap();
+    let look = MadeUpSequence::of_few_stars();
+    let night = ListedNight::read(list).unwrap();
+    night.write(photos.path(), look, FileType::Jpeg).unwrap();
+
+    let (report, _) = stack(photos.path());
+
+    let left_out = |number: &str, reason: &str| json!({ "file": format!("DSC_{number}.jpg"), "reason": reason });
+    let mut copy = left_out("0020-1", "same_frame");
+    copy["as"] = json!("DSC_0020.jpg");
+    assert_eq!(
+        report["frames_left_out"],
+        json!([
+            left_out("0001", "test_shot"),
+            left_out("0002", "test_shot"),
+            left_out("0003", "test_shot"),
+            copy,
+            left_out("0075", "stray_frame"),
+        ])
+    );
+    // What was said about each step, with the number of the photo after it.
+    let steps = |list: &str, what: &str| -> Vec<(String, Value)> {
+        let steps = report[list].as_array().unwrap().iter();
+        let after = |step: &Value| step["between"][1].as_str().unwrap()[4..8].to_owned();
+        steps
+            .map(|step| (after(step), step[what].clone()))
+            .collect()
+    };
+    let expected = |steps: &[(&str, Value)]| -> Vec<(String, Value)> {
+        let step = |(photo, what): &(&str, Value)| (photo.to_string(), what.clone());
+        steps.iter().map(step).collect()
+    };
+    let pauses = [
+        ("0002", json!(170.0)),
+        ("0003", json!(200.0)),
+        ("0004", json!(260.0)),
+        ("0021", json!(610.0)),
+        ("0033", json!(0.0)),
+        ("0075", json!(30_000.0)),
+    ];
+    assert_eq!(steps("breaks", "pause_seconds"), expected(&pauses));
+    let missing = steps("breaks", "missing_frames");
+    assert_eq!(missing[4], ("0033".to_owned(), json!(2)));
+    let cut_short = json!("DSC_0042.jpg");
+    let settings = [
+        ("0042", cut_short.clone()),
+        ("0043", cut_short),
+        ("0060", json!(null)),
+    ];
+    assert_eq!(steps("settings_changes", "cut_short"), expected(&settings));
+    let clock = [("0051", json!(-3600.0))];
+    assert_eq!(steps("clock_changes", "seconds"), expected(&clock));
 }
 
 /// A frame that somebody stopped, or started by hand, collected less light than those around it. The report lists it

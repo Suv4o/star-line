@@ -1,0 +1,29 @@
+# A night in which everything happened that the time line marks. Draw it for a photo of the window.
+count, pause, exposure, aperture, iso, missing, clock, duplicates
+
+# Three test shots
+1, 0, 10, 2.8, 6400
+1, 170, 10, 2.8, 6400
+1, 200, 10, 2.8, 6400
+
+# The night begins. Of the last photo, there is also a duplicate.
+17, 260, 58, 2.8, 1600, 0, 0, 1
+
+# A pause of a little more than ten minutes
+10, 610, 58, 2.8, 1600
+
+# Two photos are missing
+9, 0, 58, 2.8, 1600, 2
+
+# One exposure was stopped by hand
+1, 0, 25, 2.8, 1600
+8, 0, 58, 2.8, 1600
+
+# Somebody set the clock back by an hour
+9, 0, 58, 2.8, 1600, 0, -3600
+
+# Less light, because the moon came up
+15, 0, 58, 2.8, 800
+
+# A photo from the next morning
+1, 30000, 0.01, 2.8, 100

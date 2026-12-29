@@ -1318,7 +1318,7 @@ fn a_change_of_the_exposure_time_leaves_no_step_in_the_trails() {
     let night = MadeUpSequence {
         frames: CHANGE + 36,
         exposure_seconds: 298.0,
-        later_exposures: Some((CHANGE, 98.0)),
+        later_exposures: vec![(CHANGE, 98.0)],
         // A third of the time with eight times the ISO.
         sensitivity: at(400, 298.0 / 98.0 / 8.0),
         later_sensitivity: vec![(CHANGE, at(3200, 1.0))],
@@ -1390,7 +1390,7 @@ fn the_report_and_the_command_say_what_was_evened_out() {
 #[test]
 fn the_command_says_that_a_frame_was_cut_short() {
     let night = MadeUpSequence {
-        later_exposures: Some((23, 98.0)),
+        later_exposures: vec![(23, 98.0)],
         ..Default::default()
     };
     let raised = MadeUpSequence {

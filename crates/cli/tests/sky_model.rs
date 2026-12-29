@@ -354,7 +354,7 @@ fn longer_exposures_in_between_dont_throw_the_model_off() {
     });
     // The middles of two exposures are further apart where they get longer.
     night.exposure_seconds = 20.0;
-    night.later_exposures = Some((20, 180.0));
+    night.later_exposures = vec![(20, 180.0)];
     let report = report(&night, FileType::Tiff16);
     assert_model_is_right(&report, &night);
     assert_stars_are_where_it_puts_them(&report, &night);

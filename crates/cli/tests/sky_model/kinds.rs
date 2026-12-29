@@ -336,7 +336,7 @@ fn everything(night: &mut RandomNight, random: &mut Random) {
     }
     if random.happens(0.25) {
         let seconds = night.sequence.exposure_seconds * random.between(0.3, 3.0);
-        night.sequence.later_exposures = Some((near(random), seconds));
+        night.sequence.later_exposures = vec![(near(random), seconds)];
     }
     if random.happens(0.35) {
         let first = near(random) - 1;
