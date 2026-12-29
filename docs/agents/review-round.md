@@ -6,11 +6,12 @@ How a change gets from "it works" to "ready to merge". Go through the steps in o
 
 - Run all of `scripts/check.sh`, with the real sequences if you have some.
 - Run `scripts/red-first.sh main`. Sharpen each test that it lists until it fails there, or say in the PR what it guards.
+- After a change to a rule that judges photos by how they were taken, such as which ones are left out, what counts as a pause or in what order they come, have a fresh agent list the habits of other photographers and cameras that the rule could get wrong. Tell it what the rule is for, but not how it works. Each habit becomes a kind of random night, as in `crates/cli/tests/left_out.rs`.
 - After a change that can reach the sky, the trails or the land in a picture, run `scripts/random-nights.sh sky all 10 main` and `land all 10 main`.
 - After a change to how stars are found, how the sky is measured, or how the land is found and averaged, also stack every real night that you have with `main` and with the change, and look at the places that differ the most. Some faults show only there.
 - Judge each of those places by the picture, before you look for its cause. Light that shows now and doesn't with `main` is a fault, whatever it comes from: ships, cars and clouds don't belong between the trails.
 
-**Done when** every check passes, each test that `scripts/red-first.sh` lists is sharpened or explained, and each random night that is worse and each place that looks worse is fixed or [may stay](#what-may-stay).
+**Done when** every check passes, each test that `scripts/red-first.sh` lists is sharpened or explained, each habit on the list has a random night or a reason why it can't happen, and each random night that is worse and each place that looks worse is fixed or [may stay](#what-may-stay).
 
 ## 2. The first review
 
@@ -37,9 +38,19 @@ How a change gets from "it works" to "ready to merge". Go through the steps in o
 
 ## 5. Tidy up
 
-- Tidy the commits, without changing the code. The Rust tests pass on every commit (`git rebase --exec 'cargo test --workspace' main`), and all of `scripts/check.sh` on the last. Include the real sequences if the code has changed since they passed.
-- If a check fails here, its fix goes through steps 3 and 4, like any other, and this step starts again.
-- Have one reviewer read the commits and their messages.
+In this order, because the first two change the commits:
+
+1. Tidy the commits, without changing the code.
+2. Have one reviewer read the commits and their messages, in a copy of the repo. Correct what it finds yourself.
+3. Run the Rust tests on every commit. The window's tests need the page of the same commit:
+
+   ```bash
+   git rebase --exec '(cd crates/app/page && npm ci --silent && npm run --silent build) && cargo test --workspace' main
+   ```
+
+4. Run all of `scripts/check.sh` on the last commit. Include the real sequences if the code has changed since they passed.
+
+- If a check fails here, its fix goes through steps 3 and 4 of the round, like any other, and this step starts again.
 - If the code changes after the last review, the PR names those commits and says that nobody reviewed them.
 
 **Done when** all of this is true for the last commit in the PR.
