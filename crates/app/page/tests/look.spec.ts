@@ -26,7 +26,7 @@ test("the font comes with the app, also for Cyrillic and Greek names, and nothin
   });
   expect(loaded).toEqual([true, true, true, true]);
   await expect(page.locator("body")).toHaveCSS("font-family", /^"?Ubuntu Sans Variable/);
-  expect([...new Set(requests)].sort()).toEqual(["localhost:4173", "tile.localhost"]);
+  expect([...new Set(requests)].sort()).toEqual([new URL(page.url()).host, "tile.localhost"].sort());
 });
 
 test("colours come from the design system", () => {

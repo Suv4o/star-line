@@ -16,7 +16,7 @@ How a change gets from "it works" to "ready to merge". Go through the steps in o
 
 - Invoke `mattpocock-skills:code-review`. Give the reviewers the pictures of the real nights, if step 1 asked for them.
 - Have the spec reviewer run the command and try to break each acceptance criterion.
-- Then have it plant one mistake for each criterion in a copy of the repo, and report every mistake that `scripts/check.sh` doesn't catch. For the engine, `scripts/plant-mistakes.sh` does most of this by itself: run it on the files that the change touches.
+- Then have it plant one mistake for each criterion, in the engine and in the page, and report every mistake that the tests don't notice. `scripts/plant-mistakes.sh` plants a list of them, each in a copy of the repo. For the engine it also finds mistakes by itself: run it on the files that the change touches.
 
 **Done when** each criterion was tried, and each planted mistake is reported as noticed or not.
 
@@ -30,7 +30,7 @@ How a change gets from "it works" to "ready to merge". Go through the steps in o
 
 ## 4. Review the fixes
 
-- If the fixes change what the app does, have a reviewer try to break them: `git diff <last reviewed commit>`. Have it plant again the mistakes that went unnoticed, and give it the new pictures of the real nights. Then go back to step 3.
+- If the fixes change what the app does, have a reviewer try to break them: `git diff <last reviewed commit>`. Have it plant again the list of mistakes that went unnoticed, and give it the new pictures of the real nights. Then go back to step 3.
 - After two such reviews, show the user what they found and let them decide whether to go on.
 
 **Done when** every acceptance criterion holds, and either no fix that changes what the app does is left without a review, or the user has decided to stop. Findings of the last review are then fixed or [may stay](#what-may-stay).
