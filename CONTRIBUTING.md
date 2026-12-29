@@ -113,8 +113,10 @@ cargo run -p made-up-sequences --example write -- target/made-up-night
 Instead of a folder, the command also takes a project file. A relative path in it counts from the file itself:
 
 ```json
-{ "version": 1, "photos": "path/to/photos" }
+{ "version": 1, "photos": "path/to/photos", "leave_out": ["DSC_0042.NEF"], "bring_back": ["DSC_0001.NEF"] }
 ```
+
+Test shots, stray frames and duplicates are [left out](GLOSSARY.md#photos) by themselves, each with its reason in the report. `leave_out` and `bring_back` name the photos that somebody has decided about, and they always win. Both can be missing.
 
 With `--plain`, or `"plain": true` in the project, you get a plain stack to compare with.
 

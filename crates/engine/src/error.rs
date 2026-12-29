@@ -21,6 +21,20 @@ pub enum Error {
     NotAFolder { file: PathBuf },
     #[error("there are no RAW, TIFF or JPEG photos in {}", folder.display())]
     NoPhotos { folder: PathBuf },
+    #[error(
+        "the project leaves out or brings back {photo}, but that isn't among the photos in {}",
+        folder.display()
+    )]
+    UnknownPhoto { photo: String, folder: PathBuf },
+    #[error("the project both leaves out and brings back {photo}. Choose one of them")]
+    LeftOutAndBroughtBack { photo: String },
+    #[error(
+        "the project brings back {photo}, but another camera took it than the others, and photos of two cameras \
+         can't be in one picture"
+    )]
+    BroughtBackFromOtherCamera { photo: String },
+    #[error("every photo in {} is left out. Bring back at least one", folder.display())]
+    EverythingLeftOut { folder: PathBuf },
     #[error("can't read {}: {reason}", file.display())]
     Photo { file: PathBuf, reason: String },
     #[error(

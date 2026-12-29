@@ -7,7 +7,8 @@ use std::path::PathBuf;
 use anyhow::Context;
 use clap::{Parser, Subcommand, ValueEnum};
 use star_line_engine::{
-    Assumed, Doubt, Hardware, NoSkyModel, Order, Project, Reason, Report, Source,
+    Assumed, Break, ClockChange, Doubt, Hardware, NoSkyModel, Order, Project, Reason, Report,
+    SettingsChange, Source,
 };
 
 const ISSUES: &str = "https://github.com/Suv4o/star-line/issues";
@@ -123,6 +124,12 @@ fn main() -> anyhow::Result<()> {
             );
         }
     }
+    if !report.photos_are_raw {
+        println!(
+            "The photos are TIFF or JPEG files. They keep less of the stars' light and colour than RAW files, and \
+             their white balance is fixed. If you have the RAW files, stack those"
+        );
+    }
     println!("Order: {}", order(&report.order));
     for doubt in &report.order.doubts {
         println!(
@@ -130,7 +137,8 @@ fn main() -> anyhow::Result<()> {
             reason_for(*doubt, &report.order)
         );
     }
-    if !report.clock_changes.is_empty() {
+    let is_clock_changed = |change: &ClockChange| report.is_in_sequence(&change.between);
+    if report.clock_changes.iter().any(is_clock_changed) {
         println!("The camera's clock was changed during the sequence. The report says where");
     }
     if let Some(breaks) = breaks(&report) {
@@ -202,6 +210,10 @@ fn main() -> anyhow::Result<()> {
         let photos = count(photos, "photo", "photos");
         println!("Not used, because {reason}: {photos}. The report lists them");
     }
+    if !report.frames_brought_back.is_empty() {
+        let photos = count(report.frames_brought_back.len() as u64, "photo", "photos");
+        println!("Used, because the project brings them back: {photos}. The report lists them");
+    }
     if !report.files_ignored.is_empty() {
         let wanted = if report.cameras.is_empty() {
             "TIFF or JPEG"
@@ -216,8 +228,22 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// What was done about changes of the exposure time, the aperture and the ISO. `None` without any.
+/// What was done about changes of the exposure time, the aperture and the ISO, and about frames that were cut short.
+/// `None` without any.
 fn settings_changes(report: &Report) -> Option<String> {
+    let mut cut_short: Vec<_> = (report.settings_changes.iter())
+        .filter_map(|change| change.cut_short.as_ref())
+        .collect();
+    cut_short.dedup();
+    let cut_short = match cut_short.len() as u64 {
+        0 => None,
+        frames => Some(format!(
+            "{} cut short",
+            count(frames, "frame was", "frames were")
+        )),
+    };
+    let is_change = |change: &&SettingsChange| change.cut_short.is_none();
+    let changed = report.settings_changes.iter().filter(is_change).count();
     let changes = report.settings_changes.len();
     let by_settings = report
         .settings_changes
@@ -233,13 +259,17 @@ fn settings_changes(report: &Report) -> Option<String> {
              the settings are believed"
         ),
     };
-    let times = match changes {
-        0 => return None,
+    let times = match changed {
+        0 => return cut_short.map(|cut_short| format!("{cut_short}. {how}")),
         1 => "once".to_owned(),
         2 => "twice".to_owned(),
         more => format!("{more} times"),
     };
-    Some(format!("The settings were changed {times}. {how}"))
+    let cut_short = cut_short.map(|cut_short| format!(", and {cut_short}"));
+    let cut_short = cut_short.unwrap_or_default();
+    Some(format!(
+        "The settings were changed {times}{cut_short}. {how}"
+    ))
 }
 
 fn order(order: &Order) -> String {
@@ -295,9 +325,12 @@ fn left_out(report: &Report) -> Vec<(&'static str, u64)> {
     let mut reasons = Vec::<(_, u64)>::new();
     for photo in &report.frames_left_out {
         let reason = match photo.reason {
+            Reason::YourChoice => "the project leaves them out",
             Reason::SameFrame { .. } => "they show the same as another",
             Reason::OtherCamera => "another camera took them",
             Reason::MaybeOtherCamera => "another camera may have taken them",
+            Reason::TestShot => "they are test shots",
+            Reason::StrayFrame => "they aren't part of the sequence",
         };
         match reasons.iter_mut().find(|(other, _)| *other == reason) {
             Some((_, photos)) => *photos += 1,
@@ -307,10 +340,11 @@ fn left_out(report: &Report) -> Vec<(&'static str, u64)> {
     reasons
 }
 
-/// Counts the pauses and the missing frames. `None` if there are none.
+/// Counts the pauses and the missing frames in the sequence. `None` if there are none.
 fn breaks(report: &Report) -> Option<String> {
     let (mut pauses, mut missing, mut unknown) = (0, 0, 0);
-    for one in &report.breaks {
+    let in_sequence = |one: &&Break| report.is_in_sequence(&one.between);
+    for one in report.breaks.iter().filter(in_sequence) {
         if one.pause_seconds > Some(0.0) {
             pauses += 1;
         }

@@ -1571,25 +1571,25 @@ fn a_clock_that_is_put_right_is_no_pause() {
     assert_breaks(&report, &[(between, Some(1832.2), Some(0), Some(1800.0))]);
 }
 
-/// The first photos are from three days before. The camera wasn't used in between.
+/// The first half of the photos is from three days before. The camera wasn't used in between.
 #[test]
 fn a_camera_that_rested_for_days_paused() {
     let days = 3.0 * 86_400.0;
-    let (report, _, files) = stack_without(&[], &[(2, days)], counted);
+    let (report, _, files) = stack_without(&[], &[(6, days)], counted);
     assert_eq!(report["clock_changes"], json!([]));
-    let between = [files[1].as_path(), &files[2]];
+    let between = [files[5].as_path(), &files[6]];
     let pause = (between, Some(days + 32.2), Some(0), Some(days));
     assert_breaks(&report, &[pause]);
 
     // It isn't clear without a shutter count, but nobody waits twelve years.
-    let (report, _, _) = stack_without(&[], &[(2, days)], |_, _| {});
+    let (report, _, _) = stack_without(&[], &[(6, days)], |_, _| {});
     assert_eq!(report["clock_changes"], json!([]));
-    let (report, _, _) = stack_without(&[], &[(2, LONG_AGO)], |_, _| {});
+    let (report, _, _) = stack_without(&[], &[(6, LONG_AGO)], |_, _| {});
     assert_eq!(report["clock_changes"].as_array().unwrap().len(), 1);
     // In the meantime the camera took a lot of photos.
-    let (report, _, _) = stack_without(&[], &[(2, LONG_AGO)], |frame, details| {
+    let (report, _, _) = stack_without(&[], &[(6, LONG_AGO)], |frame, details| {
         counted(frame, details);
-        if frame >= 2 {
+        if frame >= 6 {
             details.shutter_count = Some(60_000 + frame);
             details.file_number = Some((103, 4000 + frame as u16));
         }
@@ -1859,19 +1859,19 @@ impl FaultyNight {
         let used = report["frames_used"].as_array().unwrap();
         let left_out = report["frames_left_out"].as_array().unwrap();
         assert_eq!(used.len() + left_out.len(), taken.len(), "{self:#?}");
-        let used: Vec<_> = used
-            .iter()
-            .map(|name| taken[name.as_str().unwrap()])
-            .collect();
+        let frame = |name: &Value| taken[name.as_str().unwrap()];
+        let used: Vec<_> = used.iter().map(frame).collect();
+        let line = report["time_line"].as_array().unwrap();
+        assert_eq!(line.len(), taken.len(), "{self:#?}");
+        let mut line: Vec<_> = line.iter().map(|photo| frame(&photo["file"])).collect();
+        line.dedup(); // copies are next to what they show again
         let is_certain = report["order"]["sure"] == true;
         if is_certain {
+            // Photos that look like test shots or stray frames aren't used, but they have their place too.
             let present = (0..self.frames.len()).filter(|&frame| self.frames[frame].is_some());
-            assert_eq!(
-                used,
-                present.collect::<Vec<_>>(),
-                "{self:#?}\n{}",
-                report["order"]
-            );
+            let present: Vec<_> = present.collect();
+            assert_eq!(line, present, "{self:#?}\n{}", report["order"]);
+            assert!(used.is_sorted(), "{self:#?}\n{}", report["order"]);
         }
         is_certain
     }

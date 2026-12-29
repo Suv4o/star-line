@@ -38,14 +38,20 @@ _Avoid_: Supported
 A place in a sequence where the photographer changed the exposure time, the aperture or the ISO, so the frames after it collected more or less light. The stars on both sides show by how much.
 _Avoid_: Exposure change, ramp
 
+**Frame cut short**:
+A frame, or one of two in a row, with a shorter exposure than those around it, because somebody stopped the camera or started it by hand. It stays in the stack and its light is evened out, but it is no settings change.
+
+**Night**:
+All photos of one folder in the order they were taken, also those that aren't part of the sequence.
+
 **Test shot**:
-A photo taken while setting up, with different settings or timing from the sequence that follows it.
+A photo taken while setting up, with different settings or timing from the sequence that follows it. Some are in the middle of a night, where the photographer tried new settings. It is left out unless the photographer brings it back.
 
 **Stray frame**:
-A photo in the same folder that isn't part of the sequence, such as a daylight picture taken the next morning.
+A photo in the same folder that isn't part of the sequence, such as a daylight picture taken the next morning. It is left out unless the photographer brings it back, and can still be the foreground frame.
 
 **Left-out frame**:
-A frame that stays in the sequence but isn't used in the stack, with the reason shown. The app or the photographer can leave a frame out or bring it back.
+A frame that stays in the sequence but isn't used in the stack, with the reason shown. The app or the photographer can leave a frame out or bring it back, and the photographer always wins.
 _Avoid_: Deleted, rejected, removed
 
 **Break**:
@@ -54,6 +60,10 @@ _Avoid_: Gap (that's in a trail)
 
 **Pause**:
 A time between two frames in which the camera took no photos, beyond the usual dead time.
+
+**Timer**:
+What sets off the camera again and again at the same interval, however long the exposures are: a remote, an app in a phone or the camera itself. The camera then rests longer after a short exposure, but that is no pause.
+_Avoid_: Intervalometer
 
 **Missing frame**:
 A photo that the camera took and numbered between two frames, but that isn't in the folder.
@@ -74,8 +84,16 @@ _Avoid_: Session, catalogue
 What the photographer sees of the app. It shows the picture and what the engine reports, and does no image work itself.
 _Avoid_: GUI, frontend
 
+**Time line**:
+Every photo of the folder in the order it was taken, left-out frames included. The window draws it along the bottom, with the breaks, settings changes and clock changes between them.
+_Avoid_: Filmstrip, sequence bar
+
+**What the app noticed**:
+The list in the window that says in plain words what the report found. A click on a line goes to its frame on the time line.
+_Avoid_: Warnings, messages, log
+
 **Report**:
-What the engine found and did for one stack: the frames used, how their order was found and how sure it is, the breaks, clock changes and settings changes between them, the frames that the night sky comes from, the sky model or why there is none, how much of the picture is sky, the frames it left out, the cameras, the white balance, the files it ignored, what did the work and the time each step took. It is written next to the picture.
+What the engine found and did for one stack: the frames used, how their order was found and how sure it is, the breaks, clock changes and settings changes between them, the frames that the night sky comes from, the sky model or why there is none, how much of the picture is sky, the time line, the frames it left out and those the photographer brought back, the cameras, the white balance, the files it ignored, what did the work and the time each step took. It is written next to the picture.
 _Avoid_: Log, summary
 
 ### Trails

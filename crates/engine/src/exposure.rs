@@ -32,16 +32,38 @@ impl Settings {
         }
     }
 
-    /// Whether they are the same. Some cameras write 30 seconds in several ways, such as 29.9.
-    fn are_like(&self, other: &Self) -> bool {
-        let alike = |a: Option<f64>, b: Option<f64>| match (a, b) {
-            (Some(a), Some(b)) => (a / b - 1.0).abs() < 0.02,
-            (None, None) => true,
-            _ => false,
-        };
+    /// Whether they are the same.
+    pub fn are_like(&self, other: &Self) -> bool {
+        self.are_as_long_as(other) && self.are_like_but_for_time(other)
+    }
+
+    /// Whether the exposure times are the same.
+    pub fn are_as_long_as(&self, other: &Self) -> bool {
         alike(self.seconds, other.seconds)
-            && alike(self.aperture, other.aperture)
-            && alike(self.iso, other.iso)
+    }
+
+    /// Whether they are the same, or were meant to be.
+    pub fn are_meant_like(&self, other: &Self) -> bool {
+        self.are_meant_as_long_as(other) && self.are_like_but_for_time(other)
+    }
+
+    /// Whether the exposure times are the same, or were meant to be. Whoever ends each exposure by hand is off by a few
+    /// percent. The exposure times of a camera are further apart.
+    pub fn are_meant_as_long_as(&self, other: &Self) -> bool {
+        match (self.seconds, other.seconds) {
+            (Some(one), Some(other)) => one.max(other) <= 1.1 * one.min(other),
+            _ => self.are_as_long_as(other),
+        }
+    }
+
+    /// Whether they are the same but for the exposure time.
+    fn are_like_but_for_time(&self, other: &Self) -> bool {
+        alike(self.aperture, other.aperture) && alike(self.iso, other.iso)
+    }
+
+    /// Whether both exposure times are known, and this one is shorter.
+    fn is_shorter_than(&self, other: &Self) -> bool {
+        self.seconds.is_some() && self.seconds < other.seconds
     }
 
     /// How many times as much light a frame with the settings `after` collects. What one of the two doesn't say is
@@ -56,11 +78,22 @@ impl Settings {
     }
 }
 
-/// A place where the photographer changed the exposure time, the aperture or the ISO.
+/// Some cameras write 30 seconds in several ways, such as 29.9.
+fn alike(a: Option<f64>, b: Option<f64>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => (a / b - 1.0).abs() < 0.02,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// A place where the photographer changed the exposure time, the aperture or the ISO, or where a frame was cut short.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SettingsChange {
     /// The file names of the frames before and after it.
     pub between: [String; 2],
+    /// The file name of the one of them that was cut short. `None` if the settings were changed.
+    pub cut_short: Option<String>,
     /// How many times as much light the frame after it collected, going by its settings.
     pub by_settings: f64,
     /// The same, measured from the stars on both sides. `None` if there are too few.
@@ -180,9 +213,11 @@ pub(crate) fn find(
     let others = kind_of.len() - 1;
     let test_shots = (others / 10).max((others / 4).min(5));
     let reference = most_light_first[test_shots];
+    let cut_short = cut_short(&stretches, &kind_of, &kinds);
     let changes = (1..stretches.len()).map(|stretch| SettingsChange {
         between: [stretches[stretch].start - 1, stretches[stretch].start]
             .map(|frame| names[frame].clone()),
+        cut_short: cut_short[stretch].map(|frame| names[stretches[frame].start].clone()),
         by_settings: by_settings(stretch - 1, stretch),
         by_stars: next_to_each_other[stretch - 1].map(|times| times.log.exp()),
         used: (light[kind_of_stretch(stretch)] - light[kind_of_stretch(stretch - 1)]).exp(),
@@ -196,6 +231,59 @@ pub(crate) fn find(
             .map(|&kind| kinds[kind].seconds.zip(kinds[reference].seconds))
             .collect(),
     }
+}
+
+/// For each stretch, which one is the frame cut short that makes its settings differ from those before it: this stretch
+/// or the one before. `None` if somebody changed the settings there.
+fn cut_short(
+    stretches: &[Range<usize>],
+    kind_of: &[usize],
+    kinds: &[Settings],
+) -> Vec<Option<usize>> {
+    let number = |stretch: usize| kind_of[stretches[stretch].start];
+    let kind = |stretch: usize| &kinds[number(stretch)];
+    // Whether the settings stayed for a while.
+    let mut is_steady = vec![false; kinds.len()];
+    for (stretch, frames) in stretches.iter().enumerate() {
+        is_steady[number(stretch)] |= frames.len() > 1;
+    }
+    let mut cut_short = vec![None; stretches.len()];
+    let places: Vec<_> = (0..stretches.len()).collect();
+    for some in places.chunk_by(|&a, &b| is_steady[number(a)] == is_steady[number(b)]) {
+        let (first, next) = (some[0], some[some.len() - 1] + 1);
+        if is_steady[number(first)] {
+            continue;
+        }
+        let before = first.checked_sub(1);
+        let after = Some(next).filter(|&next| next < stretches.len());
+        let around: Vec<_> = before.into_iter().chain(after).collect();
+        // How many frames in a row somebody may have stopped. With more, the photographer or the camera follows the dusk
+        // or the dawn, with one frame at each exposure time. At the start and the end, two are enough for that.
+        let most = match around[..] {
+            [_, _] => 2,
+            [beside] if stretches[beside].len() > 1 => 1,
+            _ => 0,
+        };
+        let is_shorter =
+            |&one: &usize| (around.iter()).all(|&other| kind(one).is_shorter_than(kind(other)));
+        if some.len() > most || !some.iter().all(is_shorter) {
+            continue;
+        }
+        let changes = first.max(1)..=after.unwrap_or(next - 1);
+        for change in changes.clone() {
+            if kind(change - 1).are_like_but_for_time(kind(change)) {
+                cut_short[change] = Some(change.min(next - 1));
+            }
+        }
+        // Somebody may also stop a frame to set another exposure time.
+        if let (Some(before), Some(after)) = (before, after)
+            && !kind(before).are_meant_like(kind(after))
+            && cut_short[changes].iter().all(Option::is_some)
+        {
+            cut_short[after] = None;
+        }
+    }
+    cut_short
 }
 
 /// Compares the stars of frames.

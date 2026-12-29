@@ -239,8 +239,13 @@ impl RandomNight {
             judged.listed = unconfirmed(report);
         }
         let model = Model::of(report, night);
+        // After a few frames, a long pause makes them look like test shots.
+        let left_out = report["frames_left_out"].as_array().unwrap();
+        let left_out: Vec<_> = (left_out.iter())
+            .map(|photo| number(&photo["file"]) as u32)
+            .collect();
         let frames: Vec<u32> = (0..night.frames)
-            .filter(|frame| !self.deleted.contains(frame))
+            .filter(|frame| !self.deleted.contains(frame) && !left_out.contains(frame))
             .collect();
         assert_eq!(frames.len(), model.turned_degrees.len(), "{report}");
         // A camera that trembles moves the stars as well.

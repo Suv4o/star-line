@@ -98,7 +98,7 @@ pub fn stack(
     let started = Instant::now();
     let mut seconds = StepSeconds::default();
     let folder = photo::find(&project.photos)?;
-    let sequence = Sequence::find(&folder.photos);
+    let sequence = Sequence::find(&folder.photos, project)?;
     let reader = Reader::new(&sequence.frames, folder.raw)?;
     let card = match on {
         Some(Hardware::Processor) => Ok(None),
@@ -175,6 +175,9 @@ pub fn stack(
         breaks: sequence.breaks,
         clock_changes: sequence.clock_changes,
         frames_left_out: sequence.left_out,
+        frames_brought_back: sequence.brought_back,
+        time_line: sequence.time_line,
+        photos_are_raw: folder.raw,
         files_ignored: names(&folder.others),
         cameras: reader.cameras().to_vec(),
         white_balance: reader.white_balance(),

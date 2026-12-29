@@ -884,6 +884,62 @@ fn the_report_says_where_neither_the_clock_nor_the_stars_tell_the_time() {
     }
 }
 
+#[test]
+fn frames_that_are_left_out_dont_hide_a_pause() {
+    let mut night = night(View {
+        north_pole: [0.2, -0.35, 0.9],
+        lens: wide_angle(),
+    });
+    // The clouds stay, so the stars don't tell how long it was.
+    night.clouds = vec![Clouds {
+        frames: 18..30,
+        cover: 1.0,
+        light: [0.10, 0.08, 0.06],
+    }];
+    night.pauses = vec![(20, 1000.0)];
+    let step = |from: u32, to: u32, assumed: &str| {
+        let between = [from, to].map(|frame| format!("frame-{frame:04}.tif"));
+        json!({ "between": between, "assumed": assumed })
+    };
+    // From which frames on the clock was set back by an hour, which frames are left out, and the steps that nobody knows.
+    for (changes, leave_out, unconfirmed) in [
+        (vec![], vec![1, 11], vec![step(20, 21, "camera_clock")]),
+        (vec![], vec![21], vec![step(20, 22, "camera_clock")]),
+        (vec![21], vec![1, 11], vec![step(20, 21, "usual_time")]),
+        (vec![21], vec![21], vec![step(20, 22, "usual_time")]),
+        (
+            vec![21, 25],
+            vec![1, 11],
+            vec![step(20, 21, "usual_time"), step(24, 25, "usual_time")],
+        ),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let photos = home.path().join("photos");
+        fs::create_dir(&photos).unwrap();
+        let change = |frame, details: &mut Details| {
+            details.shutter_count = Some(5000 + frame);
+            let changes = changes.iter().filter(|&&from| frame + 1 >= from).count();
+            *details.clock.as_mut().unwrap() -= 3600.0 * changes as f64;
+        };
+        night.write_with(&photos, FileType::Tiff16, change).unwrap();
+        let project = home.path().join("project.json");
+        let names: Vec<_> = (leave_out.iter())
+            .map(|frame| format!("frame-{frame:04}.tif"))
+            .collect();
+        let wanted = json!({ "version": 1, "photos": "photos", "leave_out": names });
+        fs::write(&project, wanted.to_string()).unwrap();
+        let out = home.path().join("out");
+        let output = stack(&[], &project, &out);
+        assert!(output.status.success(), "{output:?}");
+        let text = fs::read_to_string(out.join("report.json")).unwrap();
+        let report: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let what = format!("the clock changed at {changes:?}, without {leave_out:?}");
+        let model = &report["sky_model"];
+        assert_eq!(model["unconfirmed_steps"], json!(unconfirmed), "{what}");
+        assert_eq!(model["turned_degrees"][0], json!(0.0), "{what}");
+    }
+}
+
 /// Stacks a night whose clock somebody changed: from which frames on, and by how many seconds. Some frames don't
 /// say when they were taken. The order they were taken in is known all the same.
 fn report_of(
@@ -914,11 +970,14 @@ fn change_the_clock(
 /// The steps that the report calls unconfirmed, by the numbers of their second frames.
 fn unconfirmed(report: &serde_json::Value) -> Vec<usize> {
     let steps = report["sky_model"]["unconfirmed_steps"].as_array().unwrap();
-    let number = |step: &serde_json::Value| {
-        let name = step["between"][1].as_str().unwrap();
-        name["frame-".len()..][..4].parse::<usize>().unwrap() - 1
-    };
-    steps.iter().map(number).collect()
+    let second = |step: &serde_json::Value| number(&step["between"][1]);
+    steps.iter().map(second).collect()
+}
+
+/// Which frame of a made-up night a file is, from its name in a report.
+fn number(file: &serde_json::Value) -> usize {
+    let name = file.as_str().unwrap();
+    name["frame-".len()..][..4].parse::<usize>().unwrap() - 1
 }
 
 /// How far off a step may be without being listed. In that time, a star moves by up to 0.2 px in these pictures

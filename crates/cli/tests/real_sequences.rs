@@ -111,6 +111,19 @@ fn stack_with(options: &[&str], folder: &Path) -> (Picture, serde_json::Value) {
     (open(&out.path().join("stack.tif")), report)
 }
 
+/// A project with all photos of a folder, also those that would be left out.
+fn with_every_photo(photos: &Path) -> tempfile::NamedTempFile {
+    let is_wanted = |file: &PathBuf| is_photo(file, &RAW) || is_photo(file, &FINISHED);
+    let files = files(photos).into_iter().filter(is_wanted);
+    let names: Vec<_> = files
+        .map(|file| file.file_name().unwrap().to_str().unwrap().to_owned())
+        .collect();
+    let project = serde_json::json!({ "version": 1, "photos": photos, "bring_back": names });
+    let file = tempfile::NamedTempFile::new().unwrap();
+    fs::write(&file, project.to_string()).unwrap();
+    file
+}
+
 /// The folder with everything that the command wrote, and the report.
 #[track_caller]
 fn results_of(options: &[&str], folder: &Path) -> (tempfile::TempDir, serde_json::Value) {
@@ -134,7 +147,7 @@ fn results_of(options: &[&str], folder: &Path) -> (tempfile::TempDir, serde_json
 fn no_light_is_lost_from_real_sequences() {
     for_each_sequence(&FINISHED, |folder, frames| {
         let name = folder.display();
-        let (stack, report) = stack_with(&["--plain"], folder);
+        let (stack, report) = stack_with(&["--plain"], with_every_photo(folder).path());
         let used = report["frames_used"].as_array().unwrap().len();
         assert_eq!(used, frames.len(), "{name}: frames used");
         println!(
@@ -179,6 +192,7 @@ fn no_light_is_lost_from_real_raw_sequences() {
             }
             alone.push((frame, folder));
         }
+        let some = with_every_photo(some.path());
         let (whole, report) = stack(some.path());
         println!(
             "tested {name}: {}, {}, on {}",
@@ -333,20 +347,19 @@ fn real_sequences_are_put_in_order_whatever_the_files_are_called() {
 
             let (_, report) = stack(renamed.path());
 
-            let used = report["frames_used"].as_array().unwrap().iter();
-            let used: Vec<_> = used
-                .map(|name| originals[name.as_str().unwrap()].clone())
+            // Test shots and stray frames have their place in the order too.
+            let line = report["time_line"].as_array().unwrap().iter();
+            let line: Vec<_> = line
+                .map(|photo| originals[photo["file"].as_str().unwrap()].clone())
                 .collect();
-            println!("ordered {name}: {} frames, {}", used.len(), report["order"]);
-            assert!(used == frames, "{name}: the order is wrong");
+            println!("ordered {name}: {} frames, {}", line.len(), report["order"]);
+            assert!(line == frames, "{name}: the order is wrong");
             assert_eq!(report["order"]["sure"], true, "{name}");
             if report["order"]["confirmed_by"][0] == "shutter_count" {
                 // Between the frames that are used here, the camera took three others.
                 let breaks = report["breaks"].as_array().unwrap().len();
-                assert!(
-                    breaks + 2 >= frames.len(),
-                    "{name}: missing frames weren't noticed"
-                );
+                let used = report["frames_used"].as_array().unwrap().len();
+                assert!(breaks + 2 >= used, "{name}: missing frames weren't noticed");
             }
         });
     }
