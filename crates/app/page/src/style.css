@@ -161,7 +161,18 @@ svg {
 #picture {
   display: grid;
   height: 100%;
-  grid-template: 48px minmax(0, 1fr) / minmax(0, 1fr);
+  grid-template: 48px minmax(0, 1fr) 112px / minmax(0, 1fr) 280px;
+}
+
+@media (max-width: 900px) {
+  #picture {
+    grid-template-columns: minmax(0, 1fr) 220px;
+  }
+}
+
+#picture header,
+#picture footer {
+  grid-column: 1 / -1;
 }
 
 #picture header {
@@ -187,10 +198,6 @@ svg {
   color: var(--text-soft);
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.notes span + span::before {
-  content: " · ";
 }
 
 output {
@@ -223,6 +230,283 @@ output {
   pointer-events: none;
 }
 
+/* The choices, and what the engine says about the night */
+
+aside {
+  overflow-y: auto;
+  border-left: 1px solid var(--surround);
+  background: var(--bar);
+}
+
+.changed {
+  display: flex;
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 14px 16px;
+  background: var(--raised);
+}
+
+.noticed {
+  padding: 14px 0;
+}
+
+.noticed h2,
+.noticed > p,
+.noticed li > div {
+  padding: 0 16px;
+}
+
+.noticed h2 {
+  margin-bottom: 8px;
+  font-size: 13px;
+}
+
+.noticed small,
+.noticed > p {
+  color: var(--text-soft);
+}
+
+.noticed small {
+  display: block;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.noticed ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.noticed li {
+  padding: 6px 0;
+}
+
+/* The whole line can be clicked. */
+.noticed .to-frame {
+  width: 100%;
+  height: auto;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 0;
+  text-align: left;
+  white-space: normal;
+}
+
+.noticed .to-frame span {
+  text-decoration: underline;
+  text-decoration-color: var(--edge);
+  text-underline-offset: 3px;
+}
+
+.noticed output {
+  flex: none;
+}
+
+button.small {
+  height: 24px;
+  margin: 4px 16px 2px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+/* The time line */
+
+#picture footer {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  padding: 8px 16px;
+  background: var(--bar);
+}
+
+.details {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.details div {
+  min-width: 0;
+  flex: 1;
+}
+
+.details p {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.details p + p {
+  color: var(--text-soft);
+}
+
+.line {
+  display: flex;
+  height: 36px;
+  align-items: flex-end;
+  margin: auto 0 4px;
+  touch-action: none;
+}
+
+.line .frame {
+  position: relative;
+  height: 100%;
+  flex: 1 1 0;
+}
+
+.frame::before {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: calc(100% - min(25%, 3px));
+  height: 28px;
+  background: var(--text-soft);
+  content: "";
+}
+
+.narrow .frame::before {
+  width: 100%;
+}
+
+/* Shorter, so that nobody has to tell two greys apart. */
+.frame.left-out::before {
+  height: 12px;
+  background: var(--gray);
+}
+
+.frame[aria-selected="true"]::before {
+  background: white;
+}
+
+.frame[aria-selected="true"]::after {
+  position: absolute;
+  top: 0;
+  left: calc(50% - 5px);
+  border: 5px solid transparent;
+  border-top: 6px solid white;
+  border-bottom: 0;
+  content: "";
+}
+
+/* What happened between two frames */
+.pause,
+.missing,
+.settings,
+.clock {
+  position: relative;
+  height: 28px;
+  flex: 0 1 auto;
+}
+
+/* The line goes on without frames. */
+.pause {
+  width: 14px;
+  background: repeating-linear-gradient(90deg, var(--text-soft) 0 3px, transparent 3px 5px) 1px 50% / 100% 2px no-repeat;
+}
+
+/* The outline of a frame that isn't there. */
+.missing {
+  width: 7px;
+  margin: 0 1px;
+  border: 1px dashed var(--text-soft);
+}
+
+.settings,
+.clock {
+  width: 9px;
+  background: linear-gradient(white, white) 50% 0 / 1px 100% no-repeat;
+}
+
+.settings::before,
+.clock::before {
+  position: absolute;
+  top: 0;
+  left: 1px;
+  width: 7px;
+  height: 7px;
+  background: white;
+  content: "";
+  transform: rotate(45deg);
+}
+
+/* Many marks share a part of the time line. Their signs may overlap then. */
+.crowded i {
+  width: var(--mark);
+  flex: none;
+  margin: 0;
+}
+
+.crowded .pause {
+  background-position: 0 50%;
+}
+
+.crowded .missing {
+  border-width: 0 0 0 1px;
+}
+
+.crowded i::before {
+  /* Wider than its mark, and in front of the frames beside it. */
+  z-index: 1;
+  left: calc(50% - 3.5px);
+}
+
+.clock::before {
+  border-radius: 50%;
+}
+
+.scale,
+.scale ul,
+.scale li {
+  display: flex;
+  align-items: center;
+}
+
+.scale {
+  justify-content: space-between;
+  color: var(--text-soft);
+  font-size: 11px;
+}
+
+.scale ul {
+  overflow: hidden;
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+}
+
+.scale li {
+  flex: none;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+/* The marks again, at half their size */
+.scale i {
+  height: 14px;
+}
+
+.scale .frame {
+  position: relative;
+  width: 5px;
+}
+
+.scale .frame::before {
+  left: 0;
+  width: 100%;
+  height: 14px;
+}
+
+.scale .left-out::before {
+  height: 6px;
+}
+
 /* What is going on */
 
 #messages {
@@ -234,6 +518,11 @@ output {
   flex-direction: column;
   gap: 12px;
   transform: translateX(-50%);
+}
+
+/* Above the time line, which can be used all the time. */
+#picture:not([hidden]) ~ #messages {
+  bottom: 128px;
 }
 
 #messages section {

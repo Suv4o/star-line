@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { reportOn } from "./nights.ts";
 import { positions, StandInEngine } from "./stand-in-engine.ts";
 
 const picture = { width: 900, height: 600, paint: positions };
@@ -25,7 +26,7 @@ test("a dropped folder is stacked and shown", async ({ page }) => {
   await engine.progress("stacking", 264, 264);
   await expect(page.getByText("Finishing the picture")).toBeVisible();
 
-  await engine.finish({ ...picture, report: { frames_used: Array(264).fill("1.tif") } });
+  await engine.finish({ ...picture, report: reportOn(264) });
 
   await expect(page.locator("canvas[data-sharp=true]")).toBeVisible();
   await expect(page.getByRole("heading", { name: "Пелистер 2022", exact: true })).toBeVisible();
@@ -115,7 +116,7 @@ test("a second folder waits until the first is done, and its picture replaces th
   await expect(page.getByRole("button", { name: "Open…" })).toBeDisabled();
 
   engine.tiles.length = 0;
-  await engine.finish({ ...picture, report: { frames_used: ["only.tif"] } });
+  await engine.finish({ ...picture, report: reportOn(1) });
   await expect(page.getByText("1 frame", { exact: true })).toBeVisible();
   await expect(page.locator("canvas[data-sharp=true]")).toBeVisible();
   expect(engine.tiles.length).toBeGreaterThan(0);
@@ -133,41 +134,4 @@ test("a folder that can't be stacked leaves the picture there", async ({ page })
   await expect(page.locator("canvas")).toBeVisible();
   await page.getByRole("button", { name: "Close" }).click();
   await expect(page.getByRole("alert")).toBeHidden();
-});
-
-test("nothing that the engine left out or couldn't do stays unsaid", async ({ page }) => {
-  const engine = await StandInEngine.start(page);
-
-  await engine.show({
-    ...picture,
-    report: {
-      order: { sure: false },
-      frames_left_out: [
-        { file: "DSC_0007 copy.NEF", reason: "same_frame", as: "DSC_0007.NEF" },
-        { file: "IMG_0412.CR2", reason: "other_camera" },
-        { file: "IMG_0413.CR2", reason: "maybe_other_camera" },
-      ],
-      files_ignored: ["DSC_0001.JPG", "notes.txt"],
-      cameras: [
-        { name: "Nikon D800", tested: true },
-        { name: "Canon EOS 6D", tested: false },
-      ],
-      graphics_card_trouble: "the card has too little memory",
-    },
-  });
-
-  await expect(page.getByText("The order isn't certain")).toBeVisible();
-  await expect(page.getByText("3 frames left out")).toHaveAttribute(
-    "title",
-    "DSC_0007 copy.NEF: shows the same as DSC_0007.NEF\n" +
-      "IMG_0412.CR2: taken by another camera\n" +
-      "IMG_0413.CR2: may be from another camera",
-  );
-  await expect(page.getByText("2 files not used")).toHaveAttribute("title", "DSC_0001.JPG\nnotes.txt");
-  await expect(page.getByText("Canon EOS 6D: not tested yet")).toBeVisible();
-  await expect(page.getByText("Nikon D800")).toBeHidden();
-  await expect(page.getByText("Stacked without the graphics card")).toHaveAttribute(
-    "title",
-    "the card has too little memory",
-  );
 });

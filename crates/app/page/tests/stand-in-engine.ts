@@ -2,7 +2,7 @@
 // `crates/app/tests/start_up.rs` checks the page with the real ones.
 
 import type { Page } from "@playwright/test";
-import type { Progress, Report } from "../src/engine.ts";
+import type { Progress, Project, Report } from "../src/engine.ts";
 import { recordedReport } from "./recorded-report.ts";
 
 export type Colour = [red: number, green: number, blue: number];
@@ -28,7 +28,7 @@ export interface StandInPicture {
 export type GraphicsCard = "a card" | "none" | { name: string };
 
 interface InPage {
-  calls: { command: string; folder?: string }[];
+  calls: { command: string; project?: Project }[];
   chosen: string | null;
   dialogTrouble: string | null;
   moveToScreen(density: number): void;
@@ -124,10 +124,15 @@ export class StandInEngine {
     await this.page.evaluate((density) => window.standIn.moveToScreen(density), density);
   }
 
-  /** The folders that the engine was asked to stack. */
-  async opened(): Promise<string[]> {
+  /** What the engine was asked to stack. */
+  async projects(): Promise<Project[]> {
     const calls = await this.page.evaluate(() => window.standIn.calls);
-    return calls.filter(({ command }) => command === "open_folder").map(({ folder }) => folder ?? "");
+    return calls.flatMap(({ command, project }) => (command === "stack_photos" && project ? [project] : []));
+  }
+
+  /** The folders that it was asked to stack. */
+  async opened(): Promise<string[]> {
+    return (await this.projects()).map(({ photos }) => photos);
   }
 
   private tile(name: string): Buffer | null {
@@ -195,7 +200,7 @@ function standInForTauri() {
 
   const commands: Record<string, (options: any) => unknown> = {
     choose_folder: () => (window.standIn.dialogTrouble === null ? window.standIn.chosen : Promise.reject(window.standIn.dialogTrouble)),
-    open_folder: (options) =>
+    stack_photos: (options) =>
       new Promise((resolve, reject) => {
         progress = { id: options.progress.id, index: 0 };
         answer = ({ opened, trouble }) => (trouble === undefined ? resolve(opened) : reject(trouble));
@@ -216,10 +221,10 @@ function standInForTauri() {
       },
       unregisterCallback: (id: number) => callbacks.delete(id),
       convertFileSrc: (path: string, protocol: string) => `http://${protocol}.localhost/${encodeURIComponent(path)}`,
-      async invoke(command: string, options: { folder?: string }) {
+      async invoke(command: string, options: { project?: Project }) {
         const run = commands[command];
         if (!run) throw new Error(`the stand-in engine doesn't know ${command}`);
-        window.standIn.calls.push({ command, folder: options?.folder });
+        window.standIn.calls.push({ command, project: options?.project });
         return run(options);
       },
     },

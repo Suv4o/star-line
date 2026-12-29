@@ -5,6 +5,9 @@ import { positionOf, positions, StandInEngine, type Colour, type GraphicsCard, t
 const SURROUND: Colour = [31, 31, 31];
 const cards: GraphicsCard[] = ["a card", "none"];
 
+/** The size of a window in which the picture has this much room, between the bar, the panel and the time line. */
+const windowFor = (width: number, height: number) => ({ width: width + (width + 220 <= 900 ? 220 : 280), height: height + 48 + 112 });
+
 const sharp = (page: Page) => page.locator("canvas[data-sharp=true]").waitFor();
 const at100 = async (page: Page) => {
   await page.getByRole("button", { name: "100%" }).click();
@@ -54,8 +57,8 @@ for (const card of cards) {
 
     for (const density of [1, 1.25, 2]) {
       test.describe(() => {
-        // The app's smallest window. With more points, taking 14 photos is too slow on small computers.
-        test.use({ deviceScaleFactor: density, viewport: { width: 640, height: 480 } });
+        // With more points, taking 14 photos is too slow on small computers.
+        test.use({ deviceScaleFactor: density, viewport: windowFor(640, 432) });
 
         test(`tiles meet on whole points of the screen at every zoom, ${density} to a CSS pixel`, async ({ page }) => {
           // Every tile has one colour, so a seam or a blurred edge shows as any other colour.
@@ -261,11 +264,11 @@ test("a new window size keeps the whole picture whole, and 100% at its place", a
   const engine = await StandInEngine.start(page);
   await engine.show({ width: 4000, height: 2608, paint: positions });
 
-  await page.setViewportSize({ width: 800, height: 700 });
+  await page.setViewportSize(windowFor(800, 652));
   await expect(page.locator("output")).toHaveText("20%");
 
   await at100(page);
-  await page.setViewportSize({ width: 600, height: 500 });
+  await page.setViewportSize(windowFor(600, 452));
   await expect.poll(async () => (await photograph(page)).width).toBe(600);
   await sharp(page);
   const { x, y } = expectPointForPoint(await photograph(page));
@@ -274,13 +277,13 @@ test("a new window size keeps the whole picture whole, and 100% at its place", a
 
 test("at 100%, a window that grows until the picture fits shows the whole picture", async ({ page }) => {
   const engine = await StandInEngine.start(page);
-  await page.setViewportSize({ width: 640, height: 480 });
+  await page.setViewportSize(windowFor(640, 432));
   await engine.show({ width: 900, height: 600, paint: positions });
   await at100(page);
   const whole = page.getByRole("button", { name: "Whole picture" });
   await expect(whole).toHaveAttribute("aria-pressed", "false");
 
-  await page.setViewportSize({ width: 1000, height: 700 });
+  await page.setViewportSize(windowFor(1000, 652));
   await expect(whole).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator("output")).toHaveText("100%");
 });

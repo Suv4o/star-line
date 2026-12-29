@@ -15,6 +15,7 @@ Code review checks a change against these rules. `cargo fmt` and `cargo clippy` 
 - The page may load nothing but its own files and tiles. The rules for that (`csp`) and what it may ask Tauri for (`capabilities/`) stay as strict as they can be.
 - Inside the engine, light is linear and in 32-bit floating point. Only developing TIFF and JPEG photos, writing the picture and cutting it into tiles deal with the sRGB curve.
 - Developing a frame, making the night sky, averaging the foreground and keeping the brightest light are there twice: in Rust for the processor, and in `crates/engine/src/graphics_card.wgsl` and `stacking.wgsl` for the graphics card. Change both together.
+- What becomes of a photo after the user has decided about it is there twice as well: in `crates/engine/src/sequence.rs`, and in `crates/app/page/src/night.ts`, because the page shows a choice before the next stack. `crates/app/page/tests/choices.json` has cases that the tests of both go through. Add one for every new rule.
 - Frames are streamed. Never keep all of them, in memory or in temporary files: a night has hundreds, and it has to fit a computer with 16 GB.
 - The project and the report are versioned JSON. Once a version has been released, a change that older files can't follow gets a new version number.
 

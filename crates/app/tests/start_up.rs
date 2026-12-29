@@ -93,6 +93,7 @@ fn check(window: &WebviewWindow) {
     a_folder_without_photos_is_explained(window, &home.path().join("empty"));
     a_night_is_shown_exactly_as_the_engine_stacks_it(window, &home.path().join("night"));
     fine_details_keep_their_brightness_from_further_away(window, &home.path().join("rows"));
+    a_frame_can_be_left_out_and_brought_back(window, &home.path().join("another night"));
 }
 
 fn a_folder_without_photos_is_explained(window: &WebviewWindow, folder: &Path) {
@@ -224,6 +225,40 @@ fn fine_details_keep_their_brightness_from_further_away(window: &WebviewWindow, 
     let whole = look(window, (0.0, 0.0));
     let middle = whole.get_pixel(whole.width() / 2, whole.height() / 2).0;
     assert_alike(middle, [188; 3], "rows of black and white");
+}
+
+/// The page tells the engine what the user decided. If a choice got lost on the way, the page would still offer to stack
+/// again.
+fn a_frame_can_be_left_out_and_brought_back(window: &WebviewWindow, folder: &Path) {
+    fs::create_dir(folder).unwrap();
+    let night = MadeUpSequence {
+        frames: 3,
+        ..Default::default()
+    };
+    let files = night.write(folder, FileType::Tiff16).unwrap();
+    fs::copy(&files[2], folder.join("the same again.tif")).unwrap();
+    let is_stacked = |frames: &str, state: &str| {
+        format!(
+            "document.querySelector('.notes').innerText === '{frames}'
+                && text().includes('{state}') && !button('Stack again')"
+        )
+    };
+    drop_on(window, folder);
+    wait_for(window, &is_stacked("3 of 4 frames", "Used"));
+
+    let to_the_last = "document.querySelector('[role=listbox]')
+        .dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));";
+    run(window, to_the_last);
+    wait_for(window, "text().includes('Left out: shows the same as')");
+    click(window, "Use this frame");
+    wait_for(window, "button('Stack again')");
+    click(window, "Stack again");
+    wait_for(window, &is_stacked("3 of 4 frames", "Brought back by you"));
+
+    click(window, "Leave out");
+    wait_for(window, "button('Stack again')");
+    click(window, "Stack again");
+    wait_for(window, &is_stacked("2 of 4 frames", "Left out: "));
 }
 
 /// How many bytes the tile at the top left has. Null if the engine doesn't hand it out.

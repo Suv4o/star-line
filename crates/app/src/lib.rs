@@ -1,11 +1,11 @@
 //! Star Line's window: a thin layer over the engine. The page in `page/` is all the user sees. It asks for
-//! folders to be stacked, and fetches the picture in tiles. `page/src/engine.ts` is the other end.
+//! photos to be stacked, and fetches the picture in tiles. `page/src/engine.ts` is the other end.
 
 use std::path::PathBuf;
 use std::sync::{Mutex, RwLock};
 use std::{num, thread};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use star_line_engine::{Progress, Project, Report, Tiles};
 use tauri::ipc::Channel;
 use tauri::{Builder, Context, Manager, State, Window, Wry, async_runtime, http};
@@ -25,7 +25,7 @@ pub fn builder() -> Builder<Wry> {
     Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Shown::default())
-        .invoke_handler(tauri::generate_handler![choose_folder, open_folder])
+        .invoke_handler(tauri::generate_handler![choose_folder, stack_photos])
         .register_asynchronous_uri_scheme_protocol("tile", |app, request, responder| {
             let app = app.app_handle().clone();
             async_runtime::spawn_blocking(move || {
@@ -58,9 +58,17 @@ struct Picture {
 }
 
 #[derive(Serialize)]
-struct Opened {
+struct Stacked {
     picture: Picture,
     report: Report,
+}
+
+/// What the page wants to be stacked. See [`Project`].
+#[derive(Deserialize)]
+struct Wanted {
+    photos: PathBuf,
+    leave_out: Vec<String>,
+    bring_back: Vec<String>,
 }
 
 /// Lets the user choose a folder. `None` if they change their mind.
@@ -72,22 +80,26 @@ async fn choose_folder(window: Window) -> Result<Option<PathBuf>, String> {
     path.transpose().map_err(|reason| reason.to_string())
 }
 
-/// Stacks a folder of photos and gets the picture ready to be shown.
+/// Stacks the photos of a folder and gets the picture ready to be shown.
 #[tauri::command(async)]
-fn open_folder(
-    folder: PathBuf,
+fn stack_photos(
+    project: Wanted,
     progress: Channel<Progress>,
     shown: State<'_, Shown>,
-) -> Result<Opened, String> {
+) -> Result<Stacked, String> {
     let _working = shown.working.lock().expect("no stack has panicked");
-    let project = Project::new(folder);
+    let project = Project {
+        leave_out: project.leave_out,
+        bring_back: project.bring_back,
+        ..Project::new(project.photos)
+    };
     let tell = |now| {
         // Nobody listens any more if the page was closed.
         progress.send(now).ok();
     };
     let (picture, report) =
         star_line_engine::stack(&project, None, tell).map_err(|reason| reason.to_string())?;
-    Ok(Opened {
+    Ok(Stacked {
         picture: shown.replace(Tiles::new(picture)),
         report,
     })
