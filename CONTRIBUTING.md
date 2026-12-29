@@ -124,6 +124,24 @@ With `--plain`, or `"plain": true` in the project, you get a plain stack to comp
 
 To test a new effect, such as hot pixels or a bumped tripod, add it to `crates/made-up-sequences`. The top of its `src/lib.rs` says where each kind of effect goes.
 
+### Photos of the window
+
+These draw a night with everything that the time line marks, stack it and photograph the page, in a window as large as the real one and in the smallest:
+
+```bash
+cargo run --release -p made-up-sequences --example write -- target/eventful crates/made-up-sequences/nights/eventful.csv
+```
+
+```bash
+cargo run --release -- stack target/eventful --out target/eventful-results
+```
+
+```bash
+npm --prefix crates/app/page run photograph -- target/eventful-results target/photos
+```
+
+The photos show the page in the browser engine that the window has on macOS and Linux, and need no screen. Without the two folders, the command says how to choose a size and a frame. The real window, with the real engine behind it, is what `npm start` opens.
+
 ## Test images
 
 Star Line is developed against real star-trail sequences: hundreds of RAW frames from one night.

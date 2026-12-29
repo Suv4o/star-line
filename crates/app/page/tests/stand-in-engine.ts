@@ -51,8 +51,12 @@ export class StandInEngine {
   /** Whether the engine has no tiles to give. */
   outOfTiles = false;
   private pictures: StandInPicture[] = [];
+  private page: Page;
 
-  private constructor(private page: Page) {}
+  // Written out, because Node can't run the short way in photograph.ts.
+  private constructor(page: Page) {
+    this.page = page;
+  }
 
   static async start(page: Page, graphicsCard: GraphicsCard = "a card"): Promise<StandInEngine> {
     const engine = new StandInEngine(page);
