@@ -74,7 +74,7 @@ To open the window, run this in `crates/app/page`. It builds the page first:
 npm start
 ```
 
-After changing only the page, `npm test` there checks it in the browser engines that the window has on each system. A stand-in answers in place of the real engine. `cargo test -p star-line-app` starts the real app for a few seconds, drops made-up nights on it and compares what the window shows with what the engine writes. It uses the page as it was built last (`npm run build`), and it needs an unlocked screen, because systems don't draw a window that nobody can see. On Linux it is skipped without a screen, unless `STAR_LINE_NEEDS_WINDOW` is set, as it is in CI.
+After changing only the page, `npm test` there checks it in the browser engines that the window has on each system. A stand-in answers in place of the real engine. `cargo test -p star-line-app` starts the real app for a few seconds, drops made-up nights on it and compares what the window shows with what the engine writes. It uses the page as it was built last (`npm run build`), and doesn't compile if the page's source has changed since then. It needs an unlocked screen, because systems don't draw a window that nobody can see. On Linux it is skipped without a screen, unless `STAR_LINE_NEEDS_WINDOW` is set, as it is in CI.
 
 To try the command, stack a folder of RAW, TIFF or JPEG photos:
 
