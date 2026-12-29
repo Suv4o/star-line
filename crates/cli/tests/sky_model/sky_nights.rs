@@ -208,7 +208,7 @@ impl random_nights::Night for RandomNight {
         );
         add(night.dusk.is_some(), format!("dusk {:.1?}", night.dusk));
         add(
-            night.later_exposures.is_some(),
+            !night.later_exposures.is_empty(),
             format!("then {:.0?}", night.later_exposures),
         );
         said

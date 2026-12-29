@@ -11,8 +11,11 @@
 //! To add an effect (hot pixels, a bumped tripod...), add a field to [`MadeUpSequence`] that is
 //! off by default, and read it in the one stage it belongs to. Sequences without it stay the same.
 //! What only changes the details, such as a wrong clock, needs no field: use [`MadeUpSequence::write_with`].
+//!
+//! If only the times and the settings matter, write them down as a list: [`ListedNight`].
 
 mod details;
+mod listed;
 mod painted_land;
 mod photo;
 mod random;
@@ -26,6 +29,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 pub use details::Details;
+pub use listed::ListedNight;
 pub use painted_land::{LightOnLand, PaintedLand};
 pub use photo::FileType;
 use photo::Photo;
@@ -199,8 +203,8 @@ pub struct MadeUpSequence {
     pub lamps_lit: Range<u32>,
     pub frames: u32,
     pub exposure_seconds: f64,
-    /// Another exposure time for the later frames: the first of them, and how many seconds they get.
-    pub later_exposures: Option<(u32, f64)>,
+    /// Where the exposure time changed: the first frame after each change, and how many seconds they get from then on.
+    pub later_exposures: Vec<(u32, f64)>,
     pub sensitivity: Sensitivity,
     /// Where the photographer changed the settings: the first frame after each change, and what they are from
     /// then on.
@@ -268,7 +272,7 @@ impl Default for MadeUpSequence {
             lamps_lit: 0..0,
             frames: 24,
             exposure_seconds: 298.0,
-            later_exposures: None,
+            later_exposures: Vec::new(),
             sensitivity: Sensitivity {
                 iso: None,
                 aperture: None,
@@ -308,6 +312,36 @@ impl MadeUpSequence {
             view: Some(view),
             stars: Star::all_over_the_sky(20_000, 0.02, 1),
             exposure_seconds: 58.0,
+            ..Self::default()
+        }
+    }
+
+    /// The same sky above some land, with so few stars that each trail can be seen in a small window.
+    pub fn of_few_stars() -> Self {
+        let whole = Self::of_a_whole_sky();
+        Self {
+            stars: whole.stars.iter().step_by(16).cloned().collect(),
+            foreground: Some(Foreground {
+                top: 640,
+                light: [0.004, 0.005, 0.007],
+                rocks: 60.0,
+            }),
+            ..whole
+        }
+    }
+
+    /// A tiny picture, for when only the times and settings matter. Its star moves by about a point from each frame to
+    /// the next, so that no two are the same.
+    pub fn of_one_star() -> Self {
+        Self {
+            width: 48,
+            height: 32,
+            pole: (-500.0, 24.0),
+            stars: vec![Star {
+                distance: 520.0,
+                angle: 0.0,
+                colour: [0.8; 3],
+            }],
             ..Self::default()
         }
     }
@@ -368,16 +402,24 @@ impl MadeUpSequence {
     pub fn capture_time(&self, frame: u32) -> f64 {
         let before = self.pauses.iter().filter(|(after, _)| *after <= frame);
         let paused: f64 = before.map(|(_, seconds)| seconds).sum();
-        let (later, seconds) = self.later_exposures.unwrap_or((frame, 0.0));
-        let (first, later) = (frame.min(later), frame.saturating_sub(later));
-        let exposed = f64::from(first) * self.exposure_seconds + f64::from(later) * seconds;
+        let (mut since, mut seconds, mut exposed) = (0, self.exposure_seconds, 0.0);
+        for &(first, then) in self
+            .later_exposures
+            .iter()
+            .take_while(|(first, _)| *first <= frame)
+        {
+            exposed += f64::from(first - since) * seconds;
+            (since, seconds) = (first, then);
+        }
+        exposed += f64::from(frame - since) * seconds;
         f64::from(frame) * self.dead_seconds + exposed + paused
     }
 
     /// For how many seconds a frame is exposed.
     pub fn exposure(&self, frame: u32) -> f64 {
-        let later = self.later_exposures.filter(|(first, _)| frame >= *first);
-        later.map_or(self.exposure_seconds, |(_, seconds)| seconds)
+        let mut changes = self.later_exposures.iter().rev();
+        let last = changes.find(|(first, _)| frame >= *first);
+        last.map_or(self.exposure_seconds, |(_, seconds)| *seconds)
     }
 
     /// The settings that a frame is taken with.

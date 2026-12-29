@@ -107,8 +107,10 @@ Both searches fail if a night is worse than with the older version.
 No photos at hand? Draw a made-up night first and stack that:
 
 ```bash
-cargo run -p made-up-sequences --example write -- target/made-up-night
+cargo run --release -p made-up-sequences --example write -- target/made-up-night
 ```
+
+To see what the app makes of a certain night, write its times and settings down as a list, and name the list after the folder. `crates/made-up-sequences/nights/eventful.csv` is one, with everything that the time line marks. The top of `crates/made-up-sequences/src/listed.rs` says what can be in a list, and the top of `examples/write.rs` there how to draw hundreds of photos in a moment.
 
 Instead of a folder, the command also takes a project file. A relative path in it counts from the file itself:
 

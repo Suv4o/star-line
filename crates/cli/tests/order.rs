@@ -8,27 +8,18 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::{fs, thread};
 
-use made_up_sequences::{Camera, Details, FileType, MadeUpSequence, Star};
+use made_up_sequences::{Camera, Details, FileType, MadeUpSequence};
 use serde_json::{Value, json};
 
 mod command;
 
-/// Twelve small frames of 30 seconds, 2.2 seconds apart. A star moves about a point from each to the next, so
-/// no two are the same.
+/// Twelve small frames of 30 seconds, 2.2 seconds apart.
 fn night() -> MadeUpSequence {
     MadeUpSequence {
-        width: 48,
-        height: 32,
-        pole: (-500.0, 24.0),
-        stars: vec![Star {
-            distance: 520.0,
-            angle: 0.0,
-            colour: [0.8; 3],
-        }],
         frames: 12,
         exposure_seconds: 30.0,
         dead_seconds: 2.2,
-        ..Default::default()
+        ..MadeUpSequence::of_one_star()
     }
 }
 
