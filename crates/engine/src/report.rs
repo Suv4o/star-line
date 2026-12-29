@@ -16,12 +16,18 @@ pub struct Report {
     pub frames_used: Vec<String>,
     /// How that order was found.
     pub order: Order,
-    /// Where the camera paused or frames are missing.
+    /// Where the camera paused or frames are missing, also between frames that aren't in the stack.
     pub breaks: Vec<Break>,
-    /// Where the camera's clock was changed.
+    /// Where the camera's clock was changed, also between frames that aren't in the stack.
     pub clock_changes: Vec<ClockChange>,
     /// The photos that aren't in the stack, each with the reason.
     pub frames_left_out: Vec<LeftOutFrame>,
+    /// The frames that would have been left out for this reason, but the photographer brought them back.
+    pub frames_brought_back: Vec<LeftOutFrame>,
+    /// Every photo in the order it was taken, those that aren't used included.
+    pub time_line: Vec<PhotoTaken>,
+    /// Whether the photos are RAW files, and not TIFF or JPEG files.
+    pub photos_are_raw: bool,
     /// The other files in the photo folder. If it has RAW files, that is everything else, and
     /// otherwise anything that isn't a TIFF or a JPEG. Hidden files aren't listed.
     pub files_ignored: Vec<String>,
@@ -82,7 +88,7 @@ pub struct StepSeconds {
     pub following_the_stars: f64,
 }
 
-/// A photo that isn't used.
+/// A photo that isn't used, or wouldn't be if the photographer hadn't brought it back.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct LeftOutFrame {
     pub file: String,
@@ -90,20 +96,42 @@ pub struct LeftOutFrame {
     pub reason: Reason,
 }
 
+/// A photo on the time line, and what it says about itself. Anything can be missing.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PhotoTaken {
+    pub file: String,
+    /// When the exposure started, by the camera's clock, such as "2026-01-31 22:15:00".
+    pub taken: Option<String>,
+    pub exposure_seconds: Option<f64>,
+    /// The f-number.
+    pub aperture: Option<f64>,
+    pub iso: Option<f64>,
+    /// Why Star Line leaves it out by itself, whatever the photographer has decided.
+    pub automatic: Option<Reason>,
+}
+
 /// Why a photo isn't used.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "reason", rename_all = "snake_case")]
 pub enum Reason {
+    /// The photographer left it out.
+    YourChoice,
     /// It is a duplicate of another photo.
     SameFrame {
-        /// The one that is used.
+        /// The other photo. It is used, unless it is left out itself.
         #[serde(rename = "as")]
-        used: String,
+        other: String,
     },
     /// Another camera took it than the one that took the most photos.
     OtherCamera,
     /// It may be from another camera than the others, because they don't all say enough about theirs.
     MaybeOtherCamera,
+    /// It was taken while setting up: it has other settings than the sequence after it, or there was a pause in
+    /// between in which another photo would have fitted.
+    TestShot,
+    /// It isn't part of the sequence: it was taken more than an hour before or after it, or when it was over and with
+    /// other settings. It can still be the foreground frame.
+    StrayFrame,
 }
 
 /// A camera model.
@@ -117,6 +145,15 @@ pub struct Camera {
 
 impl Report {
     pub(crate) const VERSION: u32 = 1;
+
+    /// Whether the step between these two frames shows in the picture. What happened before the first frame that is
+    /// used and after the last one doesn't.
+    pub fn is_in_sequence(&self, between: &[String; 2]) -> bool {
+        let place = |name: &String| self.time_line.iter().position(|photo| photo.file == *name);
+        let first = self.frames_used.first().and_then(place);
+        let last = self.frames_used.last().and_then(place);
+        first <= place(&between[0]) && place(&between[1]) <= last
+    }
 
     /// Writes the report as JSON.
     pub fn write(&self, file: &Path) -> Result<(), Error> {

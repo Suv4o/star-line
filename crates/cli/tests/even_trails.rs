@@ -1386,6 +1386,38 @@ fn the_report_and_the_command_say_what_was_evened_out() {
     assert!(!plain.said.contains("night sky"), "{}", plain.said);
 }
 
+/// Somebody stopped the camera in the middle of the last exposure. That is no other setting.
+#[test]
+fn the_command_says_that_a_frame_was_cut_short() {
+    let night = MadeUpSequence {
+        later_exposures: Some((23, 98.0)),
+        ..Default::default()
+    };
+    let raised = MadeUpSequence {
+        sensitivity: at(400, 0.25),
+        later_sensitivity: vec![(12, at(1600, 1.0))],
+        ..night.clone()
+    };
+
+    for (night, expected) in [
+        (night, "1 frame was cut short. The stars show"),
+        (
+            raised,
+            "The settings were changed once, and 1 frame was cut short. The stars show",
+        ),
+    ] {
+        let stacked = stack(&night, FileType::Tiff16);
+
+        assert!(stacked.said.contains(expected), "{}", stacked.said);
+        assert_eq!(
+            stacked.said.contains("were changed"),
+            expected.contains("were changed"),
+            "{}",
+            stacked.said
+        );
+    }
+}
+
 /// Without stars there is nothing to compare, but the settings say roughly how the light changed.
 #[test]
 fn without_stars_the_settings_are_believed() {

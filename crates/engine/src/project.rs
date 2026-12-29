@@ -8,7 +8,13 @@ use crate::Error;
 /// Everything the engine needs to know to make one stack. On disk it is a versioned JSON file:
 ///
 /// ```json
-/// { "version": 1, "photos": "path/to/the/photos", "plain": false }
+/// {
+///   "version": 1,
+///   "photos": "path/to/the/photos",
+///   "leave_out": ["photo 7.nef"],
+///   "bring_back": ["photo 1.nef"],
+///   "plain": false
+/// }
 /// ```
 ///
 /// Everything except `version` and `photos` can be left out.
@@ -16,6 +22,10 @@ use crate::Error;
 pub struct Project {
     /// The folder that holds the sequence. Nothing is ever written to it.
     pub photos: PathBuf,
+    /// The names of photos that aren't used, because the photographer says so.
+    pub leave_out: Vec<String>,
+    /// The names of photos that are used, even if Star Line would leave them out.
+    pub bring_back: Vec<String>,
     /// Makes a plain stack, to compare a better one with: the brightest light at each point, with nothing evened out
     /// or taken away.
     pub plain: bool,
@@ -36,6 +46,10 @@ struct Version1 {
     _version: u32,
     photos: PathBuf,
     #[serde(default)]
+    leave_out: Vec<String>,
+    #[serde(default)]
+    bring_back: Vec<String>,
+    #[serde(default)]
     plain: bool,
 }
 
@@ -43,6 +57,8 @@ impl Project {
     pub fn new(photos: impl Into<PathBuf>) -> Self {
         Self {
             photos: photos.into(),
+            leave_out: Vec::new(),
+            bring_back: Vec::new(),
             plain: false,
         }
     }
@@ -78,6 +94,8 @@ impl Project {
         let folder = file.parent().unwrap_or(Path::new(""));
         Ok(Self {
             photos: folder.join(project.photos),
+            leave_out: project.leave_out,
+            bring_back: project.bring_back,
             plain: project.plain,
         })
     }

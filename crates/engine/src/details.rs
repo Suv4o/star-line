@@ -8,9 +8,11 @@ use std::path::Path;
 
 /// What a photo says about when it was taken. Anything can be missing, and everything is if the file is
 /// damaged or of an unknown kind. Reading its picture then tells what is wrong.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Details {
     pub time: Option<Time>,
+    /// The same for people to read, such as "2026-01-31 22:15:00".
+    pub time_shown: Option<String>,
     /// How many seconds the clock is ahead of UTC.
     pub ahead_of_utc: Option<i64>,
     /// How many photos the camera has taken in its life.
@@ -86,8 +88,10 @@ impl Details {
         }
         let note = nikon_note(&parts);
         let note = note.as_ref();
+        let (time, time_shown) = time(&parts).unzip();
         Some(Self {
-            time: time(&parts),
+            time,
+            time_shown,
             ahead_of_utc: ahead_of_utc(&parts),
             shutter_count: note
                 .and_then(|note| note.number(NIKON_SHUTTER_COUNT))
@@ -326,7 +330,8 @@ fn file_number(note: &Parts) -> Option<(u16, u16)> {
     (file <= 9999).then_some((folder, file))
 }
 
-fn time(parts: &Parts) -> Option<Time> {
+/// The capture time, and how to show it.
+fn time(parts: &Parts) -> Option<(Time, String)> {
     let text = parts.text(DATE_TIME_ORIGINAL)?;
     let (date, time) = text.split_once(' ')?;
     let numbers = |text: &str| {
@@ -341,10 +346,12 @@ fn time(parts: &Parts) -> Option<Time> {
         && (0..24).contains(&hour)
         && (0..60).contains(&minute)
         && (0..=60).contains(&second);
-    is_real.then(|| Time {
+    let time = Time {
         seconds: days_since_1970(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second,
         nanoseconds: nanoseconds(parts),
-    })
+    };
+    let shown = format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}");
+    is_real.then_some((time, shown))
 }
 
 /// The camera writes "+01:00" or "-03:30".

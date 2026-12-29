@@ -36,6 +36,7 @@ mod srgb;
 mod stack;
 mod stars;
 mod steps;
+mod test_shots;
 mod tiles;
 
 pub use error::Error;
@@ -44,7 +45,7 @@ pub use lens::{Lens, Projection};
 pub use order::{Doubt, Order, Source};
 pub use picture::Picture;
 pub use project::Project;
-pub use report::{Camera, LeftOutFrame, Reason, Report, StepSeconds};
+pub use report::{Camera, LeftOutFrame, PhotoTaken, Reason, Report, StepSeconds};
 pub use sky_model::{Assumed, NoSkyModel, SkyModel, UnconfirmedStep};
 pub use skyline::Skyline;
 pub use stack::{Hardware, Progress, Step, stack};
