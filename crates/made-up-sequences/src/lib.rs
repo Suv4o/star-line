@@ -358,6 +358,12 @@ impl MadeUpSequence {
         file_type: FileType,
         change: impl Fn(u32, &mut Details),
     ) -> io::Result<Vec<PathBuf>> {
+        // Without this, a test with noise would pass without any.
+        assert!(
+            file_type == FileType::Raw
+                || (self.camera.noise, self.camera.noise_of_light) == (0.0, 0.0),
+            "only RAW files get the camera's noise"
+        );
         (0..self.frames)
             .map(|frame| {
                 let mut details = self.details(frame);

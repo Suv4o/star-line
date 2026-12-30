@@ -26,7 +26,7 @@ pub struct Camera {
     /// How far each frame's own white balance is off, as factors for red, green and blue: one per
     /// frame, starting again after the last. Only the note in the file changes, not the light.
     pub white_balance_errors: Vec<[f64; 3]>,
-    /// The noise of every photosite: the sigma of a Gaussian, in values.
+    /// The noise of every photosite: the sigma of a Gaussian, in values. Only RAW files can have noise.
     pub noise: f64,
     /// More noise where there is more light: what a fully exposed photosite adds to the square of the sigma.
     /// Light comes in portions, so real cameras can't avoid it.

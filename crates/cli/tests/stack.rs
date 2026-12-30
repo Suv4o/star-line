@@ -1090,13 +1090,22 @@ fn a_results_folder_in_a_missing_folder_is_explained() {
     assert_failed_saying(&output, &["missing", "doesn't exist"]);
 }
 
+/// The photos of a night with a noisy camera. Only RAW files get the noise, so the others are drawn without any.
+fn write_photos(night: &MadeUpSequence, folder: &Path, file_type: FileType) {
+    let mut night = night.clone();
+    if file_type != FileType::Raw {
+        (night.camera.noise, night.camera.noise_of_light) = (0.0, 0.0);
+    }
+    night.write(folder, file_type).unwrap();
+}
+
 /// Stacks a night on the graphics card and on the processor, and checks that nobody could tell the two
 /// pictures apart.
 #[track_caller]
 fn assert_same_picture_everywhere(night: &MadeUpSequence, file_type: FileType) {
     let photos = tempfile::tempdir().unwrap();
     let out = tempfile::tempdir().unwrap();
-    night.write(photos.path(), file_type).unwrap();
+    write_photos(night, photos.path(), file_type);
     let [card, processor] = ["graphics-card", "processor"].map(|on| {
         let out = out.path().join(on);
         assert_worked(&stack_on(on, photos.path(), &out));
@@ -1241,7 +1250,7 @@ fn the_graphics_card_and_the_processor_average_the_same_foreground() {
     for file_type in [FileType::Raw, FileType::Tiff16] {
         let photos = tempfile::tempdir().unwrap();
         let out = tempfile::tempdir().unwrap();
-        night.write(photos.path(), file_type).unwrap();
+        write_photos(&night, photos.path(), file_type);
         assert_worked(&stack(photos.path(), out.path()));
         assert!(report(out.path())["skyline"].is_object(), "{file_type:?}");
 
