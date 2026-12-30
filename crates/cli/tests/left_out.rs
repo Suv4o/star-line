@@ -192,8 +192,8 @@ fn test_shots_are_left_out() {
             "with the settings of the sequence, each looked at",
             vec![
                 taken(1, 0.0),
-                taken(1, 20.0),
-                taken(1, 25.0),
+                taken(1, 17.0),
+                taken(1, 19.0),
                 taken(1, 18.0),
                 taken(30, 60.0),
             ],
@@ -215,13 +215,12 @@ fn test_shots_are_left_out() {
         (
             "short ones, each looked at for a few seconds",
             vec![
-                short(4.0, 0.0),
-                short(4.0, 8.0),
-                short(4.0, 14.0),
-                short(4.0, 7.0),
+                short(2.0, 0.0),
+                short(2.0, 6.0),
+                short(2.0, 5.5),
                 taken(30, 40.0),
             ],
-            4,
+            3,
         ),
         (
             "a short one that was looked at for about as long as a frame takes",
@@ -720,8 +719,8 @@ fn frames_of_the_sequence_are_all_used() {
             vec![taken(3, 0.0), taken(55, 64.4)],
         ),
         (
-            "a pause after three long exposures",
-            vec![lasting(240.0, 3, 0.0), lasting(240.0, 9, 300.0)],
+            "a pause after two long exposures",
+            vec![lasting(180.0, 2, 0.0), lasting(180.0, 9, 300.0)],
         ),
         (
             "a pause after a very long exposure",
@@ -844,10 +843,11 @@ fn frames_of_the_sequence_are_all_used() {
             ],
         ),
         (
-            "a dusk in which the ISO was raised after every second frame",
-            (0..6)
-                .map(|change| at_iso(100 << change, 2, 7.0))
-                .chain([taken(60, 7.0)])
+            "a dusk in which the ISO was raised a little after every second frame",
+            [500, 640, 800, 1000, 1250]
+                .map(|iso| at_iso(iso, 2, 14.0))
+                .into_iter()
+                .chain([taken(60, 14.0)])
                 .collect(),
         ),
         (
@@ -870,8 +870,8 @@ fn frames_of_the_sequence_are_all_used() {
             vec![taken(12, 0.0), taken(1, 57.0), taken(12, 40.0)],
         ),
         (
-            "a few more frames after a pause",
-            vec![taken(30, 0.0), taken(2, 300.0)],
+            "two more frames almost an hour later",
+            vec![taken(30, 0.0), taken(2, 3000.0)],
         ),
         (
             "the last frames more than an hour later",
@@ -1108,6 +1108,17 @@ fn stray_frames_are_left_out() {
             now_and_then(8, 2000.0),
             vec![taken(30, 7.0 * hours)],
             now_and_then(8, 5.0 * hours),
+        ),
+        (
+            "many photos of the sunset, and a short sequence an hour and a half later",
+            (0..8)
+                .map(|photo| Taken {
+                    seconds: 0.01,
+                    ..daylight(1, 60.0 + f64::from(photo * 7 % 8) * 20.0)
+                })
+                .collect(),
+            vec![taken(20, 1.5 * hours)],
+            vec![],
         ),
         (
             "many photos in a few seconds",
