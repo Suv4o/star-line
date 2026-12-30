@@ -380,15 +380,15 @@ fn smooth(row: &mut [f32]) {
 }
 
 /// The ways of the stars across the picture. The lens's distortion is left out, because it hardly turns them.
-struct Paths {
+pub struct Paths {
     projection: String,
     focal_length: f64,
-    centre: [f64; 2],
+    pub centre: [f64; 2],
     pole: [f64; 3],
 }
 
 impl Paths {
-    fn from(sky_model: &Value) -> Self {
+    pub fn from(sky_model: &Value) -> Self {
         let number = |value: &Value| value.as_f64().unwrap();
         let lens = &sky_model["lens"];
         Self {
@@ -402,6 +402,14 @@ impl Paths {
     /// Which way a star at a point moves or comes from, as a step of one pixel.
     fn direction(&self, x: f64, y: f64) -> [f64; 2] {
         const A_LITTLE: f64 = 1e-4;
+        let later = self.place(self.turned(self.star(x, y), A_LITTLE));
+        let step = [later[0] - x, later[1] - y];
+        let length = step[0].hypot(step[1]).max(1e-12);
+        step.map(|side| side / length)
+    }
+
+    /// Where in the sky a point is, as the camera sees it: to the right, down and ahead.
+    pub fn star(&self, x: f64, y: f64) -> [f64; 3] {
         let from_centre =
             [x - self.centre[0], y - self.centre[1]].map(|side| side / self.focal_length);
         let distance = from_centre[0].hypot(from_centre[1]).max(1e-9);
@@ -413,19 +421,21 @@ impl Paths {
             other => panic!("no such projection: {other}"),
         };
         let [right, down] = from_centre.map(|side| side / distance * angle.sin());
-        let star = [right, down, angle.cos()];
-        let [a, b] = [&self.pole, &star];
-        let turned: [f64; 3] = from_fn(|i| {
-            let (j, k) = ((i + 1) % 3, (i + 2) % 3);
-            star[i] + A_LITTLE * (a[j] * b[k] - a[k] * b[j])
-        });
-        let later = self.place(turned);
-        let step = [later[0] - x, later[1] - y];
-        let length = step[0].hypot(step[1]).max(1e-12);
-        step.map(|side| side / length)
+        [right, down, angle.cos()]
     }
 
-    fn place(&self, star: [f64; 3]) -> [f64; 2] {
+    /// A star after the sky has turned by an angle.
+    pub fn turned(&self, star: [f64; 3], angle: f64) -> [f64; 3] {
+        let (a, b) = (&self.pole, &star);
+        let along = (1.0 - angle.cos()) * (0..3).map(|i| a[i] * b[i]).sum::<f64>();
+        from_fn(|i| {
+            let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+            let aside = a[j] * b[k] - a[k] * b[j];
+            b[i] * angle.cos() + aside * angle.sin() + a[i] * along
+        })
+    }
+
+    pub fn place(&self, star: [f64; 3]) -> [f64; 2] {
         let sideways = star[0].hypot(star[1]).max(1e-9);
         let angle = sideways.atan2(star[2]);
         let distance = match self.projection.as_str() {

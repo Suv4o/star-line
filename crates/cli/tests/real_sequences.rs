@@ -14,6 +14,8 @@ use image::{ImageBuffer, Rgb};
 use made_up_sequences::{FileType, MadeUpSequence, Star};
 
 mod command;
+#[path = "real_sequences/joins.rs"]
+mod joins;
 #[path = "real_sequences/lost_light.rs"]
 mod lost_light;
 mod srgb;
@@ -245,7 +247,7 @@ fn no_light_is_lost_from_real_raw_sequences() {
 }
 
 /// Evening out the frames must not lose a star, and neither must a wrong skyline. The plain stack has them all, next to
-/// everything that isn't one.
+/// everything that isn't one. Between the frames, the trails have to go on without the dark joins of the plain stack.
 #[test]
 fn no_trail_of_the_plain_stack_is_missing() {
     for types in [&RAW[..], &FINISHED] {
@@ -270,6 +272,9 @@ fn no_trail_of_the_plain_stack_is_missing() {
                 report["stacking_seconds"], report["night_sky_from"]
             );
             assert_eq!(light.trouble(), None, "{name}");
+            let joins = joins::compare(&plain, &stack, &report["sky_model"]);
+            println!("  {name}: {joins}");
+            assert_eq!(joins.trouble(), None, "{name}");
         });
     }
 }
@@ -319,6 +324,26 @@ fn the_comparison_with_the_plain_stack_notices_lost_trails() {
         let is_fine = light.trouble().is_none();
         assert_eq!(is_fine, may_be_hidden, "behind {name}: {light}");
     }
+}
+
+/// The same goes for the joins between the frames.
+#[test]
+fn the_comparison_with_the_plain_stack_notices_dark_joins() {
+    let night = MadeUpSequence {
+        stars: Star::all_over_the_sky(3_000, 0.2, 1),
+        exposure_seconds: 178.0,
+        dead_seconds: 12.0,
+        ..MadeUpSequence::of_a_whole_sky()
+    };
+    let photos = tempfile::tempdir().unwrap();
+    night.write(photos.path(), FileType::Tiff16).unwrap();
+    let (plain, _) = stack_with(&["--plain"], photos.path());
+    let (stack, report) = stack(photos.path());
+
+    let open = joins::compare(&plain, &plain, &report["sky_model"]);
+    assert!(open.trouble().is_some(), "open: {open}");
+    let closed = joins::compare(&plain, &stack, &report["sky_model"]);
+    assert_eq!(closed.trouble(), None, "closed: {closed}");
 }
 
 /// Stacks frames from the whole of every sequence, from links with random names. The original names are in the
