@@ -454,17 +454,12 @@ fn the_report_says_how_long_each_step_took() {
     };
     assert!(seconds("reading_photos") > 0.0, "{report}");
     assert!(seconds("measuring_photos") > 0.0, "{report}");
-    // Both go on while other steps run, so what counts for the whole is how long they waited for it.
-    let steps = [
-        "getting_ready",
-        "waiting_for_photos",
-        "developing",
-        "making_the_night_sky",
-        "keeping_the_brightest",
-        "finishing",
-        "following_the_stars",
-    ];
-    let sum: f64 = steps.into_iter().map(seconds).sum();
+    // Both go on while other steps run, so what counts for the whole is how long they waited for it. All other steps are
+    // added up, so none can be forgotten here.
+    let at_the_same_time = ["reading_photos", "measuring_photos"];
+    let steps = report["step_seconds"].as_object().unwrap().keys();
+    let steps = steps.filter(|step| !at_the_same_time.contains(&step.as_str()));
+    let sum: f64 = steps.map(|step| seconds(step)).sum();
     let whole = report["stacking_seconds"].as_f64().unwrap();
     assert!(sum <= whole && sum > 0.9 * whole, "{sum} s of {whole} s");
 }
