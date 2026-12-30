@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the checks that CI runs, then the tests on real sequences if STAR_LINE_TEST_DATA names a folder
-# with some. Prints one line for each check, with how long it took, and the output of those that fail. The
-# last line says whether everything passed.
+# with some. Prints one line for each check, with how long it took, the values of trails, joins and sky models in real
+# nights that only just passed, and the output of those that fail. The last line says whether everything passed.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 
@@ -16,6 +16,7 @@ check() { # its name, then the command
   shift
   if "$@" >"$output" 2>&1; then
     echo "passed   $name ($((SECONDS - started)) s)"
+    sed -n 's/^only just: /         only just: /p' "$output"
   else
     echo "FAILED   $name ($((SECONDS - started)) s)"
     sed 's/^/    /' "$output"

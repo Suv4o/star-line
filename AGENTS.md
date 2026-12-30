@@ -9,7 +9,7 @@ Star Line is a free, open-source desktop app for macOS, Windows and Linux that t
 - `crates/app/`: the window, a thin layer over the engine, in Tauri 2. `page/` is the TypeScript page inside it, and `page/src/engine.ts` its only connection to the engine. `tests/start_up.rs` starts the real app.
 - `crates/libraw/`: unpacks RAW files with LibRaw and nothing more. LibRaw's own source, in `crates/libraw/LibRaw/`, is never edited. `build.rs` corrects one line of it in a copy while building.
 - `crates/made-up-sequences/`: draws test sequences with a known right answer. Its example `write` also draws a night from a list of times and settings, so no program has to be written for one.
-- `scripts/check.sh`: every check in one command. Go by its last line.
+- `scripts/check.sh`: every check in one command. Go by its last line. Lines with `only just` name values of real nights that the next change could take over their limit.
 - `scripts/plant-mistakes.sh`: plants mistakes and lists those that no test notices. In the engine it finds them by itself, and it takes a list of your own, for the page too.
 - `scripts/random-nights.sh`: draws nights with many faults at once (`sky`), with all kinds of land (`land`) or with short gaps of all kinds (`gaps`), lists those that come out wrong, and fails if one is worse than with an older version.
 - `scripts/one-colour.sh`: lists Rust tests that look at a single colour, as far as it can tell from how they are written. `scripts/check.sh` runs it.
