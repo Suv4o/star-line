@@ -32,7 +32,8 @@ struct Row {
 /// be left out: then somebody took the sequence by hand.
 pub(crate) fn find(settings: &[Settings], steps: &Steps) -> Vec<Option<Reason>> {
     /// After so many seconds without a photo, a few more aren't part of the sequence, whatever their settings are.
-    /// With a shorter time, the last frames after a long pause would be left out.
+    /// With a shorter time, the last frames after a long pause would be left out. With a longer one, photos of the sunset
+    /// would count as test shots, and if there are many, they would all stay.
     const ANOTHER_TIME: f64 = 3600.0;
     /// At most one in so many photos of one evening can be left out. With a smaller number, a few photos in a row are
     /// enough to throw out most of a sequence that was taken by hand. With a larger one, all test shots stay in a short
@@ -119,7 +120,8 @@ fn rows(settings: &[Settings], steps: &Steps) -> Vec<Row> {
     /// part of the sequence.
     const LOOK: f64 = 0.5;
     /// Turning a dial takes up to so many seconds. So a shorter pause alone doesn't show that somebody looked at a photo,
-    /// however short that is.
+    /// however short that is. With more, short test shots that were taken alike would pass for a sequence, also with a
+    /// look after each.
     const DIAL: f64 = 5.0;
     /// So many photos that were taken alike without a look are a sequence and not a test, however short they are. With
     /// two, some tests would pass for a sequence. With more, short stretches in the dusk would be lost. Photos in
@@ -128,7 +130,8 @@ fn rows(settings: &[Settings], steps: &Steps) -> Vec<Row> {
     /// If the camera goes on for as long as so many photos usually take, it is a sequence too, also if each of them has
     /// other settings. The half makes up for rounded times.
     const PHOTOS: f64 = 2.5;
-    /// And also after so many seconds. Nobody waits longer for test shots, however long the exposures are.
+    /// And also after so many seconds. Nobody waits longer for test shots, however long the exposures are. With more, two
+    /// long exposures before a pause would be lost.
     const MOST: f64 = 300.0;
 
     // How long each photo takes with the time until the next one can start.
