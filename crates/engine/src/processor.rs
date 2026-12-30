@@ -5,20 +5,26 @@ use rayon::prelude::*;
 use crate::Picture;
 use crate::balance::{ForegroundShare, Share};
 use crate::photo::Frame;
+use crate::short_gaps::Gap;
 use crate::stack::{Layers, Stacker, Trouble};
-use crate::stars::StarPlaces;
+use crate::stars::{StarPlaces, UNSEEN_NOISE};
 
 #[derive(Default)]
 pub(crate) struct Processor {
     developed: Option<Picture>,
+    /// What was compared of the frame before the gap that is closed next.
+    before: Option<Picture>,
     night: Option<Picture>,
     /// The sum of the light of all frames at each point, and how much they count together.
     foreground: Vec<[f32; 4]>,
     trails: Option<Picture>,
+    /// What [`Layers`] says. It is there as soon as there are trails.
+    noise: Option<Picture>,
 }
 
 impl Stacker for Processor {
     fn develop(&mut self, frame: &Frame) -> Result<(), Trouble> {
+        self.developed = None; // both together would need more memory
         self.developed = Some(frame.develop());
         Ok(())
     }
@@ -73,10 +79,10 @@ impl Stacker for Processor {
     }
 
     fn keep_brightest(&mut self, share: &Share, stars: Option<&StarPlaces>) -> Result<(), Trouble> {
-        let mut developed = self.developed.take().expect("a frame was developed");
+        let developed = self.developed.as_mut().expect("a frame was developed");
         let width = developed.width as usize;
         let night = self.night.as_ref();
-        for_each_row(&mut developed, share, |y, light, shares| {
+        for_each_row(developed, share, |y, light, shares| {
             let night = night.map(|night| &night.light[y * width..][..width]);
             for (x, (light, share)) in light.iter_mut().zip(shares).enumerate() {
                 let [.., only_stars] = share;
@@ -90,16 +96,87 @@ impl Stacker for Processor {
                 *light = of_share(share, *light, night).map(|light| light * counts);
             }
         });
-        match &mut self.trails {
-            None => self.trails = Some(developed),
-            Some(trails) => (trails.light.par_iter_mut())
-                .zip(&developed.light)
-                .for_each(|(kept, light)| {
-                    if brightness(*light) > brightness(*kept) {
-                        *kept = *light;
+        let developed = &*developed;
+        let (Some(trails), Some(noise)) = (&mut self.trails, &mut self.noise) else {
+            self.noise = Some(every_second_point(developed));
+            self.trails = Some(developed.clone());
+            return Ok(());
+        };
+        let keep = |(kept, light): (&mut [f32; 3], &[f32; 3])| {
+            if brightness(*light) > brightness(*kept) {
+                *kept = *light;
+            }
+        };
+        (trails.light.par_iter_mut())
+            .zip(&developed.light)
+            .for_each(keep);
+        let rows = noise.light.par_chunks_exact_mut(noise.width as usize);
+        rows.enumerate().for_each(|(y, noise)| {
+            let light = &developed.light[2 * y * width..][..width];
+            noise.iter_mut().zip(light.iter().step_by(2)).for_each(keep);
+        });
+        Ok(())
+    }
+
+    fn remember(&mut self) -> Result<(), Trouble> {
+        self.before = self.developed.take();
+        Ok(())
+    }
+
+    fn close_gap(&mut self, gap: &Gap) -> Result<(), Trouble> {
+        let [before, after] = [&self.before, &self.developed].map(|frame| {
+            frame
+                .as_ref()
+                .expect("there are frames on both sides of a gap")
+        });
+        let night_sky =
+            (self.night.as_ref()).expect("only frames without a glow have no night sky");
+        let trails = self.trails.as_mut().expect("both frames were kept");
+        let width = trails.width as usize;
+        let rows = trails.light.par_chunks_exact_mut(width);
+        rows.enumerate().for_each_init(
+            || vec![[0.0; 10]; width],
+            |row, (y, trails)| {
+                gap.row(y, row);
+                for (x, (kept, values)) in trails.iter_mut().zip(&*row).enumerate() {
+                    let [
+                        right,
+                        down,
+                        later_right,
+                        later_down,
+                        noise,
+                        first,
+                        second,
+                        shown,
+                        darkest_sky,
+                        glow,
+                    ] = *values;
+                    let here = [before, after].map(|frame| frame.light[y * width + x]);
+                    let night = in_night([first, second], here);
+                    let least = brightness(*kept) + brightness(night);
+                    let light = whole_light(before, after, (x, y), [right, down], [first, second]);
+                    let Some(light) = light.filter(|light| brightness(*light) > least) else {
+                        continue; // whatever the other frame shows, both together don't show more
+                    };
+                    let shift = [later_right, later_down];
+                    let Some(later) = whole_light(after, before, (x, y), shift, [second, first])
+                    else {
+                        continue;
+                    };
+                    let shared = shared(light, later, noise);
+                    let of_both = here.map(|light| brightness(light) + brightness(night));
+                    let is_sky = if shown < HARDLY_SHOWN {
+                        let night_sky = brightness(night_sky.light[y * width + x]);
+                        is_open_sky(night_sky, of_both, darkest_sky, glow)
+                    } else {
+                        is_in_view(brightness(shared), of_both, least, shown)
+                    };
+                    if is_sky && brightness(shared) > least {
+                        *kept = std::array::from_fn(|colour| shared[colour] - night[colour]);
                     }
-                }),
-        }
+                }
+            },
+        );
         Ok(())
     }
 
@@ -116,7 +193,21 @@ impl Stacker for Processor {
             night: self.night,
             foreground,
             trails: self.trails.expect("there is at least one frame"),
+            noise: self.noise.expect("there is at least one frame"),
         })
+    }
+}
+
+/// The points of every second row and column.
+fn every_second_point(picture: &Picture) -> Picture {
+    let rows = picture.light.par_chunks_exact(picture.width as usize);
+    Picture {
+        width: picture.width.div_ceil(2),
+        height: picture.height.div_ceil(2),
+        light: rows
+            .step_by(2)
+            .flat_map_iter(|row| row.iter().step_by(2).copied())
+            .collect(),
     }
 }
 
@@ -143,6 +234,130 @@ fn of_share(share: &[f32; 6], light: [f32; 3], night: [f32; 3]) -> [f32; 3] {
     let [times, red, green, blue, nights, _] = *share;
     let glow = [red, green, blue];
     std::array::from_fn(|colour| times * light[colour] - glow[colour] - nights * night[colour])
+}
+
+/// How much light of two frames is in the night sky at a place, if they are these `shares` of it. The night sky was already
+/// taken away from the lights given here, and with it a little of the frames themselves.
+fn in_night([first, second]: [f32; 2], lights: [[f32; 3]; 2]) -> [f32; 3] {
+    let others = 1.0 - first - second;
+    std::array::from_fn(|colour| (first * lights[0][colour] + second * lights[1][colour]) / others)
+}
+
+/// The light of a frame beside a point, with what [`in_night`] says was taken away. `None` outside the picture.
+fn whole_light(
+    frame: &Picture,
+    other: &Picture,
+    point: (usize, usize),
+    shift: [f32; 2],
+    shares: [f32; 2],
+) -> Option<[f32; 3]> {
+    let light = light_beside(frame, point, shift)?;
+    if shares == [0.0; 2] {
+        return Some(light);
+    }
+    let night = in_night(shares, [light, light_beside(other, point, shift)?]);
+    Some(std::array::from_fn(|colour| light[colour] + night[colour]))
+}
+
+/// The light that two frames both show at a point: that of the darker one.
+///
+/// A satellite or a hot pixel can be in that one if its star is weaker, as behind thin cloud, because red and blue hardly
+/// count in the brightness. A star is as many times weaker in every colour, and such a light mostly has one colour. So the
+/// middle colour says how many times that is, and no other one may be brighter than that by more than `noise` explains.
+/// The weaker light of each colour would be simpler, but with noise it tints faint trails green.
+fn shared(a: [f32; 3], b: [f32; 3], noise: f32) -> [f32; 3] {
+    /// The colour filter of a camera makes red and blue uneven, so they can differ by this much. With less room, every gap
+    /// would lose a little of both. With more, such a light would show.
+    const UNEVEN: f32 = 1.2;
+    let (darker, other) = if brightness(a) < brightness(b) {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    let least = noise.max(UNSEEN_NOISE);
+    let [red, green, blue]: [f32; 3] =
+        std::array::from_fn(|colour| darker[colour].max(least) / other[colour].max(least));
+    let times = red.min(green).max(red.max(green).min(blue)); // the middle one
+    std::array::from_fn(|colour| darker[colour].min(UNEVEN * times * other[colour] + noise))
+}
+
+/// In a wide gap, both frames together show less than this part of a star's light, which can't be told from noise. The
+/// night sky says whether there is a branch then. In narrower gaps the stars are the better evidence, because they also show
+/// branches that are as bright as the sky.
+const HARDLY_SHOWN: f32 = 0.15;
+
+/// Whether the `night_sky` at a point is as bright as the sky, which has at least so much light and this `glow` around it,
+/// and not as a branch. `of_both` is how much more light the two frames show there.
+///
+/// A branch that is about as bright as the sky can't be told from it.
+fn is_open_sky(night_sky: f32, of_both: [f32; 2], darkest_sky: f32, glow: f32) -> bool {
+    /// Lit branches are so many times as bright as the sky around them. With less, uneven sky and noise would count as such
+    /// a branch, and with more, trails would run in front of more of them.
+    const LIT_BRANCH: f32 = 1.5;
+    // A star that passed there in one of the frames of the night sky makes it brighter too. But these two frames don't show
+    // that light, and a branch is the same in all of them.
+    let too_bright = night_sky - glow;
+    let is_lit = night_sky > LIT_BRANCH * glow && (of_both[0] + of_both[1]).abs() < too_bright;
+    night_sky >= darkest_sky && !is_lit
+}
+
+/// Whether a point shows the sky, so that the light that two frames `shared` belongs there, and not a branch.
+///
+/// Behind a branch, a star is on one side of it in the frame before the gap and on the other side in the one after it, but
+/// neither of them shows it on the branch itself. In front of the sky, both together show at least the part `shown` of
+/// it there, unless other stars came by at other times: a little of their light was taken away with the night sky. They
+/// are in the light `kept` so far, which says how much that can be. It is no evidence of its own, because light from
+/// closed gaps is in it too.
+fn is_in_view(shared: f32, of_both: [f32; 2], kept: f32, shown: f32) -> bool {
+    /// How much of the light of other stars can be missing: that of two of them in a night sky made from 16 frames.
+    const TAKEN_AWAY: f32 = 0.125;
+    of_both[0] + of_both[1] + TAKEN_AWAY * kept.max(0.0) >= shown * shared
+}
+
+/// The light at a place between the points of a frame, which is so far to the right of a point and below it. `None`
+/// outside the picture.
+///
+/// It goes smoothly through the light of the 16 points around. A straight blend of the closest four would make trails wider
+/// and darker.
+fn light_beside(
+    frame: &Picture,
+    (x, y): (usize, usize),
+    [right, down]: [f32; 2],
+) -> Option<[f32; 3]> {
+    let (width, height) = (frame.width as i64, frame.height as i64);
+    let (first_x, first_y) = (
+        x as i64 + right.floor() as i64,
+        y as i64 + down.floor() as i64,
+    );
+    if first_x < 0 || first_y < 0 || first_x + 1 >= width || first_y + 1 >= height {
+        return None;
+    }
+    let across = weights(right - right.floor());
+    let along = weights(down - down.floor());
+    let mut sum = [0.0; 3];
+    for (row, down) in (first_y - 1..).zip(along) {
+        let row = row.clamp(0, height - 1) * width;
+        for (column, right) in (first_x - 1..).zip(across) {
+            let light = frame.light[(row + column.clamp(0, width - 1)) as usize];
+            (0..3).for_each(|n| sum[n] += down * right * light[n]);
+        }
+    }
+    Some(sum)
+}
+
+/// How much each of four points in a row counts at a place between the two in the middle.
+fn weights(share: f32) -> [f32; 4] {
+    // How much the outer two take away. With less, sharp stars would lose more of their brightness halfway between points.
+    // With more, trails would get dark edges.
+    const SHARP: f32 = -0.75;
+    let inner = |away: f32| ((SHARP + 2.0) * away - (SHARP + 3.0)) * away * away + 1.0;
+    let outer = |away: f32| SHARP * (((away - 5.0) * away + 8.0) * away - 4.0);
+    [
+        outer(1.0 + share),
+        inner(share),
+        inner(1.0 - share),
+        outer(2.0 - share),
+    ]
 }
 
 /// The light of the foreground at one point, or that of the night where hardly any frame counts.

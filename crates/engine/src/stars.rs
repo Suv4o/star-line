@@ -257,7 +257,7 @@ pub(crate) fn undo_turn(upright: (usize, usize), turn: Turn) -> impl Fn([f64; 2]
 }
 
 /// Where a place in the upright picture was before that was turned. The size is that from before too.
-fn as_taken([x, y]: [f64; 2], (width, height): (f64, f64), turn: Turn) -> [f64; 2] {
+pub(crate) fn as_taken([x, y]: [f64; 2], (width, height): (f64, f64), turn: Turn) -> [f64; 2] {
     match turn {
         Turn::None => [x, y],
         Turn::Half => [width - 1.0 - x, height - 1.0 - y],

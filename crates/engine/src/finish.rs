@@ -12,12 +12,13 @@ const SQUARE: usize = 32;
 
 /// Lays the trails over the night sky. What is no trail is noise: of hundreds of frames, the brightest noise was
 /// kept at each point, which would make the sky brighter and give it a tint. So the light that is everywhere is taken
-/// away, and what hardly stands out from it fades.
+/// away, and what hardly stands out from it fades. `noise` is what [`Layers`](crate::stack::Layers) says.
 ///
 /// If the skyline is known, everything below it comes from the picture of the foreground, and no trail is laid there.
 pub(crate) fn lay_over(
     mut night: Picture,
     trails: Picture,
+    noise: &Picture,
     foreground: Option<(&Skyline, Picture)>,
 ) -> Picture {
     /// From how many times the noise on light starts to count, and from how many times on all of it does.
@@ -25,7 +26,7 @@ pub(crate) fn lay_over(
     const WHOLE: f32 = 2.8;
     /// Light that is so many times as strong is no noise at all.
     const STRONG: f32 = 5.0;
-    let floor = floor(&trails);
+    let floor = floor(noise, [trails.width, trails.height]);
     let width = night.width as usize;
     let rows = (night.light.par_chunks_exact_mut(width)).zip(trails.light.par_chunks_exact(width));
     rows.enumerate().for_each_init(
@@ -59,17 +60,19 @@ pub(crate) fn lay_over(
     night
 }
 
-/// The light that the brightest noise has around each place, and the sigma of its brightness.
-fn floor(trails: &Picture) -> Coarse<4> {
-    let (width, height) = (trails.width as usize, trails.height as usize);
-    let (across, down) = ((width / SQUARE).max(1), (height / SQUARE).max(1));
+/// The light that the brightest noise has around each place of a picture of this `size`, and the sigma of its brightness.
+///
+/// Every second point is enough to know. In a RAW frame the others are partly made from their neighbours, so they have
+/// less noise.
+fn floor(noise: &Picture, size: [u32; 2]) -> Coarse<4> {
+    const POINTS: usize = SQUARE / 2;
+    let [across, down] = size.map(|size| (size as usize / SQUARE).max(1));
+    let (width, height) = (noise.width as usize, noise.height as usize);
     let of_square = |square: usize| {
-        let columns = square % across * SQUARE..((square % across + 1) * SQUARE).min(width);
-        let rows = square / across * SQUARE..((square / across + 1) * SQUARE).min(height);
-        // Every second point is enough to know. In a RAW frame the others are partly made from their neighbours, so they
-        // have less noise.
-        let points: Vec<_> = (rows.step_by(2))
-            .flat_map(|y| trails.light[y * width..][columns.clone()].iter().step_by(2))
+        let columns = square % across * POINTS..((square % across + 1) * POINTS).min(width);
+        let rows = square / across * POINTS..((square / across + 1) * POINTS).min(height);
+        let points: Vec<_> = rows
+            .flat_map(|y| &noise.light[y * width..][columns.clone()])
             .collect();
         let from_the_darkest = |value: &dyn Fn(&[f32; 3]) -> f32| {
             let mut values: Vec<_> = points.iter().map(|light| value(light)).collect();

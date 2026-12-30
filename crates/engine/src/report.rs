@@ -80,6 +80,8 @@ pub struct StepSeconds {
     pub averaging_the_foreground: f64,
     /// Keeping the brightest light at each point.
     pub keeping_the_brightest: f64,
+    /// Turning the frames on both sides of each short gap towards each other, and keeping what both show in the gap.
+    pub closing_the_gaps: f64,
     /// Fetching the layers from the graphics card, finding the skyline, joining the layers and turning the picture
     /// upright.
     pub finishing: f64,

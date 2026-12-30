@@ -848,7 +848,9 @@ fn a_thin_mast_and_a_small_hole_stay_intact() {
     for (x, y) in (3..night.width - 3).flat_map(|x| (3..177).map(move |y| (x, y))) {
         let light = stacked.light(x, y);
         if is_land(x, y) {
-            let is_right = (0..3).all(|n| (light[n] / LAND.light[n] - 1.0).abs() < 0.05);
+            // Beside a gap that is closed, twice as much light can count as in the frames. On the mast, that is one step
+            // of 255 at most. With more, trails could run in front of the mast.
+            let is_right = (0..3).all(|n| (light[n] / LAND.light[n] - 1.0).abs() < 0.08);
             assert!(
                 is_right,
                 "the wreck has the light {light:.4?} at ({x}, {y})"
@@ -864,8 +866,10 @@ fn a_thin_mast_and_a_small_hole_stay_intact() {
     }
     let [close, others] =
         [close, others].map(|colours| colours.map(|[stacked, frames]| stacked / frames));
+    // Of the points that touch the land, one of the two frames beside a gap often has the star behind the land. Those gaps
+    // stay open, as in a plain stack. With more room than that, all trails could end short of the land.
     assert!(
-        (0..3).all(|colour| (close[colour] / others[colour] - 1.0).abs() < 0.02),
+        (0..3).all(|colour| (close[colour] / others[colour] - 1.0).abs() < 0.04),
         "{close:.3?} of the light is left next to the wreck, and {others:.3?} elsewhere"
     );
 }

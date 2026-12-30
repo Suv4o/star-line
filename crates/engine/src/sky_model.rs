@@ -241,6 +241,18 @@ impl SkyModel {
         Some([sky.moved(place, -angle)?, sky.moved(place, angle)?])
     }
 
+    /// How long it was from the middle of one frame's exposure to that of another, as the sky turned.
+    pub(crate) fn seconds_between(&self, from: usize, to: usize) -> f64 {
+        (self.turned_degrees[to] - self.turned_degrees[from]).to_radians() / RADIANS_PER_SECOND
+    }
+
+    /// Where a star is after so many seconds, or was before them if they are less than 0, if it is now in this direction.
+    /// `None` if the lens can't show it there.
+    pub(crate) fn place_after(&self, star: Direction, seconds: f64) -> Option<[f64; 2]> {
+        let Sky { lens, axis } = self.sky();
+        lens.place(turned(star, axis, seconds * RADIANS_PER_SECOND))
+    }
+
     fn sky(&self) -> Sky {
         Sky {
             lens: self.lens,

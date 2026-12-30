@@ -26,11 +26,14 @@ struct Settings {
 // Four cells in each number.
 @group(0) @binding(2) var<storage, read> stars: array<u32>;
 // Red, green and blue for each point of the strip.
-@group(0) @binding(3) var<storage, read> developed: array<f32>;
+@group(0) @binding(3) var<storage, read_write> developed: array<f32>;
 @group(0) @binding(4) var<storage, read_write> night: array<f32>;
 @group(0) @binding(5) var<storage, read_write> trails: array<f32>;
 // The sum of the light of all frames, and how much they count together.
 @group(0) @binding(6) var<storage, read_write> foreground: array<vec4<f32>>;
+// `Layers::noise` in `stack.rs`: red, green and blue for every second point, to the right and down. Each strip starts at an
+// even row.
+@group(0) @binding(7) var<storage, read_write> noise: array<f32>;
 
 struct Share {
     frame: f32,
@@ -157,10 +160,23 @@ fn keep_brightest(@builtin(global_invocation_id) id: vec3<u32>) {
     let light = counts * (share.frame * vec3(developed[at], developed[at + 1], developed[at + 2])
         - share.glow
         - share.night * vec3(night[at], night[at + 1], night[at + 2]));
+    // For `short_gaps.wgsl`.
+    developed[at] = light.r;
+    developed[at + 1] = light.g;
+    developed[at + 2] = light.b;
     let kept = vec3(trails[at], trails[at + 1], trails[at + 2]);
     if strip.is_first == 1 || brightness(light) > brightness(kept) {
         trails[at] = light.r;
         trails[at + 1] = light.g;
         trails[at + 2] = light.b;
+    }
+    if all(id.xy % 2 == vec2(0)) {
+        let point = (id.y / 2 * ((strip.columns + 1) / 2) + id.x / 2) * 3;
+        let kept = vec3(noise[point], noise[point + 1], noise[point + 2]);
+        if strip.is_first == 1 || brightness(light) > brightness(kept) {
+            noise[point] = light.r;
+            noise[point + 1] = light.g;
+            noise[point + 2] = light.b;
+        }
     }
 }

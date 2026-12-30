@@ -21,6 +21,9 @@ pub(crate) struct Sequence {
     pub breaks: Vec<Break>,
     pub clock_changes: Vec<ClockChange>,
     pub moments: Moments,
+    /// For each frame, how many seconds it would start after the one before it if the camera went straight on. `None` for
+    /// the first one.
+    pub usual_steps: Vec<Option<f64>>,
     /// What each frame was taken with.
     pub settings: Vec<Settings>,
     /// The photos that aren't used, sorted by name.
@@ -100,6 +103,12 @@ impl Sequence {
                 .filter_map(|step| step.clock_change.clone())
                 .collect(),
             moments: steps.moments.of(&frames),
+            usual_steps: (0..frames.len())
+                .map(|number| {
+                    let before = frames[number.checked_sub(1)?];
+                    Some(steps.each.get(before)?.usual_seconds)
+                })
+                .collect(),
             settings: (frames.iter())
                 .map(|&frame| Settings::of(&in_order.frames[frame]))
                 .collect(),

@@ -121,6 +121,9 @@ impl Look {
     }
 }
 
+/// Noise is never so many times as strong as usual.
+const NO_NOISE: f32 = 20.0;
+
 /// How the frames of a sequence are added to its stack.
 pub(crate) struct Balance<'a> {
     model: Option<&'a SkyModel>,
@@ -130,6 +133,8 @@ pub(crate) struct Balance<'a> {
     night_shares: Vec<Coarse<4>>,
     /// The noise in one frame at night.
     night_noise: Coarse<1>,
+    /// How far the light of a star spreads to the sides of its way: the sigma of a Gaussian, in pixels.
+    pub spread: f64,
     looks: Vec<Look>,
     /// The width and height of the upright picture.
     size: [f64; 2],
@@ -153,9 +158,7 @@ impl<'a> Balance<'a> {
         let times: Vec<_> = (exposures.relative.iter())
             .map(|relative| (1.0 / relative) as f32)
             .collect();
-        let seconds: Vec<_> = (exposures.seconds.iter())
-            .map(|seconds| seconds.map(|(own, _)| own))
-            .collect();
+        let seconds = exposures.own_seconds();
         let size_of_all = [size.0, size.1].map(|side| side as f64);
         let known_stars =
             model.map(|model| known_stars(model, size_of_all, &looks, &times, &seconds));
@@ -171,17 +174,17 @@ impl<'a> Balance<'a> {
         let noises: Vec<_> = chosen()
             .map(|(look, times)| look.noise.map(|[noise]| [noise * times]))
             .collect();
+        let spread = median(looks.iter().filter_map(|look| look.spread)).unwrap_or(1.0);
         let trails_times = model.map(|model| {
             let size = turned_size(size, turn); // turning twice gives the frame's own size
             let upright = |place| stars::upright(place, (size.0 as f64, size.1 as f64), turn);
-            let spreads = looks.iter().filter_map(|look| look.spread);
             let trails = MovingStars {
                 speeds: glow::squares(size).map_places(|_, x, y| {
                     // What the lens doesn't show has no stars.
                     let speed = model.speed_at(upright([x as f64, y as f64]));
                     [speed.unwrap_or(0.0) as f32]
                 }),
-                spread: median(spreads).unwrap_or(1.0),
+                spread,
             };
             (exposures.seconds.iter())
                 .map(|seconds| seconds.and_then(|(own, usual)| trails.times(own, usual)))
@@ -193,6 +196,7 @@ impl<'a> Balance<'a> {
             seconds,
             trails_times: trails_times.unwrap_or_else(|| vec![None; looks.len()]),
             night_noise: Coarse::middle_of(&noises),
+            spread,
             night_frames,
             night_shares,
             looks,
@@ -310,8 +314,6 @@ impl<'a> Balance<'a> {
         /// The same for a frame that is darker than the night: the lens was covered.
         const DARKER: f32 = 0.75;
         const COVERED: f32 = 0.6;
-        /// Noise is never so many times as strong as usual.
-        const NO_NOISE: f32 = 20.0;
         let (times, noise) = (self.times[frame], &self.looks[frame].noise);
         glows.map_places(|square, x, y| {
             // The light doesn't end where a square does.
@@ -326,6 +328,55 @@ impl<'a> Balance<'a> {
             let calm = (night_noise / noise).powi(2);
             [dark * open * calm, times, NO_NOISE * noise]
         })
+    }
+
+    /// How much brighter noise can make a point of a frame's trails.
+    pub fn most_noise(&self, frame: usize, [x, y]: [usize; 2]) -> f32 {
+        let [noise] = self.looks[frame].noise.at(x, y);
+        let of_trails = (self.trails_times[frame].as_ref()).map_or(1.0, |times| times.at(x, y)[0]);
+        NO_NOISE * of_trails * noise * self.times[frame]
+    }
+
+    /// How much of the night sky comes from each of two frames at a point. Zeros if it comes from hardly any other: then
+    /// nobody can tell what is the sky and what is a trail in it.
+    pub fn shares_of_night(&self, frames: [usize; 2], [x, y]: [usize; 2]) -> [f32; 2] {
+        const HARDLY_ANY_OTHER: f32 = 0.7;
+        let shares = frames.map(|frame| {
+            let number = (self.night_frames.iter()).position(|&of_night| of_night == frame);
+            number.map_or(0.0, |number| {
+                self.night_shares[number].at(x, y)[0] / self.times[frame]
+            })
+        });
+        if shares[0] + shares[1] > HARDLY_ANY_OTHER {
+            [0.0; 2]
+        } else {
+            shares
+        }
+    }
+
+    /// How bright the night sky is at a point, at least, if no dark branch is in front of it. `night_glow` is the sky's
+    /// glow.
+    pub fn darkest_sky(&self, night_glow: &Coarse<3>, [x, y]: [usize; 2]) -> f32 {
+        /// Dark branches have less than this part of the light of the sky behind them, apart from those that are thinner
+        /// than a point. With more, uneven sky would count as branches, and with less, branches as sky.
+        const OF_GLOW: f32 = 0.8;
+        /// So many times the noise of its average, the sky can be darker still. With less, there would be dark dots in the
+        /// trails of noisy nights, and with more, branches would count as sky there. The noise of a single point is several
+        /// times as large, so this only makes room for a part of it.
+        const SIGMAS: f32 = 3.0;
+        let [noise] = self.night_noise.at(x, y);
+        let noise = noise / (self.night_frames.len() as f32).sqrt();
+        OF_GLOW * brightness(night_glow.at(x, y)) - SIGMAS * noise
+    }
+
+    /// How bright the sky's glow is around a point. The squares at the land take in some of it. Most land is darker than the
+    /// sky, so the brightest one counts. Beside land that is lit, it says nothing about the sky.
+    pub fn brightest_glow(night_glow: &Coarse<3>, [x, y]: [usize; 2]) -> f32 {
+        let [column, row] = [(x, night_glow.across), (y, night_glow.down)]
+            .map(|(place, squares)| (place / night_glow.size).min(squares - 1));
+        let around = night_glow.around(row * night_glow.across + column);
+        let light = around.map(|square| brightness(night_glow.values[square]));
+        light.fold(f32::MIN, f32::max)
     }
 
     /// What tells the stars in a frame from everything else. `None` without a sky model: then nobody knows.
@@ -396,7 +447,7 @@ impl MovingStars {
 }
 
 /// The error function of a number that isn't below 0, by the formula 7.1.26 of Abramowitz and Stegun.
-fn error_function(x: f64) -> f64 {
+pub(crate) fn error_function(x: f64) -> f64 {
     let t = 1.0 / (1.0 + 0.327_591_1 * x);
     let factors = [
         1.061_405_429,

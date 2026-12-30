@@ -1,4 +1,5 @@
-//! Develops and stacks frames on the graphics card. The work itself is in `graphics_card.wgsl` and `stacking.wgsl`.
+//! Develops and stacks frames on the graphics card. The work itself is in `graphics_card.wgsl`, `stacking.wgsl` and
+//! `short_gaps.wgsl`.
 //!
 //! Nothing here may end the program: a card can run out of memory, or stop at any moment because of its
 //! driver. Every step then ends with [`Trouble`], and the processor can start over.
@@ -16,8 +17,9 @@ use crate::cut_off::{BLOCK, DEPTHS};
 use crate::photo::Frame;
 use crate::processor;
 use crate::raw::{RawFrame, colour_at};
+use crate::short_gaps::Gap;
 use crate::stack::{Layers, Stacker, Trouble};
-use crate::stars::StarPlaces;
+use crate::stars::{StarPlaces, UNSEEN_NOISE};
 use crate::{Picture, demosaic, srgb};
 
 /// The rows in one strip. More need more memory on the card, and fewer more work for the margins.
@@ -40,6 +42,7 @@ pub(crate) struct GraphicsCard {
     queue: wgpu::Queue,
     layout: wgpu::BindGroupLayout,
     stacking_layout: wgpu::BindGroupLayout,
+    gap_layout: wgpu::BindGroupLayout,
     programs: Programs,
     /// The first thing that went wrong.
     trouble: Arc<Mutex<Option<String>>>,
@@ -52,6 +55,10 @@ pub(crate) struct GraphicsCard {
     stack_settings: Room,
     shares: Room,
     stars: Room,
+    gap_settings: Room,
+    gap: Room,
+    /// The rows of the frames before and after a gap that one strip needs.
+    around_gap: [Room; 2],
     strips: Vec<Strip>,
     width: usize,
     height: usize,
@@ -68,8 +75,12 @@ struct Strip {
     top: usize,
     rows: usize,
     developed: wgpu::Buffer,
+    /// What was compared of the frame before the gap that is closed next.
+    before: wgpu::Buffer,
     night: wgpu::Buffer,
     trails: wgpu::Buffer,
+    /// What [`Layers`] says.
+    noise: wgpu::Buffer,
     foreground: wgpu::Buffer,
 }
 
@@ -83,6 +94,20 @@ struct StackSettings {
     squares: [u32; 3],
     cells: [u32; 3],
     is_first: u32,
+    /// A size that is a multiple of 16 bytes.
+    unused: [u32; 2],
+}
+
+/// What `short_gaps.wgsl` has to know about a strip. It has the same `Settings` and says what each of them is.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GapSettings {
+    columns: u32,
+    height: u32,
+    top: u32,
+    rows: u32,
+    first_row: u32,
+    across: u32,
     /// A size that is a multiple of 16 bytes.
     unused: [u32; 2],
 }
@@ -121,6 +146,7 @@ struct Programs {
     add_to_night: wgpu::ComputePipeline,
     add_to_foreground: wgpu::ComputePipeline,
     keep_brightest: wgpu::ComputePipeline,
+    close_gap: wgpu::ComputePipeline,
 }
 
 impl GraphicsCard {
@@ -181,12 +207,15 @@ impl GraphicsCard {
         let write = wgpu::BufferBindingType::Storage { read_only: false };
         // The most that every card can take is eight of these.
         let layout = layout(&device, &[read, read, read, read, write, write]);
-        let stacking_layout = self::layout(&device, &[read, read, read, write, write, write]);
+        let stacking_layout =
+            self::layout(&device, &[read, read, write, write, write, write, write]);
+        let gap_layout = self::layout(&device, &[read, read, read, write, read]);
         let card = Self {
             name: about.name,
-            programs: Programs::new(&device, &layout, &stacking_layout),
+            programs: Programs::new(&device, &layout, &stacking_layout, &gap_layout),
             layout,
             stacking_layout,
+            gap_layout,
             trouble,
             settings: Room::new(&device, wgpu::BufferUsages::UNIFORM),
             values: Room::new(&device, wgpu::BufferUsages::STORAGE),
@@ -201,6 +230,9 @@ impl GraphicsCard {
             stack_settings: Room::new(&device, wgpu::BufferUsages::UNIFORM),
             shares: Room::new(&device, wgpu::BufferUsages::STORAGE),
             stars: Room::new(&device, wgpu::BufferUsages::STORAGE),
+            gap_settings: Room::new(&device, wgpu::BufferUsages::UNIFORM),
+            gap: Room::new(&device, wgpu::BufferUsages::STORAGE),
+            around_gap: [(); 2].map(|()| Room::new(&device, wgpu::BufferUsages::STORAGE)),
             strips: Vec::new(),
             width: 0,
             height: 0,
@@ -242,7 +274,9 @@ impl GraphicsCard {
                 developed: buffer("developed"),
                 night: buffer("night"),
                 trails: buffer("trails"),
-                // It gets its size when something is added to it, which plain stacks never do.
+                noise: self.part_of_picture("noise", width.div_ceil(2) * rows.div_ceil(2) * 3),
+                // These get their size when something is put into them, which plain stacks never do.
+                before: self.part_of_picture("before", 4),
                 foreground: self.part_of_picture("foreground", 4),
             }
         };
@@ -339,22 +373,25 @@ impl GraphicsCard {
                     &strip.night,
                     &strip.trails,
                     &strip.foreground,
+                    &strip.noise,
                 ]
             },
         )
     }
 
-    /// Fetches a picture from the card, of which each strip has a part.
-    fn fetch(&self, part: fn(&Strip) -> &wgpu::Buffer) -> Result<Picture, Trouble> {
-        let mut picture = Picture::black(self.width as u32, self.height as u32);
-        self.fetch_strips(part, |first, light| {
+    /// Fetches a picture from the card, of which each strip has a part. It has every point of the stack, or only one in
+    /// `every` to the right and down.
+    fn fetch(&self, part: fn(&Strip) -> &wgpu::Buffer, every: usize) -> Result<Picture, Trouble> {
+        let [width, height] = [self.width, self.height].map(|size| size.div_ceil(every));
+        let mut picture = Picture::black(width as u32, height as u32);
+        self.fetch_strips(part, |top, light| {
             let light = bytemuck::cast_slice(light);
-            picture.light[first..][..light.len()].copy_from_slice(light);
+            picture.light[top / every * width..][..light.len()].copy_from_slice(light);
         })?;
         Ok(picture)
     }
 
-    /// Fetches the numbers of each strip from the card. `take` gets them with the number of the strip's first point.
+    /// Fetches the numbers of each strip from the card. `take` gets them with the number of the strip's first row.
     fn fetch_strips(
         &self,
         part: fn(&Strip) -> &wgpu::Buffer,
@@ -375,7 +412,7 @@ impl GraphicsCard {
             let light = copy.get_mapped_range(..).map_err(|reason| {
                 Trouble(format!("the picture can't be fetched from it ({reason})"))
             })?;
-            take(strip.top * self.width, bytemuck::cast_slice(&light));
+            take(strip.top, bytemuck::cast_slice(&light));
         }
         Ok(())
     }
@@ -500,9 +537,86 @@ impl Stacker for GraphicsCard {
         Ok(())
     }
 
+    fn remember(&mut self) -> Result<(), Trouble> {
+        for number in 0..self.strips.len() {
+            let numbers = self.width * self.strips[number].rows * 3;
+            if self.strips[number].before.size() < (numbers * FLOAT) as u64 {
+                self.strips[number].before = self.part_of_picture("before", numbers);
+            }
+            let strip = &mut self.strips[number];
+            std::mem::swap(&mut strip.before, &mut strip.developed);
+        }
+        self.check()
+    }
+
+    fn close_gap(&mut self, gap: &Gap) -> Result<(), Trouble> {
+        let (device, queue) = (&self.device, &self.queue);
+        let of_row = self.width * 3 * FLOAT;
+        let rows: Vec<_> = (self.strips.iter())
+            .map(|strip| gap.rows_for(strip.top..strip.top + strip.rows, self.height))
+            .collect();
+        let mut settings = Vec::new();
+        for (strip, rows) in self.strips.iter().zip(&rows) {
+            let of_strip = GapSettings {
+                columns: self.width as u32,
+                height: self.height as u32,
+                top: strip.top as u32,
+                rows: strip.rows as u32,
+                first_row: rows.start as u32,
+                across: gap.across as u32,
+                unused: [0; 2],
+            };
+            settings.extend_from_slice(bytemuck::bytes_of(&of_strip));
+            settings.resize(settings.len().next_multiple_of(SETTINGS_APART), 0);
+        }
+        self.gap_settings.fill(device, queue, &settings);
+        self.gap
+            .fill(device, queue, bytemuck::cast_slice(&gap.values));
+        let most = rows.iter().map(|rows| rows.len()).max().unwrap_or(0);
+        for room in &mut self.around_gap {
+            room.make(device, most * of_row);
+        }
+
+        let mut commands = device.create_command_encoder(&Default::default());
+        for (number, (strip, rows)) in self.strips.iter().zip(&rows).enumerate() {
+            for source in &self.strips {
+                let from = rows.start.max(source.top);
+                let to = rows.end.min(source.top + source.rows);
+                if from >= to {
+                    continue;
+                }
+                let [in_source, in_room, size] = [from - source.top, from - rows.start, to - from]
+                    .map(|rows| (rows * of_row) as u64);
+                for (light, room) in [&source.before, &source.developed]
+                    .into_iter()
+                    .zip(&self.around_gap)
+                {
+                    commands.copy_buffer_to_buffer(light, in_source, &room.buffer, in_room, size);
+                }
+            }
+            let [before, after] = &self.around_gap;
+            let buffers = [
+                &self.gap_settings.buffer,
+                &self.gap.buffer,
+                &before.buffer,
+                &after.buffer,
+                &strip.trails,
+                &strip.night,
+            ];
+            let resources =
+                self.resources(number, &self.gap_layout, size_of::<GapSettings>(), &buffers);
+            let mut pass = commands.begin_compute_pass(&Default::default());
+            pass.set_bind_group(0, &resources, &[]);
+            pass.set_pipeline(&self.programs.close_gap);
+            let [across, down] = [self.width, strip.rows].map(|points| points.div_ceil(8) as u32);
+            pass.dispatch_workgroups(across, down, 1);
+        }
+        self.submit(commands)
+    }
+
     fn finish(self: Box<Self>) -> Result<Layers, Trouble> {
         let night = if self.has_night {
-            Some(self.fetch(|strip| &strip.night)?)
+            Some(self.fetch(|strip| &strip.night, 1)?)
         } else {
             None
         };
@@ -510,9 +624,10 @@ impl Stacker for GraphicsCard {
             Some(mut picture) => {
                 self.fetch_strips(
                     |strip| &strip.foreground,
-                    |first, sums| {
+                    |top, sums| {
                         let (sums, _) = sums.as_chunks();
-                        for (light, sums) in picture.light[first..].iter_mut().zip(sums) {
+                        let light = picture.light[top * self.width..].iter_mut();
+                        for (light, sums) in light.zip(sums) {
                             *light = processor::average(*sums, *light);
                         }
                     },
@@ -524,7 +639,8 @@ impl Stacker for GraphicsCard {
         Ok(Layers {
             night,
             foreground,
-            trails: self.fetch(|strip| &strip.trails)?,
+            trails: self.fetch(|strip| &strip.trails, 1)?,
+            noise: self.fetch(|strip| &strip.noise, 2)?,
         })
     }
 }
@@ -658,6 +774,7 @@ impl Programs {
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         stacking_layout: &wgpu::BindGroupLayout,
+        gap_layout: &wgpu::BindGroupLayout,
     ) -> Self {
         let constants = [
             ("MARGIN", demosaic::MARGIN as f64),
@@ -692,6 +809,11 @@ impl Programs {
             &constants,
         );
         let stack = program(wgpu::include_wgsl!("stacking.wgsl"), stacking_layout, &[]);
+        let of_gaps = [
+            ("APART", Gap::APART as f64),
+            ("UNSEEN_NOISE", UNSEEN_NOISE.into()),
+        ];
+        let close = program(wgpu::include_wgsl!("short_gaps.wgsl"), gap_layout, &of_gaps);
         Self {
             develop_finished: develop("develop_finished"),
             develop_all_colours: develop("develop_all_colours"),
@@ -714,6 +836,7 @@ impl Programs {
             add_to_night: stack("add_to_night"),
             add_to_foreground: stack("add_to_foreground"),
             keep_brightest: stack("keep_brightest"),
+            close_gap: close("close_gap"),
         }
     }
 }

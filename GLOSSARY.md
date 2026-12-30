@@ -134,10 +134,13 @@ _Avoid_: Trail (that is what the photos show)
 The time between the end of one frame's exposure and the start of the next.
 
 **Short gap**:
-A break in a trail caused only by the dead time between two consecutive frames.
+A break in a trail caused only by the dead time between two consecutive frames, if that is no longer than their exposures. Otherwise the camera left out more of the trail than it recorded, and the gap is a long one.
+
+**Join**:
+The place in a trail where one frame ends and the next one begins. In a plain stack there is a short gap.
 
 **Long gap**:
-A break in a trail caused by a pause in shooting, missing frames, frames left out, or cloud.
+A break in a trail caused by a pause in shooting, missing frames, frames left out, cloud, or a dead time longer than the exposures.
 
 **Gap brush**:
 The brush that fills long gaps where the photographer paints, using light from the sequence's own frames.
@@ -168,6 +171,9 @@ _Avoid_: Ground, landscape
 
 **Land**:
 The foreground without its water: hills, rocks, trees, houses, masts.
+
+**Branch**:
+A piece of land so thin that a star is on one side of it in one frame and on the other side in the next: a twig, but also a wire or a mast.
 
 **Dark frame**:
 A frame in which the land is about as bright as in the night sky's frames: not from the dusk, and not lit up by headlights or a torch. A frame can be dark in one part of the picture and lit in another.
