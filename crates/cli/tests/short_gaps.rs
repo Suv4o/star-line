@@ -14,11 +14,15 @@ use serde_json::Value;
 use tempfile::TempDir;
 
 mod command;
+#[path = "short_gaps/gap_nights.rs"]
+mod gap_nights;
+mod random_nights;
 mod srgb;
 
 use srgb::to_light;
 
 /// The linear light of a picture, row by row from the top left.
+#[derive(Clone)]
 struct Light {
     width: usize,
     height: usize,
@@ -57,17 +61,20 @@ fn stack_folder(options: &[&str], photos: &Path) -> (Light, Value) {
         .unwrap();
     let failed = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "the command failed: {failed}");
-    let picture: ImageBuffer<Rgb<u16>, _> =
-        (image::open(out.path().join("stack.tif")).unwrap()).into_rgb16();
-    let light = Light {
+    let report = fs::read(out.path().join("report.json")).unwrap();
+    let picture = read_picture(&out.path().join("stack.tif"));
+    (picture, serde_json::from_slice(&report).unwrap())
+}
+
+fn read_picture(file: &Path) -> Light {
+    let picture: ImageBuffer<Rgb<u16>, _> = image::open(file).unwrap().into_rgb16();
+    Light {
         width: picture.width() as usize,
         height: picture.height() as usize,
         points: (picture.pixels())
             .map(|point| point.0.map(to_light))
             .collect(),
-    };
-    let report = fs::read(out.path().join("report.json")).unwrap();
-    (light, serde_json::from_slice(&report).unwrap())
+    }
 }
 
 #[track_caller]
@@ -245,6 +252,22 @@ fn piece_of_trail(night: &MadeUpSequence, Compared { star, seconds, .. }: &Compa
     (end.0 - start.0).hypot(end.1 - start.1)
 }
 
+/// In a closed gap, the darker one of two frames counts, so noise makes the joins a little darker than the frames. With less
+/// room, that alone would fail. With more, it wouldn't show when noise decides which gaps are closed.
+const DARKER_WITH_NOISE: f64 = 0.15;
+
+/// How bright the trails are where they are darkest. A twentieth of the places is darker still, which can be noise.
+fn darkest_twentieth(shares: impl Iterator<Item = f64>) -> f64 {
+    part_from_below(shares, 0.05)
+}
+
+/// The value that so large a part of all others is below.
+fn part_from_below(values: impl Iterator<Item = f64>, part: f64) -> f64 {
+    let mut values: Vec<_> = values.collect();
+    values.sort_by(f64::total_cmp);
+    values[(values.len() as f64 * part) as usize]
+}
+
 /// The spec's limit: at least 90% of the trail's brightness, in every colour.
 #[track_caller]
 fn assert_no_gaps(night: &MadeUpSequence, compared: &[Compared]) {
@@ -332,19 +355,17 @@ fn noise_leaves_no_holes_in_wide_gaps() {
         compared.retain(|one| piece_of_trail(&night, one) > 5.0);
         let darkest_twentieth = |is_there: &dyn Fn(f64) -> bool| {
             let there = compared.iter();
-            let there = there.filter(|one| is_there(one.away_from_join(&night)));
-            let darkest = |one: &Compared| one.shares.into_iter().fold(f64::MAX, f64::min);
-            let mut shares: Vec<_> = there.map(darkest).collect();
-            assert!(shares.len() > 100, "only {} places", shares.len());
-            shares.sort_by(f64::total_cmp);
-            shares[shares.len() / 20]
+            let there: Vec<_> = there
+                .filter(|one| is_there(one.away_from_join(&night)))
+                .map(|one| one.shares.into_iter().fold(f64::MAX, f64::min))
+                .collect();
+            assert!(there.len() > 100, "only {} places", there.len());
+            darkest_twentieth(there.into_iter())
         };
         let joins = darkest_twentieth(&|away| away < 0.05);
         let frames = darkest_twentieth(&|away| away > 0.3);
-        // In a gap, the darker one of two frames counts, so noise makes the joins a little darker. With more room than that,
-        // it wouldn't show when noise decides which of them are closed.
         assert!(
-            joins > frames - 0.15,
+            joins > frames - DARKER_WITH_NOISE,
             "with {dead_seconds} s between two frames, the darkest joins are {joins:.2} times as bright as they should \
              be, and the darkest places in the frames {frames:.2} times"
         );

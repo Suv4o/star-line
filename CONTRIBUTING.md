@@ -66,7 +66,7 @@ The tests run the real `star-line` command on made-up sequences: known stars tur
 scripts/check.sh
 ```
 
-Its last line says whether everything passed, and what was skipped. On Windows, run it in Git Bash.
+Its last line says whether everything passed, and what was skipped.
 
 To open the window, run this in `crates/app/page`. It builds the page first:
 
@@ -102,7 +102,20 @@ After changing how the land is found or averaged, compare that with `main` too, 
 scripts/random-nights.sh land all 10 main
 ```
 
-Both searches fail if a night is worse than with the older version.
+After changing how the [short gaps](GLOSSARY.md#trails) between frames are closed, compare that with `main` too, on random nights with gaps of all widths, branches, noise, satellites and photos without exposure times. The script lists every night with joins that are too dark, too bright or of another colour, with trails that are off in the frames too, with light of trails in front of branches, with specks that neither the sky nor a photo has, or without a sky model. A night with too little to look at is listed too. It doesn't see:
+
+- trails that are very faint, close to another one or cut off to white, that hardly move, or that have another star right behind the first
+- gaps at the picture's edge, or closer to land, branches and lights than the width of the widest gap and 5 pixels
+- a few open joins in the whole picture, or a single trail that has only a few joins
+- light or colours that are off by up to an eighth at the joins, or by up to a seventh in all trails
+- faint light in front of branches: of faint trails, less than 2% of all of it, or on a single branch with few bright trails behind it
+- specks that are faint, within 2 pixels of a trail, or within 3 of a light, and how wide the trails are
+
+```bash
+scripts/random-nights.sh gaps all 10 main
+```
+
+All three searches fail if a night is worse than with the older version.
 
 No photos at hand? Draw a made-up night first and stack that:
 

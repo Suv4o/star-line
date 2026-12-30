@@ -6,15 +6,17 @@
 #   scripts/random-nights.sh land lit-walls 20 main
 #
 # `sky` lists the nights with a step between two frames that is wrong although the report doesn't say so. `land` lists
-# those where the skyline is in the wrong place, the sky or the foreground has the wrong light, or trails are missing.
+# those where the skyline is in the wrong place, the sky or the foreground has the wrong light, or trails are missing. `gaps`
+# lists those with joins that are too dark, too bright or of another colour, with light of trails in front of branches, with
+# specks, without a sky model, or with too little to look at.
 #
-# Light is compared in squares of 16 x 16 points. A square with less than half the light or more than twice as much counts
+# `land` compares light in squares of 16 x 16 points. A square with less than half the light or more than twice as much counts
 # as five.
 #
 # With an older version at the end, that one stacks the same nights too. The search then fails if a night is worse than
 # before, or if one of the two versions fails. Look at the sums of both as well: a version that lists every step as
 # unconfirmed is never wrong, and a little more in every night is a lot. Without a kind, it lists the kinds. To add one,
-# see kinds.rs in crates/cli/tests/sky_model and crates/cli/tests/foreground.
+# see kinds.rs in crates/cli/tests/sky_model, crates/cli/tests/foreground and crates/cli/tests/short_gaps.
 #
 # START=200 begins with another night, to try some that nobody has tried yet. KEEP=<folder> keeps the photos.
 set -euo pipefail
@@ -23,6 +25,7 @@ cd "$(dirname "$0")/.."
 case ${1:-} in
   sky) tests=sky_model ;;
   land) tests=foreground ;;
+  gaps) tests=short_gaps ;;
   *)
     sed -n '2,/^set/s/^# \{0,1\}//p' "$0"
     exit 2
