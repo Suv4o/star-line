@@ -464,6 +464,20 @@ impl MadeUpSequence {
         self.star_position(&star, seconds)
     }
 
+    /// The same night, from its start to its end, with a frame that starts long before the one before it ends. The brightest
+    /// light of all these shows the trails without any gap. No camera can do that. Whatever happens in certain frames of the
+    /// night happens at other times here.
+    pub fn at_every_moment(&self) -> Self {
+        const AT_ONCE: f64 = 8.0;
+        let apart = self.exposure_seconds / AT_ONCE;
+        Self {
+            frames: (self.capture_time(self.frames - 1) / apart).round() as u32 + 1,
+            dead_seconds: apart - self.exposure_seconds,
+            pauses: Vec::new(),
+            ..self.clone()
+        }
+    }
+
     /// The linear light one frame collects, row by row from the top left.
     pub fn light(&self, frame: u32) -> Vec<[f64; 3]> {
         let mut light = vec![self.sky; self.width as usize * self.height as usize];

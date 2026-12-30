@@ -114,8 +114,9 @@ fn trail_light(
     Some(sum)
 }
 
-/// Every trail has to be as bright and to have the same colours as in the plain stack of a night without any
-/// trouble, all along its way in these frames. The `tolerance` is a part of its light.
+/// Every trail has to be as bright and to have the same colours as in a night without any trouble, all along its way in
+/// these frames. The `tolerance` is a part of its light. It has to be 0.03 at least, because which frames make the night
+/// sky changes a little how the gaps are closed. With more, nobody would notice a frame that is evened out badly.
 #[track_caller]
 fn assert_trails_as_in(
     easy_night: &MadeUpSequence,
@@ -123,12 +124,29 @@ fn assert_trails_as_in(
     frames: impl Iterator<Item = u32> + Clone,
     tolerance: f64,
 ) {
-    let expected = stack_with(&["--plain"], easy_night, FileType::Tiff16, |_, _| {});
+    assert_same_trails(
+        easy_night,
+        stacked,
+        &stack(easy_night, FileType::Tiff16),
+        frames,
+        tolerance,
+    );
+}
+
+/// The same for the trails of another stack.
+#[track_caller]
+fn assert_same_trails(
+    easy_night: &MadeUpSequence,
+    stacked: &Stacked,
+    expected: &Stacked,
+    frames: impl Iterator<Item = u32> + Clone,
+    tolerance: f64,
+) {
     let mut checked = 0;
     for star in &easy_night.stars {
         for frame in frames.clone() {
             let light = |stacked: &Stacked| trail_light(easy_night, star, frame, &stacked.picture);
-            let Some(expected) = light(&expected) else {
+            let Some(expected) = light(expected) else {
                 continue;
             };
             let share = light(stacked).unwrap();
@@ -296,6 +314,20 @@ fn a_night_without_any_trouble_stays_as_it_is() {
     assert!(checked > 10_000, "only {checked} pixels to check");
 }
 
+/// The other tests compare a night with one that has no trouble. That one has to be right too: as bright as if the shutter
+/// had never closed. Turned frames lose a little of the sharpest light, so a stricter limit would fail. With a looser one,
+/// joins could be darker than the 90% of their brightness that they have to keep.
+#[test]
+fn trails_without_any_trouble_are_as_bright_as_the_stars() {
+    let night = MadeUpSequence::default();
+
+    let stacked = stack(&night, FileType::Tiff16);
+
+    let every_moment = night.at_every_moment();
+    let expected = stack_with(&["--plain"], &every_moment, FileType::Tiff16, |_, _| {});
+    assert_same_trails(&night, &stacked, &expected, 0..night.frames, 0.09);
+}
+
 /// The settings say 4 times as sensitive, and the camera really is 4.5 times.
 #[test]
 fn a_change_of_the_iso_leaves_no_step_in_the_trails() {
@@ -308,7 +340,7 @@ fn a_change_of_the_iso_leaves_no_step_in_the_trails() {
 
     let stacked = stack(&night, FileType::Tiff16);
 
-    assert_trails_as_in(&easy_night, &stacked, 0..24, 0.02);
+    assert_trails_as_in(&easy_night, &stacked, 0..24, 0.03);
     assert_sky_between_trails(&night, &stacked, 0.001);
 }
 
@@ -328,7 +360,7 @@ fn a_change_of_the_aperture_leaves_no_step_in_the_trails() {
 
     let stacked = stack(&night, FileType::Tiff16);
 
-    assert_trails_as_in(&easy_night, &stacked, 0..24, 0.02);
+    assert_trails_as_in(&easy_night, &stacked, 0..24, 0.03);
     let by_settings = stacked.report["settings_changes"][0]["by_settings"].as_f64();
     assert!(
         (by_settings.unwrap() - 2.04).abs() < 0.01,
@@ -397,7 +429,7 @@ fn the_stars_are_compared_across_frames_without_any() {
 
     let changes = &stacked.report["settings_changes"];
     assert_eq!(changes[0]["by_stars"], Value::Null, "{changes}");
-    assert_trails_as_in(&easy_night, &stacked, (0..10).chain(14..24), 0.02);
+    assert_trails_as_in(&easy_night, &stacked, (0..10).chain(14..24), 0.03);
 }
 
 /// Five test shots with eight times the ISO don't make the other 55 frames eight times as bright.
@@ -418,7 +450,7 @@ fn a_few_test_shots_leave_the_sky_dark() {
 
     assert_sky_between_trails(&night, &stacked, 0.001);
     // Close to the pole, the stars are still in the same places for a while.
-    assert_trails_as_in(&easy_night, &stacked, 20..60, 0.02);
+    assert_trails_as_in(&easy_night, &stacked, 20..60, 0.03);
 }
 
 /// Near the end of the night, the photographer raises the ISO. The brightest stars are too bright for the camera from
@@ -440,7 +472,11 @@ fn bright_stars_stay_white_after_a_late_change() {
 
     let stacked = stack(&night, FileType::Tiff16);
 
-    assert_trails_as_in(&easy_night, &stacked, 0..50, 0.02);
+    // Where a star is cut off to white, closing the gaps can cost it a little blue, in the easy night too. So the stars
+    // themselves say what is right.
+    let every_moment = easy_night.at_every_moment();
+    let expected = stack_with(&["--plain"], &every_moment, FileType::Tiff16, |_, _| {});
+    assert_same_trails(&easy_night, &stacked, &expected, 0..50, 0.02);
     // Next to the change, the frames before it still have the true colours of stars that are cut off to white after it.
     // The easy night doesn't have those frames, so its stars are up to 7% too bright in one colour there.
     assert_trails_as_in(&easy_night, &stacked, 50..60, 0.1);

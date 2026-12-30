@@ -14,6 +14,7 @@ use crate::processor::Processor;
 use crate::read_ahead::{Reading, read_ahead};
 use crate::report::StepSeconds;
 use crate::sequence::Sequence;
+use crate::short_gaps::{Gap, ShortGaps};
 use crate::skyline::{Evidence, Glimpse};
 use crate::stars::{self, Star, StarPlaces};
 use crate::{Error, Picture, Project, Report, Skyline, exposure, finish, glow, photo, sky_model};
@@ -45,6 +46,13 @@ pub(crate) trait Stacker {
     /// `stars` says where the frame's stars are, if only those count somewhere.
     fn keep_brightest(&mut self, share: &Share, stars: Option<&StarPlaces>) -> Result<(), Trouble>;
 
+    /// Keeps what was compared last until the next gap is closed.
+    fn remember(&mut self) -> Result<(), Trouble>;
+
+    /// Closes the gap between the frame that was remembered and the one that was compared last: at each point, the light
+    /// that both show in the gap is kept if it is brighter than the trails there.
+    fn close_gap(&mut self, gap: &Gap) -> Result<(), Trouble>;
+
     /// What was made, not turned upright yet.
     fn finish(self: Box<Self>) -> Result<Layers, Trouble>;
 }
@@ -56,6 +64,9 @@ pub(crate) struct Layers {
     /// The average for the foreground, if any frame was added to it.
     pub foreground: Option<Picture>,
     pub trails: Picture,
+    /// Every second point of the trails, to the right and down, without the light of closed gaps. The noise is measured
+    /// there: closed gaps would be mistaken for it where many trails run side by side.
+    pub noise: Picture,
 }
 
 /// Why a graphics card can't go on.
@@ -131,6 +142,10 @@ pub fn stack(
     let model = sky_model.as_ref();
     let balance = looks.map(|looks| Balance::new(looks, &exposures, model, size, reader.turn()));
 
+    let gaps = model.filter(|_| balance.is_some()).map(|model| {
+        let seconds = exposures.own_seconds();
+        ShortGaps::find(model, &sequence.usual_steps, &seconds, size, reader.turn())
+    });
     let night_sky_from = balance.as_ref().map(|balance| {
         let frames = &balance.night_frames;
         [frames[0], frames[frames.len() - 1]].map(|frame| frames_used[frame].clone())
@@ -143,6 +158,7 @@ pub fn stack(
             &sequence.frames,
             &reader,
             balance.as_ref(),
+            gaps.as_ref(),
             seconds,
             &mut progress,
         )
@@ -238,6 +254,7 @@ fn run(
     files: &[PathBuf],
     reader: &Reader,
     balance: Option<&Balance>,
+    gaps: Option<&ShortGaps>,
     seconds: &mut StepSeconds,
     progress: &mut impl FnMut(Progress),
 ) -> Result<Result<(Picture, Option<Skyline>), Trouble>, Error> {
@@ -307,7 +324,9 @@ fn run(
             let glimpse = Glimpse::of(&frame, &glow, &share, &pieces[number]);
             (share, glimpse)
         });
-        (frame, share, stars, foreground)
+        let gap = gaps.zip(balance).zip(night_glow.as_ref());
+        let gap = gap.and_then(|((gaps, balance), night)| gaps.before(number, balance, night));
+        (frame, share, stars, foreground, gap)
     };
     let mut evidence: Option<Evidence> = None;
     let stacked = read_ahead(
@@ -315,8 +334,8 @@ fn run(
         &files.iter().collect::<Vec<_>>(),
         measured,
         |readings| {
-            for _ in files {
-                let (frame, share, stars, foreground) = next(readings, seconds)?;
+            for number in 0..files.len() {
+                let (frame, share, stars, foreground, gap) = next(readings, seconds)?;
                 let mut add = || {
                     measure(&mut seconds.developing, || stacker.develop(&frame))?;
                     if let Some((share, glimpse)) = &foreground {
@@ -327,6 +346,15 @@ fn run(
                     }
                     measure(&mut seconds.keeping_the_brightest, || {
                         stacker.keep_brightest(&share, stars.as_ref())
+                    })?;
+                    measure(&mut seconds.closing_the_gaps, || {
+                        if let Some(gap) = &gap {
+                            stacker.close_gap(gap)?;
+                        }
+                        if gaps.is_some_and(|gaps| gaps.is_closed_before(number + 1)) {
+                            stacker.remember()?;
+                        }
+                        Ok(())
                     })
                 };
                 if let Err(trouble) = add() {
@@ -343,13 +371,16 @@ fn run(
                 night,
                 foreground,
                 trails,
+                noise,
             } = stacker.finish()?;
             let found = evidence.zip(foreground).and_then(|(evidence, foreground)| {
                 Some((evidence.skyline(&foreground, reader.turn())?, foreground))
             });
             let (skyline, foreground) = found.unzip();
             let picture = match night {
-                Some(night) => finish::lay_over(night, trails, skyline.as_ref().zip(foreground)),
+                Some(night) => {
+                    finish::lay_over(night, trails, &noise, skyline.as_ref().zip(foreground))
+                }
                 None => trails,
             };
             Ok((picture.turned(reader.turn()), skyline))

@@ -113,6 +113,14 @@ pub(crate) struct Exposures {
     pub changes: Vec<SettingsChange>,
 }
 
+impl Exposures {
+    /// How many seconds each frame was exposed. `None` if the photos don't say.
+    pub fn own_seconds(&self) -> Vec<Option<f64>> {
+        let seconds = self.seconds.iter();
+        seconds.map(|seconds| Some(seconds.as_ref()?.0)).collect()
+    }
+}
+
 /// So many frames in a row are compared with as many others.
 const COMPARED: usize = 5;
 

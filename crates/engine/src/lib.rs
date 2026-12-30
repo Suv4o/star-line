@@ -30,6 +30,7 @@ mod read_ahead;
 mod report;
 mod results;
 mod sequence;
+mod short_gaps;
 mod sky_model;
 mod skyline;
 mod srgb;

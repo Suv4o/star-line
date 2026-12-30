@@ -10,7 +10,8 @@ use std::time::{Instant, SystemTime};
 
 use image::{DynamicImage, ImageBuffer, Rgb, Rgba, imageops};
 use made_up_sequences::{
-    Camera, Dusk, FileType, Foreground, Lamp, MadeUpSequence, Mosaic, Sensitivity, Star, Turned,
+    Camera, Dusk, FileType, Foreground, Lamp, Lens, MadeUpSequence, Mosaic, Projection,
+    Sensitivity, Star, Turned, View, Wall,
 };
 use serde_json::json;
 
@@ -165,9 +166,11 @@ fn a_folder_becomes_one_picture_of_every_trail() {
 #[track_caller]
 fn assert_every_trail_from_raw(night: &MadeUpSequence, picture: &Picture) {
     // How far a trail's colour may be off, as a share, and how much light may be beside it. Fujifilm's
-    // pattern has fewer red and blue photosites, further apart, and is worked out in a simpler way.
+    // pattern has fewer red and blue photosites, further apart, and is worked out in a simpler way. That costs blue stars
+    // a part of their blue. The closer red comes to what it should be, the more that shows here. With more room, closed
+    // gaps could tint the trails.
     let (off, beside) = match night.camera.mosaic {
-        Mosaic::XTrans => (0.2, 0.12),
+        Mosaic::XTrans => (0.22, 0.12),
         Mosaic::Bayer | Mosaic::AllColours => (0.12, 0.012),
     };
     for star in &night.stars {
@@ -1242,6 +1245,72 @@ fn the_graphics_card_and_the_processor_average_the_same_foreground() {
         assert_worked(&stack(photos.path(), out.path()));
         assert!(report(out.path())["skyline"].is_object(), "{file_type:?}");
 
+        assert_same_picture_everywhere(&night, file_type);
+    }
+}
+
+/// Stars go far between two frames, so the graphics card needs light from the pieces above and below each one. Close to the
+/// corners, the lens shows no sky.
+#[test]
+fn the_graphics_card_and_the_processor_close_the_same_gaps() {
+    if !has_graphics_card() {
+        return;
+    }
+    let whole_sky = MadeUpSequence::of_a_whole_sky();
+    let view = |projection, focal_length, north_pole| View {
+        north_pole,
+        lens: Lens {
+            projection,
+            focal_length,
+            centre: (303.0, 598.0),
+            distortion: [0.0; 2],
+        },
+    };
+    let night = MadeUpSequence {
+        width: 600,
+        height: 1203,
+        frames: 12,
+        exposure_seconds: 118.0,
+        camera: Camera {
+            noise: 15.0,
+            noise_of_light: 40_000.0,
+            turned: vec![Turned::Right],
+            ..Default::default()
+        },
+        ..whole_sky
+    };
+    let long = view(Projection::Rectilinear, 3000.0, [0.95, -0.1, 0.25]);
+    let wide = view(Projection::Equidistant, 380.0, [0.2, -0.35, 0.9]);
+    let branches = |bright: f64| {
+        let walls = (20..600).step_by(60).map(|x| Wall {
+            columns: x..x + 2,
+            rows: 40..1000,
+            hole: None,
+        });
+        let foreground = Foreground {
+            top: 1100,
+            light: whole_sky.sky.map(|light| bright * light),
+            rocks: 0.0,
+        };
+        (walls.collect(), Some(foreground))
+    };
+    let no_branches = || (Vec::new(), None);
+    for (view, file_type, dead_seconds, (walls, foreground)) in [
+        (long.clone(), FileType::Raw, 9.0, no_branches()),
+        (wide, FileType::Tiff16, 9.0, no_branches()),
+        // In the middle of such wide gaps, neither frame shows a star, and without noise there is nothing at all.
+        (long.clone(), FileType::Tiff16, 90.0, no_branches()),
+        // The night sky shows the branches there, both dark and lit ones.
+        (long.clone(), FileType::Tiff16, 90.0, branches(0.35)),
+        (long, FileType::Tiff16, 90.0, branches(2.5)),
+    ] {
+        let night = MadeUpSequence {
+            view: Some(view),
+            dead_seconds,
+            walls,
+            foreground,
+            ..night.clone()
+        };
         assert_same_picture_everywhere(&night, file_type);
     }
 }
