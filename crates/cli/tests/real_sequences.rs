@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::env;
+use std::fmt::{self, Display, Formatter};
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -27,6 +28,52 @@ type Picture = ImageBuffer<Rgb<u16>, Vec<u16>>;
 
 const RAW: [&str; 2] = [".nef", ".dng"];
 const FINISHED: [&str; 4] = [".tif", ".tiff", ".jpg", ".jpeg"];
+
+/// How far a measured value is from a perfect one, and how far it may be.
+struct Off {
+    what: &'static str,
+    by: f64,
+    most: f64,
+}
+
+impl Off {
+    /// A value that isn't a number is too much as well.
+    fn is_too_much(&self) -> bool {
+        self.by.is_nan() || self.by > self.most
+    }
+}
+
+impl Display for Off {
+    fn fmt(&self, f: &mut Formatter) -> fmt::Result {
+        let Self { what, by, most } = self;
+        write!(f, "{what}: {by:.5}, and at most {most:.5} may be")
+    }
+}
+
+/// Values that pass, but only just. The next change can take them over the limit, so `scripts/check.sh` shows these lines
+/// although the test passes.
+fn only_just(name: &str, values: &[Off]) -> Vec<String> {
+    /// With a smaller part, `scripts/check.sh` would list values in every run, and nobody would read them. With a larger one,
+    /// a value could go over its limit without ever having been listed.
+    const PART: f64 = 0.9;
+    let close = values.iter().filter(|off| off.by > PART * off.most);
+    close
+        .map(|off| format!("only just: {off}: {name}"))
+        .collect()
+}
+
+#[test]
+fn values_close_to_a_limit_are_said() {
+    let off = |by| Off {
+        what: "",
+        by,
+        most: 0.3,
+    };
+    let said = |by| only_just("a night", &[off(0.1), off(by)]).len();
+    assert_eq!([said(0.26), said(0.28), said(0.2986)], [0, 1, 1]);
+    let is_too_much = |by| off(by).is_too_much();
+    assert_eq!([0.29, 0.31, f64::NAN].map(is_too_much), [false, true, true]);
+}
 
 /// The sequences whose frames are of these types, each with its frames in order.
 fn sequences(types: &[&str]) -> Vec<(PathBuf, Vec<PathBuf>)> {
@@ -275,6 +322,15 @@ fn no_trail_of_the_plain_stack_is_missing() {
             let joins = joins::compare(&plain, &stack, &report["sky_model"]);
             println!("  {name}: {joins}");
             assert_eq!(joins.trouble(), None, "{name}");
+            let name = name.to_string();
+            for line in [
+                only_just(&name, &light.off()),
+                only_just(&name, &joins.off()),
+            ]
+            .concat()
+            {
+                println!("{line}");
+            }
         });
     }
 }
@@ -436,16 +492,35 @@ fn real_stars_are_where_the_sky_model_puts_them() {
             // A very long lens also shows how the camera trembles from frame to frame, which nothing can predict.
             let is_very_long = focal_length[0] > 2.0 * f64::from(longer_side);
             let most = if is_very_long { 0.65 } else { 0.5 };
-            assert!(error.iter().all(|&error| error < most), "{name}: {error:?}");
             assert_eq!(
                 models[0]["lens"]["projection"], models[1]["lens"]["projection"],
                 "{name}"
             );
-            assert!(
-                (focal_length[0] / focal_length[1] - 1.0).abs() < 0.06,
-                "{name}: {focal_length:?}"
-            );
-            assert!(apart < 1.0, "{name}: {apart}°");
+            let stars_off = |by| Off {
+                what: "pixels that stars are off",
+                by,
+                most,
+            };
+            let values = [
+                stars_off(error[0]),
+                stars_off(error[1]),
+                Off {
+                    what: "difference between the focal lengths",
+                    by: (focal_length[0] / focal_length[1] - 1.0).abs(),
+                    most: 0.06,
+                },
+                Off {
+                    what: "degrees between the poles",
+                    by: apart,
+                    most: 1.0,
+                },
+            ];
+            for value in &values {
+                assert!(!value.is_too_much(), "{name}: {value}");
+            }
+            for line in only_just(&name.to_string(), &values) {
+                println!("{line}");
+            }
         });
     }
 }

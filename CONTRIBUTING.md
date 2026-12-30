@@ -66,7 +66,7 @@ The tests run the real `star-line` command on made-up sequences: known stars tur
 scripts/check.sh
 ```
 
-Its last line says whether everything passed, and what was skipped.
+Its last line says whether everything passed, and what was skipped. Lines with `only just` name values of real sequences that passed close to their limit, so look at them after a change to the picture. On Windows, run it in Git Bash.
 
 To open the window, run this in `crates/app/page`. It builds the page first:
 

@@ -17,8 +17,8 @@ use std::fmt::{self, Display, Formatter};
 
 use serde_json::Value;
 
-use super::Picture;
 use super::srgb::to_light;
+use super::{Off, Picture};
 
 /// The light of a picture, one value for each pixel.
 struct Light {
@@ -40,25 +40,41 @@ pub struct TrailLight {
     pub worst: Option<(usize, usize)>,
 }
 
+/// The most light of bright trails that may be missing from the sky.
+const MOST: f64 = 0.0005;
+/// And the most that the foreground may hide. With less, moving leaves would fail, because bright stars shine through them
+/// now and then.
+const MOST_HIDDEN: f64 = 0.003;
+
 impl TrailLight {
+    /// How far each value is from a perfect one, and how far it may be.
+    pub fn off(&self) -> [Off; 2] {
+        let missing = Off {
+            what: "light of trails missing from the sky",
+            by: self.missing / self.all,
+            most: MOST,
+        };
+        let hidden = Off {
+            what: "light of trails hidden by the foreground",
+            by: self.hidden / self.all,
+            most: MOST_HIDDEN,
+        };
+        [missing, hidden]
+    }
+
     /// What is wrong with the stack, if anything is.
     pub fn trouble(&self) -> Option<String> {
-        /// The most light of bright trails that may be missing from the sky.
-        const MOST: f64 = 0.0005;
-        /// And the most that the foreground may hide. Behind the trees of one real sequence it was 0.21%, and at most
-        /// 0.004% in eleven others.
-        const MOST_HIDDEN: f64 = 0.003;
         if self.sky < 0.05 || self.all < 1000.0 {
-            Some(format!("hardly any trails to compare: {self}"))
-        } else if self.missing > MOST * self.all {
+            return Some(format!("hardly any trails to compare: {self}"));
+        }
+        let [missing, hidden] = self.off();
+        if missing.is_too_much() {
             Some(format!(
-                "trails are missing, most of all at {:?}: {self}",
+                "too much {missing}, most of all at {:?}: {self}",
                 self.worst
             ))
-        } else if self.hidden > MOST_HIDDEN * self.all {
-            Some(format!("the foreground hides too many trails: {self}"))
         } else {
-            None
+            (hidden.is_too_much()).then(|| format!("too much {hidden}: {self}"))
         }
     }
 }

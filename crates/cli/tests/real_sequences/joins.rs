@@ -10,9 +10,9 @@ use std::fmt::{self, Display, Formatter};
 
 use serde_json::Value;
 
-use super::Picture;
 use super::lost_light::Paths;
 use super::srgb::to_light;
+use super::{Off, Picture};
 
 /// What was measured on many trails: how much light they have at their joins, as a part of what they have in the middle of
 /// the frames. Each value is the middle one of all trails.
@@ -28,27 +28,47 @@ pub struct Joins {
     pub wider: f64,
 }
 
+/// The pass marks of the first version. Darker joins show at 100%, and wider ones look blurred.
+const DARKEST: f64 = 0.9;
+const WIDEST: f64 = 0.3;
+/// Both stacks have the same noise, so the darkest place of a colour is a little too dark even where there is no join. A red
+/// or blue that is really missing is far below this.
+const FAINTEST_COLOUR: f64 = 0.8;
+
 impl Joins {
+    /// How far each value is from a perfect one, and how far it may be.
+    pub fn off(&self) -> [Off; 5] {
+        let colour = |what, light: f64| Off {
+            what,
+            by: 1.0 - light,
+            most: 1.0 - FAINTEST_COLOUR,
+        };
+        let [red, green, blue] = self.colours;
+        [
+            Off {
+                what: "light missing at the joins",
+                by: 1.0 - self.brightness,
+                most: 1.0 - DARKEST,
+            },
+            colour("red light missing at the joins", red),
+            colour("green light missing at the joins", green),
+            colour("blue light missing at the joins", blue),
+            Off {
+                what: "pixels that trails are wider at the joins",
+                by: self.wider,
+                most: WIDEST,
+            },
+        ]
+    }
+
     /// What is wrong with the joins, if anything is.
     pub fn trouble(&self) -> Option<String> {
         const FEWEST_TRAILS: usize = 100;
-        /// The pass marks of the first version. Darker joins show at 100%, and wider ones look blurred.
-        const DARKEST: f64 = 0.9;
-        const WIDEST: f64 = 0.3;
-        /// Both stacks have the same noise, so the darkest place of a colour is a little too dark even where there is no
-        /// join. A red or blue that is really missing is far below this.
-        const FAINTEST_COLOUR: f64 = 0.8;
         if self.trails < FEWEST_TRAILS {
-            Some(format!("hardly any trails to look at: {self}"))
-        } else if self.brightness < DARKEST {
-            Some(format!("trails are too dark there: {self}"))
-        } else if self.colours.iter().any(|&light| light < FAINTEST_COLOUR) {
-            Some(format!("trails have another colour there: {self}"))
-        } else if self.wider > WIDEST {
-            Some(format!("trails are too wide there: {self}"))
-        } else {
-            None
+            return Some(format!("hardly any trails to look at: {self}"));
         }
+        let over = self.off().into_iter().find(Off::is_too_much);
+        over.map(|off| format!("too much {off}: {self}"))
     }
 }
 
@@ -57,7 +77,7 @@ impl Display for Joins {
         write!(
             f,
             "at the joins of {} trails, {:.1}% of the light is left ({:.0?}% of each colour), {:.1}% in the plain stack, \
-             and they are {:.2} pixels wider",
+             and they are {:.3} pixels wider",
             self.trails,
             100.0 * self.brightness,
             self.colours.map(|light| 100.0 * light),
