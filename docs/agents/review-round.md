@@ -7,7 +7,7 @@ How a change gets from "it works" to "ready to merge". Go through the steps in o
 - Run all of `scripts/check.sh`, with the real sequences if you have some.
 - Run `scripts/red-first.sh main`. Sharpen each test that it lists until it fails there, or say in the PR what it guards.
 - After a change to a rule that judges photos by how they were taken, such as which ones are left out, what counts as a pause or in what order they come, have a fresh agent list the habits of other photographers and cameras that the rule could get wrong. Tell it what the rule is for, but not how it works. Each habit becomes a kind of random night, as in `crates/cli/tests/left_out.rs`.
-- After a change that can reach the sky, the trails or the land in a picture, run `scripts/random-nights.sh sky all 10 main` and `land all 10 main`.
+- After a change that can reach the sky, the trails or the land in a picture, run `scripts/random-nights.sh sky all 10 main`, `land all 10 main` and `gaps all 10 main`.
 - After a change to how stars are found, how the sky is measured, or how the land is found and averaged, also stack every real night that you have with `main` and with the change, and look at the places that differ the most. Some faults show only there.
 - Judge each of those places by the picture, before you look for its cause. Light that shows now and doesn't with `main` is a fault, whatever it comes from: ships, cars and clouds don't belong between the trails.
 
@@ -24,7 +24,7 @@ How a change gets from "it works" to "ready to merge". Go through the steps in o
 ## 3. Fix the findings
 
 - Fixes are new commits, so that the next reviewer can see them alone. Until step 5, reviewers judge only the code, not the commits.
-- When a review finds a second fault of the same kind, write down the rule that both break. Test that rule with random made-up input before you fix single cases: for the sky model and the land with `scripts/random-nights.sh`, to which you add a kind of night that has the fault, and for anything else as `a_wrong_order_is_never_called_certain` does.
+- When a review finds a second fault of the same kind, write down the rule that both break. Test that rule with random made-up input before you fix single cases: for the sky model, the land and the short gaps with `scripts/random-nights.sh`, to which you add a kind of night that has the fault, and for anything else as `a_wrong_order_is_never_called_certain` does.
 - Do step 1 again for the fixes, without `scripts/red-first.sh`, and compare with the last reviewed commit too, not only with `main`. The real sequences can wait until step 5: without `STAR_LINE_TEST_DATA`, `scripts/check.sh` skips them.
 
 **Done when** each finding is fixed or [may stay](#what-may-stay), and step 1 is done again, apart from the real sequences.
@@ -41,7 +41,7 @@ How a change gets from "it works" to "ready to merge". Go through the steps in o
 In this order, because the first two change the commits:
 
 1. Tidy the commits, without changing the code.
-2. Have one reviewer read the commits and their messages, in a copy of the repo. Correct what it finds yourself.
+2. Have one reviewer read the commits and their messages, in a copy of the repo. Wait for its report, then correct what it finds yourself. Only then start the next step: once a commit changes, tests that ran before count for nothing.
 3. Run the Rust tests on every commit. The window's tests need the page of the same commit:
 
    ```bash
@@ -57,5 +57,5 @@ In this order, because the first two change the commits:
 
 ## What may stay
 
-- **A fault that `main` has too, and that is no worse now,** can stay as a known limit. It gets a line in the PR and, for the sky and the land, a kind of night in `kinds.rs` that has it.
+- **A fault that `main` has too, and that is no worse now,** can stay as a known limit. It gets a line in the PR and, for the sky, the land and the short gaps, a kind of night in `kinds.rs` that has it.
 - **A fault that is new, or worse than with `main`,** stays only if the user decides so. Ask when a few nights get worse and many better, or when only rarer nights show the fault. Show how it looks and how rare it is, and what gets better in return, on their own photos if any of them shows it. If none does, say so. Then it is a known limit too.
