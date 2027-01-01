@@ -302,7 +302,7 @@ fn no_trail_of_the_plain_stack_is_missing() {
             let name = folder.display();
             let (out, report) = results_of(&["--draw-skyline"], folder);
             let stack = open(&out.path().join("stack.tif"));
-            let (plain, _) = stack_with(&["--plain"], folder);
+            let (plain, _) = stack_with(&["--plain", "--straighten"], folder);
             if report["sky_model"].is_null() {
                 println!(
                     "skipped: the trails of {name}, because no sky model tells them from other lights"
@@ -322,6 +322,12 @@ fn no_trail_of_the_plain_stack_is_missing() {
             let joins = joins::compare(&plain, &stack, &report["sky_model"]);
             println!("  {name}: {joins}");
             assert_eq!(joins.trouble(), None, "{name}");
+            // Whole nights have enough stars and steady land for that. What can get in the way over hours hardly shows in drawn
+            // nights, and those would have to be very long.
+            assert!(
+                report["camera_movement"].is_object(),
+                "{name}: nobody can tell how the camera moved"
+            );
             let name = name.to_string();
             for line in [
                 only_just(&name, &light.off()),
@@ -460,15 +466,29 @@ fn real_stars_are_where_the_sky_model_puts_them() {
             }
             // Later than the dusk that many nights start with, and as far apart as they can be.
             let mut longer_side = 0;
-            let models = [frames.len() / 3, frames.len() - FRAMES].map(|first| {
+            let some_from = |first: usize, count: usize| {
                 let some = tempfile::tempdir().unwrap();
-                for frame in &frames[first..first + FRAMES] {
+                for frame in &frames[first..first + count] {
                     link(frame, &some.path().join(frame.file_name().unwrap()));
                 }
-                let (picture, report) = stack(some.path());
+                stack(some.path())
+            };
+            let models = [frames.len() / 3, frames.len() - FRAMES].map(|first| {
+                let (picture, report) = some_from(first, FRAMES);
                 longer_side = picture.width().max(picture.height());
                 let model = report["sky_model"].clone();
                 assert!(model.is_object(), "{name}: there is no sky model");
+                if report["camera_movement"].is_null() {
+                    // A few dark frames with waves in front may not be enough to tell how the camera moved, but more are.
+                    const MORE: usize = 3 * FRAMES;
+                    let first = first.min(frames.len() - MORE);
+                    let (_, report) = some_from(first, MORE);
+                    let is_known = report["camera_movement"].is_object();
+                    assert!(
+                        is_known,
+                        "{name}: nobody can tell how the camera moved after frame {first}"
+                    );
+                }
                 model
             });
 

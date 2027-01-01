@@ -4,7 +4,8 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::{
-    Break, ClockChange, Error, NoSkyModel, Order, SettingsChange, SkyModel, Skyline, results,
+    Break, CameraMovement, ClockChange, Error, NoSkyModel, Order, SettingsChange, SkyModel,
+    Skyline, results,
 };
 
 /// What the engine found and did, for people and for the app to read.
@@ -45,6 +46,9 @@ pub struct Report {
     pub sky_model: Option<SkyModel>,
     /// Why there is no sky model.
     pub no_sky_model_because: Option<NoSkyModel>,
+    /// How the camera moved. `None` if nobody can tell: without a sky model, if the photos show too little steady land, if
+    /// land and stars disagree, or if a frame stays unknown. A plain stack only has it if it was asked for.
+    pub camera_movement: Option<CameraMovement>,
     /// The line between the sky and the foreground. `None` without a sky model, because only moving stars tell what is
     /// sky, in a plain stack, and if hardly any star was seen.
     pub skyline: Option<Skyline>,
@@ -88,6 +92,8 @@ pub struct StepSeconds {
     /// Finding out from the stars how the sky turned, how much light each frame collected, and which parts of the
     /// picture show only sky.
     pub following_the_stars: f64,
+    /// Finding out from the land and the stars how the camera moved.
+    pub following_the_camera: f64,
 }
 
 /// A photo that isn't used, or wouldn't be if the photographer hadn't brought it back.

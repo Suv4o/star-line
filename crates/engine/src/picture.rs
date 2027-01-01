@@ -5,7 +5,7 @@ use image::{ImageBuffer, ImageFormat, Rgb};
 use libraw::Turn;
 use rayon::prelude::*;
 
-use crate::{Error, results, srgb};
+use crate::{Error, Part, results, srgb};
 
 /// A picture in linear light: 0 is black and 1 is the brightest a photo can hold.
 #[derive(Clone, Debug, PartialEq)]
@@ -22,6 +22,18 @@ impl Picture {
             width,
             height,
             light: vec![[0.0; 3]; width as usize * height as usize],
+        }
+    }
+
+    /// A part of the picture.
+    pub(crate) fn part(&self, part: Part) -> Self {
+        let rows = self.light.chunks_exact(self.width as usize);
+        let rows = rows.skip(part.top).take(part.height);
+        let rows = rows.flat_map(|row| &row[part.left..part.left + part.width]);
+        Self {
+            width: part.width as u32,
+            height: part.height as u32,
+            light: rows.copied().collect(),
         }
     }
 

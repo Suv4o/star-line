@@ -5,11 +5,12 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use image::{DynamicImage, ImageError, ImageFormat, ImageReader, Limits};
-use libraw::Turn;
+use libraw::{Crop, Layout, Turn};
 use rayon::prelude::*;
 
 use crate::names::by_name;
 use crate::raw::{self, RawFrame};
+use crate::straighten::Shifts;
 use crate::{Camera, Error, Picture, srgb, stars};
 
 const FINISHED_FILE_TYPES: [&str; 4] = ["tif", "tiff", "jpg", "jpeg"];
@@ -169,7 +170,8 @@ impl Reader {
     /// About how many bytes it takes to read one photo and to measure its stars.
     pub fn memory_for_one(&self) -> usize {
         let (values, bytes, is_raw) = match self {
-            // Two bytes for each value, in LibRaw's memory and in ours.
+            // Two bytes for each value, in LibRaw's memory and in ours. Once LibRaw's is free, it is enough for a frame that is
+            // turned back.
             Reader::Raw(sequence) => (sequence.most_values, 4, true),
             // Up to eight bytes for each point, and twice while they are decoded.
             Reader::Finished { most_points } => (*most_points, 16, false),
@@ -202,6 +204,52 @@ impl Frame {
         match self {
             Frame::Raw(frame) => &frame.values,
             Frame::Finished(frame) => &frame.values,
+        }
+    }
+
+    /// Runs `measure` on this frame as if it was turned back already, if there are `shifts` for that. Each photosite takes
+    /// the value of the closest one with the same colour, so a value can be a few pixels away from where it belongs. That
+    /// is good enough for measuring, but not for a picture, so the frame is the same as before afterwards.
+    pub fn turned_back<T>(
+        &mut self,
+        shifts: Option<&Shifts>,
+        measure: impl FnOnce(&Self) -> T,
+    ) -> T {
+        let Some(shifts) = shifts else {
+            return measure(self);
+        };
+        let turned_back = match self {
+            Frame::Raw(frame) => {
+                // The black levels may only start again after more rows and columns, but they hardly differ between
+                // photosites with the same colour.
+                let apart = match frame.layout {
+                    Layout::XTrans(_) => 6,
+                    _ => 2,
+                };
+                let size = (frame.width, frame.height);
+                shifts.rearrange(&frame.values, size, frame.crop, apart)
+            }
+            Frame::Finished(frame) => {
+                let size = (frame.width, frame.height);
+                let crop = Crop {
+                    left: 0,
+                    top: 0,
+                    width: frame.width,
+                    height: frame.height,
+                };
+                shifts.rearrange(&frame.values, size, crop, 1)
+            }
+        };
+        let taken = std::mem::replace(self.values_mut(), turned_back);
+        let measured = measure(self);
+        *self.values_mut() = taken;
+        measured
+    }
+
+    fn values_mut(&mut self) -> &mut Vec<u16> {
+        match self {
+            Frame::Raw(frame) => &mut frame.values,
+            Frame::Finished(frame) => &mut frame.values,
         }
     }
 

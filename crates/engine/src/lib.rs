@@ -2,6 +2,7 @@
 //! in, and a [`Picture`] and a [`Report`] come out. [`Tiles`] are what a window needs to show the picture.
 
 mod balance;
+mod camera;
 mod closest_sky;
 mod coarse;
 mod cut;
@@ -16,6 +17,7 @@ mod glow;
 mod graphics_card;
 mod grid;
 mod known_stars;
+mod land;
 mod least_squares;
 mod lens;
 mod names;
@@ -27,6 +29,7 @@ mod processor;
 mod project;
 mod raw;
 mod read_ahead;
+mod relief;
 mod report;
 mod results;
 mod sequence;
@@ -37,9 +40,11 @@ mod srgb;
 mod stack;
 mod stars;
 mod steps;
+mod straighten;
 mod test_shots;
 mod tiles;
 
+pub use camera::{CameraMove, CameraMovement, MoveKind, Part};
 pub use error::Error;
 pub use exposure::SettingsChange;
 pub use lens::{Lens, Projection};

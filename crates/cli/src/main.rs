@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use anyhow::Context;
 use clap::{Parser, Subcommand, ValueEnum};
 use star_line_engine::{
-    Assumed, Break, ClockChange, Doubt, Hardware, NoSkyModel, Order, Project, Reason, Report,
-    SettingsChange, Source,
+    Assumed, Break, CameraMovement, ClockChange, Doubt, Hardware, MoveKind, NoSkyModel, Order,
+    Project, Reason, Report, SettingsChange, Source,
 };
 
 const ISSUES: &str = "https://github.com/Suv4o/star-line/issues";
@@ -47,6 +47,10 @@ enum Command {
         /// or taken away
         #[arg(long)]
         plain: bool,
+        /// With --plain: if the camera moved, turn the frames back, as in any other stack. Then you can compare
+        /// the two point by point
+        #[arg(long, requires = "plain")]
+        straighten: bool,
     },
 }
 
@@ -73,6 +77,7 @@ fn main() -> anyhow::Result<()> {
         draw_paths,
         draw_skyline,
         plain,
+        straighten,
     } = Arguments::parse().command;
 
     let mut project = if input.is_file() {
@@ -81,6 +86,7 @@ fn main() -> anyhow::Result<()> {
         Project::new(input)
     };
     project.plain |= plain;
+    project.straighten |= straighten;
     project.check_results_folder(&out)?;
 
     let (mut picture, report) = star_line_engine::stack(&project, on.map(Hardware::from), |_| {})?;
@@ -143,6 +149,19 @@ fn main() -> anyhow::Result<()> {
     }
     if let Some(breaks) = breaks(&report) {
         println!("Breaks in the sequence: {breaks}. The report lists them");
+    }
+    match &report.camera_movement {
+        Some(movement) => {
+            if let Some(moves) = camera_moves(movement) {
+                println!("{moves}. The report lists when it moved");
+            }
+        }
+        // Nobody asked.
+        None if project.plain && !project.straighten => {}
+        None => println!(
+            "Nobody can tell whether the camera moved. That takes at least three photos, steady land with \
+             no fog in front of it, enough stars, and a camera that didn't turn too far. All frames stay as they are"
+        ),
     }
     if let Some([first, last]) = &report.night_sky_from {
         if let Some(changes) = settings_changes(&report) {
@@ -261,14 +280,41 @@ fn settings_changes(report: &Report) -> Option<String> {
     };
     let times = match changed {
         0 => return cut_short.map(|cut_short| format!("{cut_short}. {how}")),
-        1 => "once".to_owned(),
-        2 => "twice".to_owned(),
-        more => format!("{more} times"),
+        some => times(some),
     };
     let cut_short = cut_short.map(|cut_short| format!(", and {cut_short}"));
     let cut_short = cut_short.unwrap_or_default();
     Some(format!(
         "The settings were changed {times}{cut_short}. {how}"
+    ))
+}
+
+/// How the camera moved, and what was done about it. `None` if no frame had to be straightened.
+fn camera_moves(movement: &CameraMovement) -> Option<String> {
+    let kinds = [MoveKind::Bump, MoveKind::Drift].map(|kind| {
+        let moves = movement.moves.iter().filter(|one| one.kind == kind);
+        let moves: Vec<_> = moves.map(|one| one.pixels).collect();
+        let most = moves.iter().copied().fold(0.0, f64::max);
+        let what = match kind {
+            MoveKind::Bump => format!("was bumped {}", times(moves.len())),
+            MoveKind::Drift => "moved slowly".to_owned(),
+        };
+        let up_to = if moves.len() > 1 { "up to " } else { "" };
+        (!moves.is_empty()).then(|| format!("{what}, by {up_to}{most:.1} pixels"))
+    });
+    let kinds: Vec<_> = kinds.into_iter().flatten().collect();
+    if kinds.is_empty() {
+        return None;
+    }
+    let turned = movement.straightened.len() as u64;
+    let edge = match movement.cropped_to {
+        Some(_) => ", and the edge that isn't in all of them is cut off",
+        None => "",
+    };
+    Some(format!(
+        "The camera {}. {} straightened{edge}",
+        kinds.join(", and it "),
+        count(turned, "frame is", "frames are")
     ))
 }
 
@@ -367,6 +413,14 @@ fn breaks(report: &Report) -> Option<String> {
         .map(|(number, one, more)| count(number, one, more))
         .collect();
     (!counts.is_empty()).then(|| counts.join(", "))
+}
+
+fn times(number: usize) -> String {
+    match number {
+        1 => "once".to_owned(),
+        2 => "twice".to_owned(),
+        more => format!("{more} times"),
+    }
 }
 
 fn count(number: u64, one: &str, more: &str) -> String {

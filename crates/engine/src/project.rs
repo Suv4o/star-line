@@ -13,7 +13,8 @@ use crate::Error;
 ///   "photos": "path/to/the/photos",
 ///   "leave_out": ["photo 7.nef"],
 ///   "bring_back": ["photo 1.nef"],
-///   "plain": false
+///   "plain": false,
+///   "straighten": false
 /// }
 /// ```
 ///
@@ -29,6 +30,9 @@ pub struct Project {
     /// Makes a plain stack, to compare a better one with: the brightest light at each point, with nothing evened out
     /// or taken away.
     pub plain: bool,
+    /// Turns the frames of a plain stack back too if the camera moved. Then the two can be compared point by point. Any
+    /// other stack does that by itself.
+    pub straighten: bool,
 }
 
 /// The part that every version of the layout shares.
@@ -51,6 +55,8 @@ struct Version1 {
     bring_back: Vec<String>,
     #[serde(default)]
     plain: bool,
+    #[serde(default)]
+    straighten: bool,
 }
 
 impl Project {
@@ -60,6 +66,7 @@ impl Project {
             leave_out: Vec::new(),
             bring_back: Vec::new(),
             plain: false,
+            straighten: false,
         }
     }
 
@@ -97,6 +104,7 @@ impl Project {
             leave_out: project.leave_out,
             bring_back: project.bring_back,
             plain: project.plain,
+            straighten: project.straighten,
         })
     }
 }

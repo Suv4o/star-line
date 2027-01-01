@@ -99,6 +99,16 @@ pub(crate) fn minimise(
     }
 }
 
+/// The inverse of a matrix. `None` if it has none.
+pub(crate) fn inverse<const N: usize>(matrix: &[[f64; N]; N]) -> Option<[[f64; N]; N]> {
+    let mut inverse = [[0.0; N]; N];
+    for (n, row) in inverse.iter_mut().enumerate() {
+        let one = (0..N).map(|m| if m == n { 1.0 } else { 0.0 }).collect();
+        row.copy_from_slice(&solve(matrix.map(|row| row.to_vec()).to_vec(), one)?);
+    }
+    Some(inverse)
+}
+
 /// Solves as many equations as there are unknown numbers. `None` if they have no single answer.
 pub(crate) fn solve(mut rows: Vec<Vec<f64>>, mut results: Vec<f64>) -> Option<Vec<f64>> {
     let count = results.len();
@@ -131,4 +141,52 @@ pub(crate) fn solve(mut rows: Vec<Vec<f64>>, mut results: Vec<f64>) -> Option<Ve
         .iter()
         .all(|value| value.is_finite())
         .then_some(results)
+}
+
+/// Solves equations in which each unknown number only goes together with the two before it and the two after it, as in a
+/// chain. `rows` has the lower half of the symmetrical table: for each number, how it goes with the one two places before
+/// it, with the one before it, and with itself. All of them have to be held by something.
+pub(crate) fn solve_chain(rows: &[[f64; 3]], results: &[f64]) -> Vec<f64> {
+    // The Cholesky decomposition without roots.
+    let mut below: Vec<[f64; 2]> = Vec::with_capacity(rows.len());
+    let mut middle: Vec<f64> = Vec::with_capacity(rows.len());
+    let mut solved: Vec<f64> = Vec::with_capacity(rows.len());
+    for (n, &[second, first, own]) in rows.iter().enumerate() {
+        let far = if n > 1 { second / middle[n - 2] } else { 0.0 };
+        let near = if n > 0 {
+            (first - if n > 1 { second * below[n - 1][1] } else { 0.0 }) / middle[n - 1]
+        } else {
+            0.0
+        };
+        let taken = |part: f64, away: usize| {
+            if n >= away {
+                part * part * middle[n - away]
+            } else {
+                0.0
+            }
+        };
+        middle.push(own - taken(near, 1) - taken(far, 2));
+        below.push([far, near]);
+        let mut result = results[n];
+        if n > 0 {
+            result -= near * solved[n - 1];
+        }
+        if n > 1 {
+            result -= far * solved[n - 2];
+        }
+        solved.push(result);
+    }
+    let count = rows.len();
+    for n in 0..count {
+        solved[n] /= middle[n];
+    }
+    for n in (0..count).rev() {
+        if n + 1 < count {
+            solved[n] -= below[n + 1][1] * solved[n + 1];
+        }
+        if n + 2 < count {
+            solved[n] -= below[n + 2][0] * solved[n + 2];
+        }
+    }
+    solved
 }

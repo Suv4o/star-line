@@ -114,21 +114,6 @@ fn light_beside(frame: u32, place: vec2<u32>, shift: vec2<f32>) -> Light {
     return Light(sum, true);
 }
 
-// The same as in `processor.rs`.
-const SHARP = -0.75;
-
-fn weights(share: f32) -> vec4<f32> {
-    return vec4(outer(1 + share), inner(share), inner(1 - share), outer(2 - share));
-}
-
-fn inner(away: f32) -> f32 {
-    return ((SHARP + 2) * away - (SHARP + 3)) * away * away + 1;
-}
-
-fn outer(away: f32) -> f32 {
-    return SHARP * (((away - 5) * away + 8) * away - 4);
-}
-
 fn in_night(shares: vec2<f32>, first: vec3<f32>, second: vec3<f32>) -> vec3<f32> {
     return (shares.x * first + shares.y * second) / (1 - shares.x - shares.y);
 }

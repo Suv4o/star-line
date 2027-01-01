@@ -1,9 +1,10 @@
-//! Develops and stacks frames on the graphics card. The work itself is in `graphics_card.wgsl`, `stacking.wgsl` and
-//! `short_gaps.wgsl`.
+//! Develops and stacks frames on the graphics card. The work itself is in `graphics_card.wgsl`, `straighten.wgsl`,
+//! `stacking.wgsl`, `short_gaps.wgsl` and `between_points.wgsl`.
 //!
 //! Nothing here may end the program: a card can run out of memory, or stop at any moment because of its
 //! driver. Every step then ends with [`Trouble`], and the processor can start over.
 
+use std::ops::Range;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,6 +21,7 @@ use crate::raw::{RawFrame, colour_at};
 use crate::short_gaps::Gap;
 use crate::stack::{Layers, Stacker, Trouble};
 use crate::stars::{StarPlaces, UNSEEN_NOISE};
+use crate::straighten::Shifts;
 use crate::{Picture, demosaic, srgb};
 
 /// The rows in one strip. More need more memory on the card, and fewer more work for the margins.
@@ -43,6 +45,7 @@ pub(crate) struct GraphicsCard {
     layout: wgpu::BindGroupLayout,
     stacking_layout: wgpu::BindGroupLayout,
     gap_layout: wgpu::BindGroupLayout,
+    straighten_layout: wgpu::BindGroupLayout,
     programs: Programs,
     /// The first thing that went wrong.
     trouble: Arc<Mutex<Option<String>>>,
@@ -59,6 +62,10 @@ pub(crate) struct GraphicsCard {
     gap: Room,
     /// The rows of the frames before and after a gap that one strip needs.
     around_gap: [Room; 2],
+    straighten_settings: Room,
+    shifts: Room,
+    /// The rows of a frame that one strip needs before it is turned back.
+    around_strip: Room,
     strips: Vec<Strip>,
     width: usize,
     height: usize,
@@ -75,6 +82,8 @@ struct Strip {
     top: usize,
     rows: usize,
     developed: wgpu::Buffer,
+    /// A place for the frame while it is turned back.
+    straight: wgpu::Buffer,
     /// What was compared of the frame before the gap that is closed next.
     before: wgpu::Buffer,
     night: wgpu::Buffer,
@@ -83,6 +92,9 @@ struct Strip {
     noise: wgpu::Buffer,
     foreground: wgpu::Buffer,
 }
+
+/// One of a strip's buffers.
+type BufferOf = fn(&Strip) -> &wgpu::Buffer;
 
 /// What `stacking.wgsl` has to know about a strip. It has the same `Settings` and says what each of them is.
 #[repr(C)]
@@ -102,6 +114,20 @@ struct StackSettings {
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct GapSettings {
+    columns: u32,
+    height: u32,
+    top: u32,
+    rows: u32,
+    first_row: u32,
+    across: u32,
+    /// A size that is a multiple of 16 bytes.
+    unused: [u32; 2],
+}
+
+/// What `straighten.wgsl` has to know about a strip. It has the same `Settings` and says what each of them is.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct StraightenSettings {
     columns: u32,
     height: u32,
     top: u32,
@@ -147,6 +173,7 @@ struct Programs {
     add_to_foreground: wgpu::ComputePipeline,
     keep_brightest: wgpu::ComputePipeline,
     close_gap: wgpu::ComputePipeline,
+    straighten: wgpu::ComputePipeline,
 }
 
 impl GraphicsCard {
@@ -210,12 +237,15 @@ impl GraphicsCard {
         let stacking_layout =
             self::layout(&device, &[read, read, write, write, write, write, write]);
         let gap_layout = self::layout(&device, &[read, read, read, write, read]);
+        let straighten_layout = self::layout(&device, &[read, read, write]);
+        let layouts = [&layout, &stacking_layout, &gap_layout, &straighten_layout];
         let card = Self {
             name: about.name,
-            programs: Programs::new(&device, &layout, &stacking_layout, &gap_layout),
+            programs: Programs::new(&device, layouts),
             layout,
             stacking_layout,
             gap_layout,
+            straighten_layout,
             trouble,
             settings: Room::new(&device, wgpu::BufferUsages::UNIFORM),
             values: Room::new(&device, wgpu::BufferUsages::STORAGE),
@@ -233,6 +263,9 @@ impl GraphicsCard {
             gap_settings: Room::new(&device, wgpu::BufferUsages::UNIFORM),
             gap: Room::new(&device, wgpu::BufferUsages::STORAGE),
             around_gap: [(); 2].map(|()| Room::new(&device, wgpu::BufferUsages::STORAGE)),
+            straighten_settings: Room::new(&device, wgpu::BufferUsages::UNIFORM),
+            shifts: Room::new(&device, wgpu::BufferUsages::STORAGE),
+            around_strip: Room::new(&device, wgpu::BufferUsages::STORAGE),
             strips: Vec::new(),
             width: 0,
             height: 0,
@@ -275,7 +308,8 @@ impl GraphicsCard {
                 night: buffer("night"),
                 trails: buffer("trails"),
                 noise: self.part_of_picture("noise", width.div_ceil(2) * rows.div_ceil(2) * 3),
-                // These get their size when something is put into them, which plain stacks never do.
+                // These get their size when something is put into them. Most plain stacks never do that.
+                straight: self.part_of_picture("straight", 4),
                 before: self.part_of_picture("before", 4),
                 foreground: self.part_of_picture("foreground", 4),
             }
@@ -417,6 +451,88 @@ impl GraphicsCard {
         Ok(())
     }
 
+    /// The rows of the picture that `rows` of some strips has, copied into rooms: for each pair, from the one into the
+    /// other.
+    fn gather(
+        &self,
+        commands: &mut wgpu::CommandEncoder,
+        rows: &Range<usize>,
+        pairs: &[(BufferOf, &Room)],
+    ) {
+        let of_row = self.width * 3 * FLOAT;
+        for source in &self.strips {
+            let from = rows.start.max(source.top);
+            let to = rows.end.min(source.top + source.rows);
+            if from >= to {
+                continue;
+            }
+            let [in_source, in_room, size] = [from - source.top, from - rows.start, to - from]
+                .map(|rows| (rows * of_row) as u64);
+            for (light, room) in pairs {
+                let light = light(source);
+                commands.copy_buffer_to_buffer(light, in_source, &room.buffer, in_room, size);
+            }
+        }
+    }
+
+    /// Turns the developed frame back.
+    fn straighten(&mut self, shifts: &Shifts) -> Result<(), Trouble> {
+        let of_row = self.width * 3 * FLOAT;
+        for number in 0..self.strips.len() {
+            let numbers = self.width * self.strips[number].rows * 3;
+            if self.strips[number].straight.size() < (numbers * FLOAT) as u64 {
+                self.strips[number].straight = self.part_of_picture("straight", numbers);
+            }
+        }
+        let rows: Vec<_> = (self.strips.iter())
+            .map(|strip| shifts.rows_for(strip.top..strip.top + strip.rows, self.height))
+            .collect();
+        let mut settings = Vec::new();
+        for (strip, rows) in self.strips.iter().zip(&rows) {
+            let of_strip = StraightenSettings {
+                columns: self.width as u32,
+                height: self.height as u32,
+                top: strip.top as u32,
+                rows: strip.rows as u32,
+                first_row: rows.start as u32,
+                across: shifts.across as u32,
+                unused: [0; 2],
+            };
+            settings.extend_from_slice(bytemuck::bytes_of(&of_strip));
+            settings.resize(settings.len().next_multiple_of(SETTINGS_APART), 0);
+        }
+        let (device, queue) = (&self.device, &self.queue);
+        self.straighten_settings.fill(device, queue, &settings);
+        self.shifts
+            .fill(device, queue, bytemuck::cast_slice(&shifts.values));
+        let most = rows.iter().map(|rows| rows.len()).max().unwrap_or(0);
+        self.around_strip.make(device, most * of_row);
+
+        let mut commands = device.create_command_encoder(&Default::default());
+        for (number, (strip, rows)) in self.strips.iter().zip(&rows).enumerate() {
+            let developed: (BufferOf, _) = (|strip| &strip.developed, &self.around_strip);
+            self.gather(&mut commands, rows, &[developed]);
+            let buffers = [
+                &self.straighten_settings.buffer,
+                &self.shifts.buffer,
+                &self.around_strip.buffer,
+                &strip.straight,
+            ];
+            let size = size_of::<StraightenSettings>();
+            let resources = self.resources(number, &self.straighten_layout, size, &buffers);
+            let mut pass = commands.begin_compute_pass(&Default::default());
+            pass.set_bind_group(0, &resources, &[]);
+            pass.set_pipeline(&self.programs.straighten);
+            let [across, down] = [self.width, strip.rows].map(|points| points.div_ceil(8) as u32);
+            pass.dispatch_workgroups(across, down, 1);
+        }
+        self.submit(commands)?;
+        for strip in &mut self.strips {
+            std::mem::swap(&mut strip.straight, &mut strip.developed);
+        }
+        Ok(())
+    }
+
     fn submit(&self, commands: wgpu::CommandEncoder) -> Result<(), Trouble> {
         let submission_index = self.queue.submit([commands.finish()]);
         self.check()?;
@@ -456,7 +572,7 @@ impl GraphicsCard {
 }
 
 impl Stacker for GraphicsCard {
-    fn develop(&mut self, frame: &Frame) -> Result<(), Trouble> {
+    fn develop(&mut self, frame: &Frame, shifts: Option<&Shifts>) -> Result<(), Trouble> {
         let (width, height) = frame.size();
         if self.strips.is_empty() {
             self.make_strips(width, height);
@@ -510,7 +626,8 @@ impl Stacker for GraphicsCard {
             demosaic::MARGIN,
             &shared,
             |strip| vec![&strip.developed],
-        )
+        )?;
+        shifts.map_or(Ok(()), |shifts| self.straighten(shifts))
     }
 
     fn add_to_night(&mut self, share: &Share) -> Result<(), Trouble> {
@@ -579,22 +696,12 @@ impl Stacker for GraphicsCard {
 
         let mut commands = device.create_command_encoder(&Default::default());
         for (number, (strip, rows)) in self.strips.iter().zip(&rows).enumerate() {
-            for source in &self.strips {
-                let from = rows.start.max(source.top);
-                let to = rows.end.min(source.top + source.rows);
-                if from >= to {
-                    continue;
-                }
-                let [in_source, in_room, size] = [from - source.top, from - rows.start, to - from]
-                    .map(|rows| (rows * of_row) as u64);
-                for (light, room) in [&source.before, &source.developed]
-                    .into_iter()
-                    .zip(&self.around_gap)
-                {
-                    commands.copy_buffer_to_buffer(light, in_source, &room.buffer, in_room, size);
-                }
-            }
             let [before, after] = &self.around_gap;
+            let frames: [(BufferOf, &Room); 2] = [
+                (|strip| &strip.before, before),
+                (|strip| &strip.developed, after),
+            ];
+            self.gather(&mut commands, rows, &frames);
             let buffers = [
                 &self.gap_settings.buffer,
                 &self.gap.buffer,
@@ -772,9 +879,7 @@ fn layout(device: &wgpu::Device, storage: &[wgpu::BufferBindingType]) -> wgpu::B
 impl Programs {
     fn new(
         device: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
-        stacking_layout: &wgpu::BindGroupLayout,
-        gap_layout: &wgpu::BindGroupLayout,
+        [layout, stacking_layout, gap_layout, straighten_layout]: [&wgpu::BindGroupLayout; 4],
     ) -> Self {
         let constants = [
             ("MARGIN", demosaic::MARGIN as f64),
@@ -803,6 +908,14 @@ impl Programs {
                 })
             }
         };
+        let with_light_between_points = |source: &str| wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(
+                [include_str!("between_points.wgsl"), source]
+                    .join("\n")
+                    .into(),
+            ),
+        };
         let develop = program(
             wgpu::include_wgsl!("graphics_card.wgsl"),
             layout,
@@ -813,7 +926,14 @@ impl Programs {
             ("APART", Gap::APART as f64),
             ("UNSEEN_NOISE", UNSEEN_NOISE.into()),
         ];
-        let close = program(wgpu::include_wgsl!("short_gaps.wgsl"), gap_layout, &of_gaps);
+        let short_gaps = with_light_between_points(include_str!("short_gaps.wgsl"));
+        let close = program(short_gaps, gap_layout, &of_gaps);
+        let of_shifts = [("APART", Shifts::APART as f64)];
+        let straighten = program(
+            with_light_between_points(include_str!("straighten.wgsl")),
+            straighten_layout,
+            &of_shifts,
+        );
         Self {
             develop_finished: develop("develop_finished"),
             develop_all_colours: develop("develop_all_colours"),
@@ -837,6 +957,7 @@ impl Programs {
             add_to_foreground: stack("add_to_foreground"),
             keep_brightest: stack("keep_brightest"),
             close_gap: close("close_gap"),
+            straighten: straighten("straighten"),
         }
     }
 }
