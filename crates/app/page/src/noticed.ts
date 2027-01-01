@@ -120,6 +120,11 @@ function linesOn(night: Night, report: Report): Line[] {
   add(where((step) => step.hasNewSettings), text.settingsChanged, text.evenedOut);
   add(placesOf(photos.filter((photo) => photo.isCutShort && night.isUsed(photo))), text.cutShort, text.evenedOut);
   add(where((step) => step.hasNewClock), text.clockChanged);
+  add(where((step) => step.bump > 0), (places) => text.bumped(places, Math.max(...steps.map((step) => step.bump))), text.straightened);
+  const drifts = [...new Set(photos.flatMap((photo) => (photo.drift && night.isUsed(photo) ? [photo.drift] : [])))];
+  const starts = drifts.map((drift) => photos.findIndex((photo) => photo.drift === drift && night.isUsed(photo)));
+  add(starts, (places) => text.movedSlowly(places, Math.max(...drifts.map(({ pixels }) => pixels))), text.straightened);
+  if (report.camera_movement === null) lines.push({ words: text.movementUnknown, more: text.staysAsItIs });
 
   const { files_ignored, cameras, graphics_card_trouble } = report;
   if (files_ignored.length > 0) {

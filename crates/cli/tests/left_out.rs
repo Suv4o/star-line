@@ -368,7 +368,7 @@ fn the_report_lists_what_happened_around_left_out_frames() {
 
 /// The night for photos of the window. Its list says what happened, and the report has to say the same.
 #[test]
-fn the_eventful_night_has_everything_that_the_time_line_marks() {
+fn the_eventful_night_is_reported_as_its_list_says() {
     let list = include_str!("../../made-up-sequences/nights/eventful.csv");
     let photos = tempfile::tempdir().unwrap();
     let look = MadeUpSequence::of_few_stars();

@@ -129,7 +129,7 @@ No photos at hand? Draw a made-up night first and stack that:
 cargo run --release -p made-up-sequences --example write -- target/made-up-night
 ```
 
-To see what the app makes of a certain night, write its times and settings down as a list, and name the list after the folder. `crates/made-up-sequences/nights/eventful.csv` is one, with everything that the time line marks. The top of `crates/made-up-sequences/src/listed.rs` says what can be in a list, and the top of `examples/write.rs` there how to draw hundreds of photos in a moment.
+To see what the app makes of a certain night, write its times and settings down as a list, and name the list after the folder. `crates/made-up-sequences/nights/eventful.csv` is one, with everything that the time line marks, apart from a camera that moved. The top of `crates/made-up-sequences/src/listed.rs` says what can be in a list, and the top of `examples/write.rs` there how to draw hundreds of photos in a moment.
 
 Instead of a folder, the command also takes a project file. A relative path in it counts from the file itself:
 
@@ -145,7 +145,7 @@ To test a new effect, such as hot pixels or a bumped tripod, add it to `crates/m
 
 ### Photos of the window
 
-These draw a night with everything that the time line marks, stack it and photograph the page, in a window as large as the real one and in the smallest:
+These draw a night with everything that the time line marks, apart from a camera that moved, stack it and photograph the page, in a window as large as the real one and in the smallest:
 
 ```bash
 cargo run --release -p made-up-sequences --example write -- target/eventful crates/made-up-sequences/nights/eventful.csv
@@ -159,7 +159,7 @@ cargo run --release -- stack target/eventful --out target/eventful-results
 npm --prefix crates/app/page run photograph -- target/eventful-results target/photos
 ```
 
-The photos show the page in the browser engine that the window has on macOS and Linux, and need no screen. Without the two folders, the command says how to choose a size and a frame. The real window, with the real engine behind it, is what `npm start` opens.
+The photos show the page in the browser engine that the window has on macOS and Linux, and need no screen. Without the two folders, the command says how to choose a size and a frame. For a camera that moved, take a random night: `KEEP=target/moved scripts/random-nights.sh moves bumps 1` keeps the photos of one. The real window, with the real engine behind it, is what `npm start` opens.
 
 ## Test images
 

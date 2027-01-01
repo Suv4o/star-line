@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { file, reportOn, type Happened } from "./nights.ts";
 import { photograph } from "./screen.ts";
 import { positions, StandInEngine } from "./stand-in-engine.ts";
@@ -177,6 +177,46 @@ test("pauses, missing frames, settings changes and left-out frames are marked wh
     await frames(page).nth(number - 1).click();
     await expect(details(page)).toContainText(said);
   }
+});
+
+test("the time line shows where the camera was bumped, and where it moved slowly", async ({ page }) => {
+  await open(page, 40, { bumps: { 12: 8.63 }, drifts: [[20, 30, 3.04]], leftOut: { 27: strayFrame } });
+
+  const box = async (at: Locator) => (await at.boundingBox())!;
+  const bump = await box(line(page).locator(".bump"));
+  const middle = bump.x + bump.width / 2;
+  const before = await box(frames(page).nth(10));
+  expect(middle).toBeGreaterThanOrEqual(before.x + before.width - 1);
+  expect(middle).toBeLessThanOrEqual((await box(frames(page).nth(11))).x + 1);
+
+  // The line below the frames goes from the first one that moved to the last, without those that aren't in the picture.
+  const screen = await photograph(page, ".line");
+  const { x: left, height } = await box(line(page));
+  const isUnderlined = async (number: number) => {
+    const { x, width } = await box(frames(page).nth(number - 1));
+    const [red, green, blue] = screen.at(Math.round(x + width / 2 - left), Math.round(height) - 1);
+    const above = screen.at(Math.round(x + width / 2 - left), Math.round(height) - 3);
+    return Math.min(red, green, blue) > 200 && Math.max(...above) < 100;
+  };
+  for (const [number, isSlow] of [[19, false], [20, true], [25, true], [27, false], [30, true], [31, false]] as const) {
+    expect(await isUnderlined(number), `frame ${number}`).toBe(isSlow);
+  }
+
+  await expect(page.getByRole("list", { name: "What the marks mean" }).getByRole("listitem")).toHaveText(["used", "left out", "camera bumped", "camera moving slowly"]);
+  await frames(page).nth(11).click();
+  await expect(details(page)).toContainText("Before it, the camera was bumped, and the picture moved by up to 8.6 pixels");
+  await frames(page).nth(24).click();
+  await expect(details(page)).toContainText("Used. The camera was moving slowly");
+  await frames(page).nth(34).click();
+  await expect(details(page)).not.toContainText("camera");
+});
+
+test("nothing on the time line is about the camera if nobody can tell whether it moved", async ({ page }) => {
+  const engine = await StandInEngine.start(page);
+  await engine.show({ ...picture, report: { ...reportOn(12), camera_movement: null } });
+
+  await expect(frames(page)).toHaveCount(12);
+  await expect(page.getByRole("list", { name: "What the marks mean" }).getByRole("listitem")).toHaveText(["used"]);
 });
 
 test("frames that are too narrow for gaps between them make an even band", async ({ page }) => {

@@ -10,6 +10,8 @@ const times = (number: number) => ["once", "twice"][number - 1] ?? `${number} ti
 /** Up to two digits after the point, and only if they are needed. */
 const short = (number: number) => String(Number(number.toFixed(2)));
 
+const pixels = (number: number) => count(Number(number.toFixed(1)), "pixel", "pixels");
+
 function duration(seconds: number): string {
   const whole = Math.round(seconds);
   const parts = [
@@ -42,13 +44,14 @@ function because(leftOut: Reason): string {
   }
 }
 
-function happenedBefore({ pause, missing, isEither, hasNewSettings, hasNewClock }: Step): string[] {
+function happenedBefore({ pause, missing, isEither, hasNewSettings, hasNewClock, bump }: Step): string[] {
   const happened = [];
   if (pause > 0) happened.push(`After a pause of ${duration(pause)}`);
   if (missing > 0) happened.push(`${missing === 1 ? "1 frame is" : `${missing} frames are`} missing before it`);
   if (isEither) happened.push("Before it, the camera paused or frames are missing");
   if (hasNewClock) happened.push("Before it, the camera's clock was changed");
   if (hasNewSettings) happened.push("First frame with new settings");
+  if (bump > 0) happened.push(`Before it, the camera was bumped, and the picture moved by up to ${pixels(bump)}`);
   return happened;
 }
 
@@ -84,6 +87,8 @@ export const text = {
     missing: "missing",
     settings: "new settings",
     clock: "clock changed",
+    bump: "camera bumped",
+    drift: "camera moving slowly",
   },
   onTimeLine: (number: number, file: string, leftOut: Reason | null) =>
     `Frame ${number}, ${file}${leftOut === null ? "" : `, left out: ${because(leftOut)}`}`,
@@ -101,12 +106,13 @@ export const text = {
     return said.filter(Boolean).join(" · ");
   },
   /** `leftOut` says why it isn't used, or is `null` if it is. */
-  stateOf: ({ automatic, before, isCutShort }: Photo, leftOut: Reason | null) => {
+  stateOf: ({ automatic, before, isCutShort, drift }: Photo, leftOut: Reason | null) => {
     const said = [];
     if (leftOut !== null) said.push(`Left out: ${because(leftOut)}`);
     else said.push(automatic === null ? "Used" : `Brought back by you (${because(automatic)})`);
     if (leftOut?.reason === "other_camera") said.push("Photos of two cameras can't be in one picture");
     if (isCutShort) said.push("Cut short");
+    if (drift !== null && leftOut === null) said.push("The camera was moving slowly");
     return [...said, ...happenedBefore(before)].join(". ");
   },
   leaveOut: "Leave out",
@@ -165,6 +171,12 @@ export const text = {
   evenedOut: "The brightness of the trails is evened out there.",
   cutShort: (frames: number) => `${count(frames, "frame was", "frames were")} cut short`,
   clockChanged: (changes: number) => `The camera's clock was changed ${times(changes)}`,
+  bumped: (bumps: number, most: number) =>
+    `The camera was bumped ${times(bumps)}. That moved the picture by ${bumps > 1 ? "up to " : ""}${pixels(most)}`,
+  movedSlowly: (places: number, most: number) => `The camera moved slowly. That moved the picture by ${places > 1 ? "up to " : ""}${pixels(most)}`,
+  straightened: "The frames are straightened, and the edge that isn't in all of them is cut off.",
+  movementUnknown: "Nobody can tell whether the camera moved",
+  staysAsItIs: "That takes at least three photos, steady land with no fog in front of it, enough stars, and a camera that didn't turn too far. All frames stay as they are.",
   filesNotUsed: (files: number) => `${count(files, "file", "files")} not used`,
   /** The first few names of many. */
   someOf: (files: string[]) => files.slice(0, 3).join(", ") + (files.length > 3 ? ` and ${files.length - 3} more` : ""),
