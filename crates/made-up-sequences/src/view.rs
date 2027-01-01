@@ -74,6 +74,19 @@ impl View {
     }
 }
 
+/// Where something that is shown at a place is shown after the camera was turned like this, one turn after the other.
+/// Infinitely far away if the lens can't show it.
+pub(crate) fn place_after(
+    lens: &Lens,
+    place: (f64, f64),
+    half_diagonal: f64,
+    rotations: impl Iterator<Item = Rotation>,
+) -> (f64, f64) {
+    let direction = lens.direction(place, half_diagonal);
+    let direction = rotations.fold(direction, |direction, rotation| rotation.turn(direction));
+    lens.place(direction, half_diagonal)
+}
+
 impl Lens {
     fn place(&self, [right, down, ahead]: [f64; 3], half_diagonal: f64) -> (f64, f64) {
         const NOWHERE: (f64, f64) = (f64::INFINITY, f64::INFINITY);
@@ -100,6 +113,30 @@ impl Lens {
             (0.0, 0.0)
         };
         (self.centre.0 + radius * x, self.centre.1 + radius * y)
+    }
+
+    /// What `place` undoes: the direction of what is shown somewhere in the picture.
+    fn direction(&self, (x, y): (f64, f64), half_diagonal: f64) -> [f64; 3] {
+        let (x, y) = (x - self.centre.0, y - self.centre.1);
+        let shown = x.hypot(y);
+        if shown == 0.0 {
+            return [0.0, 0.0, 1.0];
+        }
+        let [a, b] = self.distortion;
+        let mut radius = shown;
+        for _ in 0..20 {
+            let share = radius / half_diagonal;
+            radius = shown / (1.0 + a * share.powi(2) + b * share.powi(4));
+        }
+        let radius = radius / self.focal_length;
+        let angle = match self.projection {
+            Projection::Rectilinear => radius.atan(),
+            Projection::Stereographic => 2.0 * (radius / 2.0).atan(),
+            Projection::Equidistant => radius,
+            Projection::Equisolid => 2.0 * (radius / 2.0).asin(),
+        };
+        let aside = angle.sin() / shown;
+        [x * aside, y * aside, angle.cos()]
     }
 }
 
