@@ -47,6 +47,13 @@ export interface Break {
   pause_seconds: number | null;
 }
 
+/** The camera moved by so many pixels where that shows the most: from one frame to the next, or slowly over many. */
+export interface CameraMove {
+  between: Between;
+  pixels: number;
+  kind: "bump" | "drift";
+}
+
 /** The parts of the engine's report that the page uses. */
 export interface Report {
   frames_used: string[];
@@ -58,6 +65,8 @@ export interface Report {
   /** `cut_short` is the frame of the two that somebody stopped, or started by hand. Then it is no settings change. */
   settings_changes: { between: Between; cut_short: string | null }[];
   clock_changes: { between: Between }[];
+  /** `null` if nobody can tell whether the camera moved. */
+  camera_movement: { moves: CameraMove[] } | null;
   files_ignored: string[];
   cameras: { name: string; tested: boolean }[];
   graphics_card_trouble: string | null;

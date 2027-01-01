@@ -11,7 +11,7 @@ const MOST_FOR_MARKS = 0.25;
 /** Frames narrower than this have no gaps between them. Uneven gaps would look like a pattern in the night. */
 const NARROW = 3;
 
-type Mark = "pause" | "missing" | "settings" | "clock";
+type Mark = "pause" | "missing" | "settings" | "clock" | "bump";
 
 /** Every photo of a night along the bottom of the window. One of them is always selected. */
 export class TimeLine {
@@ -88,13 +88,16 @@ export class TimeLine {
       const leftOut = night.leftOut(photo);
       const frame = this.frames[place]!;
       frame.classList.toggle("left-out", leftOut !== null);
+      const isDrifting = leftOut === null && photo.drift !== null;
+      frame.classList.toggle("drift", isDrifting);
+      if (isDrifting) has.add("drift");
       frame.ariaLabel = text.onTimeLine(place + 1, photo.file, leftOut);
       has.add(leftOut === null ? "frame" : "left-out");
     }
     const explained = Object.entries(text.markNames).filter(([mark]) => has.has(mark));
     this.key.replaceChildren(
       ...explained.map(([mark, name]) => {
-        const sample = element("i", { className: mark === "left-out" ? "frame left-out" : mark });
+        const sample = element("i", { className: mark === "left-out" || mark === "drift" ? `frame ${mark}` : mark });
         return element("li", {}, sample, name);
       }),
     );
@@ -190,6 +193,7 @@ function marksBefore({ before }: Photo): Mark[] {
   if (before.missing > 0) marks.push("missing");
   if (before.hasNewClock) marks.push("clock");
   if (before.hasNewSettings) marks.push("settings");
+  if (before.bump > 0) marks.push("bump");
   return marks;
 }
 

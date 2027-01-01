@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { Report } from "../src/engine.ts";
-import { file, reportOn } from "./nights.ts";
+import { file, reportOn, type Happened } from "./nights.ts";
 import { positions, StandInEngine } from "./stand-in-engine.ts";
 
 const picture = { width: 900, height: 600, paint: positions };
@@ -74,6 +74,33 @@ test("only the pauses that show in the picture are counted, and that follows the
   await page.getByRole("button", { name: "Use this frame" }).click();
   await expect(lineWith(page, "4 pauses, the longest 1 min 40 s")).toBeVisible();
   await expect(lineWith(page, "clock was changed once")).toBeVisible();
+});
+
+for (const [name, happened, words, target] of [
+  ["one bump", { bumps: { 20: 8.63 } }, "The camera was bumped once. That moved the picture by 8.6 pixels", 20],
+  ["several bumps", { bumps: { 20: 2.04, 40: 8.63, 45: 1.2 } }, "The camera was bumped 3 times. That moved the picture by up to 8.6 pixels", 20],
+  ["slow movement", { drifts: [[10, 50, 3.96]] }, "The camera moved slowly. That moved the picture by 4 pixels", 10],
+  ["slow movement before and after a bump", { bumps: { 30: 5 }, drifts: [[2, 29, 1.25], [30, 60, 3.04]] }, "The camera moved slowly. That moved the picture by up to 3 pixels", 2],
+] as const) {
+  test(`${name} is there in plain words, with what was done about it`, async ({ page }) => {
+    await open(page, reportOn(60, happened as unknown as Happened));
+
+    await expect(lineWith(page, words)).toContainText("The frames are straightened, and the edge that isn't in all of them is cut off.");
+    await lineWith(page, words).getByRole("button").first().click();
+    await expect(frame(page, target)).toHaveAttribute("aria-selected", "true");
+  });
+}
+
+test("a bump doesn't count if the frames on one side of it are left out", async ({ page }) => {
+  await open(page, reportOn(60, { leftOut: { 1: testShot, 2: testShot }, bumps: { 3: 9, 20: 2 } }));
+
+  await expect(lineWith(page, "The camera was bumped once. That moved the picture by 2 pixels")).toBeVisible();
+});
+
+test("a slow movement doesn't count if all of its frames are left out", async ({ page }) => {
+  await open(page, reportOn(60, { leftOut: { 1: testShot, 2: testShot }, drifts: [[1, 2, 9], [20, 30, 2]] }));
+
+  await expect(lineWith(page, "The camera moved slowly. That moved the picture by 2 pixels")).toBeVisible();
 });
 
 test("a frame that was cut short isn't called a settings change", async ({ page }) => {
@@ -184,6 +211,12 @@ test("what isn't about a single frame is there too", async ({ page }) => {
   await expect(lineWith(page, "Stacked without the graphics card")).toContainText("the card has too little memory");
   // There is nowhere to go to.
   await expect(lines(page).getByRole("button")).toHaveCount(0);
+});
+
+test("if nobody can tell whether the camera moved, that is there too", async ({ page }) => {
+  await open(page, { ...reportOn(12), camera_movement: null });
+
+  await expect(lineWith(page, "Nobody can tell whether the camera moved")).toContainText("All frames stay as they are");
 });
 
 test("TIFF and JPEG photos come with a note about their limits", async ({ page }) => {

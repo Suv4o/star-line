@@ -85,7 +85,7 @@ What the photographer sees of the app. It shows the picture and what the engine 
 _Avoid_: GUI, frontend
 
 **Time line**:
-Every photo of the folder in the order it was taken, left-out frames included. The window draws it along the bottom, with the breaks, settings changes and clock changes between them.
+Every photo of the folder in the order it was taken, left-out frames included. The window draws it along the bottom, with the breaks, settings changes, clock changes and bumps between them, and a line below the frames of a drift.
 _Avoid_: Filmstrip, sequence bar
 
 **What the app noticed**:

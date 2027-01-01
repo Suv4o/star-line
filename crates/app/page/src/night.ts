@@ -1,4 +1,4 @@
-import type { PhotoTaken, Project, Reason, Report } from "./engine.ts";
+import type { CameraMove, PhotoTaken, Project, Reason, Report } from "./engine.ts";
 
 /** A photo on the time line. */
 export interface Photo extends PhotoTaken {
@@ -6,6 +6,8 @@ export interface Photo extends PhotoTaken {
   before: Step;
   /** Whether somebody stopped it, or started it by hand. Its exposure is shorter than those around it. */
   isCutShort: boolean;
+  /** The slow movement of the camera that this frame is part of. */
+  drift: CameraMove | null;
 }
 
 export interface Step {
@@ -16,10 +18,12 @@ export interface Step {
   isEither: boolean;
   hasNewSettings: boolean;
   hasNewClock: boolean;
+  /** By how many pixels the picture moved because somebody bumped into the camera, or 0. */
+  bump: number;
 }
 
 /** What didn't happen on most steps. */
-const nothing: Step = { pause: 0, missing: 0, isEither: false, hasNewSettings: false, hasNewClock: false };
+const nothing: Step = { pause: 0, missing: 0, isEither: false, hasNewSettings: false, hasNewClock: false, bump: 0 };
 
 /** The names of the photos that the user has decided about. */
 export type Choices = Omit<Project, "photos">;
@@ -44,7 +48,7 @@ export class Night {
     this.bringBack = new Set(choices.bring_back);
 
     const cutShort = new Set(report.settings_changes.map((change) => change.cut_short));
-    this.photos = report.time_line.map((photo) => ({ ...photo, before: { ...nothing }, isCutShort: cutShort.has(photo.file) }));
+    this.photos = report.time_line.map((photo) => ({ ...photo, before: { ...nothing }, isCutShort: cutShort.has(photo.file), drift: null }));
     for (const photo of this.photos) {
       const same = this.same.get(original(photo));
       if (same) same.push(photo);
@@ -61,6 +65,11 @@ export class Night {
     }
     for (const change of report.settings_changes) before(change).hasNewSettings = change.cut_short === null;
     for (const change of report.clock_changes) before(change).hasNewClock = true;
+    for (const move of report.camera_movement?.moves ?? []) {
+      const [first, last] = move.between.map((file) => places.get(file)!) as [number, number];
+      if (move.kind === "bump") before(move).bump = move.pixels;
+      else for (const photo of this.photos.slice(first, last + 1)) photo.drift = move;
+    }
   }
 
   /** What the engine has to be told. */

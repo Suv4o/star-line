@@ -13,6 +13,7 @@ export const recordedReport: Report = {
   breaks: [],
   settings_changes: [],
   clock_changes: [],
+  camera_movement: { moves: [] },
   files_ignored: [],
   cameras: [],
   graphics_card_trouble: null,

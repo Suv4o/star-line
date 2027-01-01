@@ -12,13 +12,17 @@ export interface Happened {
   /** These frames have a shorter exposure than those around them. */
   cutShort?: number[];
   newClock?: number[];
+  /** By how many pixels the picture moved when somebody bumped into the camera before a frame. */
+  bumps?: Record<number, number>;
+  /** From which frame to which one the camera moved slowly, and by how many pixels. */
+  drifts?: [first: number, last: number, pixels: number][];
 }
 
 export const file = (number: number) => `DSC_${String(number).padStart(4, "0")}.NEF`;
 
 /** What the engine would report for a night with so many photos. */
 export function reportOn(photos: number, happened: Happened = {}): Partial<Report> {
-  const { leftOut = {}, broughtBack = {}, pauses = {}, missing = {}, eitherOfThem = [], newSettings = [], cutShort = [], newClock = [] } = happened;
+  const { leftOut = {}, broughtBack = {}, pauses = {}, missing = {}, eitherOfThem = [], newSettings = [], cutShort = [], newClock = [], bumps = {}, drifts = [] } = happened;
   const numbers = Array.from({ length: photos }, (_, place) => place + 1);
   const between = (number: number): [string, string] => [file(number - 1), file(number)];
   const start = Date.UTC(2026, 7, 12, 22);
@@ -48,5 +52,11 @@ export function reportOn(photos: number, happened: Happened = {}): Partial<Repor
       ...cutShort.flatMap((number) => [number, number + 1].filter((next) => next > 1 && next <= photos).map((next) => ({ between: between(next), cut_short: file(number) }))),
     ],
     clock_changes: newClock.map((number) => ({ between: between(number) })),
+    camera_movement: {
+      moves: [
+        ...Object.entries(bumps).map(([number, pixels]) => ({ kind: "bump" as const, between: between(+number), pixels })),
+        ...drifts.map(([first, last, pixels]) => ({ kind: "drift" as const, between: [file(first), file(last)] as [string, string], pixels })),
+      ],
+    },
   };
 }
