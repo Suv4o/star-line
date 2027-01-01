@@ -21,6 +21,7 @@ use std::f64::consts::{PI, TAU};
 use rayon::prelude::*;
 use serde::Serialize;
 
+use crate::Part;
 use crate::least_squares::{minimise, solve};
 use crate::lens::{Direction, Lens, Projection, cross, turned, unit};
 use crate::paths::BrightStar;
@@ -28,7 +29,7 @@ use crate::stars::Star;
 use crate::steps::{Known, Moments};
 
 /// How fast the sky turns: once in a sidereal day.
-const RADIANS_PER_SECOND: f64 = TAU / 86_164.090_5;
+pub(crate) const RADIANS_PER_SECOND: f64 = TAU / 86_164.090_5;
 
 /// Where the stars are at any moment of a sequence. Directions are given as the camera sees them: how far to
 /// the right, how far down and how far ahead. Places are in pixels from the centre of the top left one.
@@ -127,7 +128,7 @@ const COMPARED: usize = 700;
 const MANY: usize = 2 * FEWEST_STARS;
 
 /// How close to where it is expected a star has to be to fit, in pixels.
-const FITS: f64 = 3.0;
+pub(crate) const FITS: f64 = 3.0;
 
 /// How far from where it is expected a star may be to count for how exact the model is, in pixels.
 const CLOSE: f64 = 4.0;
@@ -227,6 +228,29 @@ impl SkyModel {
         }
     }
 
+    /// How far the brighter stars of each frame are from where the model puts them so many frames later, in pixels. `None`
+    /// for a star that isn't within `FITS` of there. The results are in the order of the stars, so that those of two models
+    /// can be compared.
+    pub(crate) fn misses_after(&self, later: usize, stars: &[&[Star]]) -> Vec<Option<f64>> {
+        let sky = self.sky();
+        let frames: Vec<_> = stars
+            .iter()
+            .map(|stars| Stars::new(stars.iter().copied()))
+            .collect();
+        let pairs = (0..frames.len().saturating_sub(later)).into_par_iter();
+        let misses = pairs.flat_map_iter(|from| {
+            let to = from + later;
+            let turn = (self.turned_degrees[to] - self.turned_degrees[from]).to_radians();
+            let there = &frames[to];
+            let places = frames[from].places.iter().take(FOLLOWED);
+            places.map(move |&place| {
+                let (_, miss) = there.nearest(sky.moved(place, turn)?, FITS)?;
+                Some(miss)
+            })
+        });
+        misses.collect()
+    }
+
     /// How fast a star at `place` moves, in pixels per second.
     pub(crate) fn speed_at(&self, place: [f64; 2]) -> Option<f64> {
         const SECONDS: f64 = 10.0;
@@ -251,6 +275,17 @@ impl SkyModel {
     pub(crate) fn place_after(&self, star: Direction, seconds: f64) -> Option<[f64; 2]> {
         let Sky { lens, axis } = self.sky();
         lens.place(turned(star, axis, seconds * RADIANS_PER_SECOND))
+    }
+
+    /// Says that the picture shows only this part of the frames. Places are always those in the picture.
+    pub(crate) fn crop(&mut self, part: Part) {
+        let corner = [part.left, part.top].map(|side| side as f64);
+        let move_by_corner = |place: &mut [f64; 2]| {
+            (0..2).for_each(|side| place[side] -= corner[side]);
+        };
+        move_by_corner(&mut self.lens.centre);
+        self.pole.iter_mut().for_each(move_by_corner);
+        (self.bright_stars.iter_mut()).for_each(|star| move_by_corner(&mut star.place));
     }
 
     fn sky(&self) -> Sky {
@@ -278,8 +313,8 @@ impl Sky {
 }
 
 /// The stars of one frame that may move, the brightest first.
-struct Stars {
-    places: Vec<[f64; 2]>,
+pub(crate) struct Stars {
+    pub places: Vec<[f64; 2]>,
     light: Vec<f32>,
     /// The same places from left to right, each with its number above.
     from_left: Vec<([f64; 2], usize)>,
@@ -307,7 +342,8 @@ impl Stars {
             .filter(move |&(_, distance)| distance < reach)
     }
 
-    fn nearest(&self, place: [f64; 2], reach: f64) -> Option<(usize, f64)> {
+    /// The one that is the nearest to a place and less than `reach` away, and its distance.
+    pub fn nearest(&self, place: [f64; 2], reach: f64) -> Option<(usize, f64)> {
         self.near(place, reach)
             .min_by(|(_, a), (_, b)| a.total_cmp(b))
     }
@@ -1546,7 +1582,7 @@ fn go_on(way: &[[f64; 2]], turned: &[f64], places: usize) -> [f64; 2] {
 
 /// Leaves out what is at the same place in frames some minutes before or after: lamps and hot pixels. A few stars
 /// right next to the pole go too.
-fn without_those_that_stand_still(stars: &[&[Star]], usual_turn: f64) -> Vec<Stars> {
+pub(crate) fn without_those_that_stand_still(stars: &[&[Star]], usual_turn: f64) -> Vec<Stars> {
     const REACH: f64 = 1.0;
     /// In five minutes, the sky turns this far.
     const TURN: f64 = 1.25 / 180.0 * PI;

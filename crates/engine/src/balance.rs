@@ -23,6 +23,7 @@ use crate::known_stars::{FrameSpots, KnownStars, Spots};
 use crate::photo::Frame;
 use crate::picture::turned_size;
 use crate::processor::brightness;
+use crate::relief::Relief;
 use crate::sky_model::median;
 use crate::stars::{self, Star, UNSEEN_NOISE};
 use crate::{SkyModel, glow};
@@ -96,9 +97,22 @@ pub(crate) struct Look {
     glow: Coarse<3>,
     /// How far the light of a star spreads.
     spread: Option<f64>,
+    relief: Relief,
 }
 
 impl Look {
+    pub fn relief(&self) -> &Relief {
+        &self.relief
+    }
+
+    /// Puts everything where `place` says that it is after the frame is turned back.
+    pub fn move_stars(&mut self, place: impl Fn([f64; 2]) -> [f64; 2]) {
+        for star in &mut self.stars {
+            star.place = place(star.place);
+        }
+        self.spots = Spots::new(self.spots.all().map(|(spot, light)| (place(spot), light)));
+    }
+
     /// The stars of a look, or none if there couldn't be any.
     pub fn stars(look: &Option<Self>) -> &[Star] {
         look.as_ref().map_or(&[], |look| &look.stars)
@@ -116,6 +130,7 @@ impl Look {
                 noise: found.noise,
                 spread: found.spread,
                 glow: glow::measure(frame).smaller(KEPT),
+                relief: Relief::of(frame),
             }
         })
     }

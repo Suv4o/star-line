@@ -112,17 +112,24 @@ pub fn assert_nothing_is_wrong<N: Night>() -> Vec<N::Judged> {
     let all = Mutex::new(Vec::new());
     for_each(0..kinds.len() as u32, |place| {
         let kind = kinds[place as usize];
-        let night = N::draw(kind, NUMBER);
-        let photos = tempfile::tempdir().unwrap();
-        night.write(photos.path());
-        let (name, what) = (kind.name, night.describe());
-        let judged = night.judge(photos.path(), &command::path());
-        let judged = judged.unwrap_or_else(|why| panic!("{name} {NUMBER}: {why}\n{what}"));
-        let wrong = judged.wrong();
-        assert!(wrong.is_empty(), "{name} {NUMBER}: {wrong:?}\n{what}");
+        let judged = judge::<N>(kind, NUMBER);
+        let (wrong, name) = (judged.wrong(), kind.name);
+        let what = || N::draw(kind, NUMBER).describe();
+        assert!(wrong.is_empty(), "{name} {NUMBER}: {wrong:?}\n{}", what());
         all.lock().unwrap().push(judged);
     });
     all.into_inner().unwrap()
+}
+
+/// Draws one night, and stacks and judges it.
+#[track_caller]
+pub fn judge<N: Night>(kind: &Kind<N>, number: u32) -> N::Judged {
+    let night = N::draw(kind, number);
+    let photos = tempfile::tempdir().unwrap();
+    night.write(photos.path());
+    let judged = night.judge(photos.path(), &command::path());
+    let (name, what) = (kind.name, night.describe());
+    judged.unwrap_or_else(|why| panic!("{name} {number}: {why}\n{what}"))
 }
 
 /// Does some work for each number, several at once: as many as `cargo test` runs tests at once.

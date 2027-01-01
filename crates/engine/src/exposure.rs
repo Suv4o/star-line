@@ -1,7 +1,7 @@
 //! Works out how much light each frame collected compared with the others. The settings say so roughly, but no
 //! camera and lens do exactly what they say. So the same stars are compared on both sides of every change.
 //!
-//! Stars also change by themselves: they rise out of the haze, or mist comes up. In a pause that can be more than
+//! Stars also change by themselves: they rise out of the haze, or fog comes up. In a pause that can be more than
 //! what the camera is off by. So the frames before a change are also compared with those before them, and the
 //! frames after it with those after them, and what the stars do by themselves is taken off.
 

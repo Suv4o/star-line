@@ -384,6 +384,10 @@ impl random_nights::Night for RandomNight {
         let seconds = random_nights::stack(star_line, &["--draw-skyline"], photos, out.path())?;
         let open = |name| image::open(out.path().join(name)).map(|picture| picture.into_rgb16());
         let picture = open("stack.tif").unwrap();
+        // The camera stands still in all of these nights, and only what a moved camera shows is cropped.
+        if picture.dimensions() != (self.sequence.width, self.sequence.height) {
+            return Err("the app says that the camera moved".to_owned());
+        }
         // Without a skyline there is no foreground of its own, and no such picture.
         let judged = open("skyline.tif").map_or_else(
             |_| Judged::without_skyline(),

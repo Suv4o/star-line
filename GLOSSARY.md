@@ -93,8 +93,37 @@ The list in the window that says in plain words what the report found. A click o
 _Avoid_: Warnings, messages, log
 
 **Report**:
-What the engine found and did for one stack: the frames used, how their order was found and how sure it is, the breaks, clock changes and settings changes between them, the frames that the night sky comes from, the sky model or why there is none, how much of the picture is sky, the time line, the frames it left out and those the photographer brought back, the cameras, the white balance, the files it ignored, what did the work and the time each step took. It is written next to the picture.
+What the engine found and did for one stack: the frames used, how their order was found and how sure it is, the breaks, clock changes and settings changes between them, how the camera moved, the frames that the night sky comes from, the sky model or why there is none, how much of the picture is sky, the time line, the frames it left out and those the photographer brought back, the cameras, the white balance, the files it ignored, what did the work and the time each step took. It is written next to the picture.
 _Avoid_: Log, summary
+
+### Camera movement
+
+**Camera movement**:
+How the camera turned during a sequence although it was meant to stand still. It moves the land and all the stars together. The land shows where the camera points in each frame, and the stars show how it moved from one frame to the next. It is measured in pixels, at the place in the picture where it shows the most.
+_Avoid_: Shake (that blurs a single frame), misalignment
+
+**Bump**:
+Camera movement from one frame to the next: somebody bumped into the tripod, or changed the battery.
+_Avoid_: Jump, knock
+
+**Drift**:
+Slow camera movement over many frames, such as on a tripod that sinks into sand. Nobody could see it from one frame to the next.
+_Avoid_: Creep, sinking
+
+**Straighten**:
+To turn a frame back to where the camera pointed in most of the others. Frames that moved by less than about half a pixel stay as they are, because this costs a little sharpness.
+_Avoid_: Align, register
+
+**Crop**:
+To cut off the edge that isn't in all frames after some of them were straightened. Everything that the report says about places in the picture is about the cropped one.
+
+**Relief**:
+How much brighter or darker each small piece of a frame is than what is around it, whatever the light. The land's relief stays the same all night, so it shows how the camera moved.
+_Avoid_: Texture, features
+
+**Fog**:
+Fog or low cloud in front of the land. If it creeps past dark land, it looks as if the camera moved, but it doesn't take the stars along.
+_Avoid_: Mist
 
 ### Trails
 

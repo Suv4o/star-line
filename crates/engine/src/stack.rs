@@ -4,6 +4,7 @@ use std::time::Instant;
 use serde::Serialize;
 
 use crate::balance::{self, Balance, ForegroundShare, Look, Share};
+use crate::camera::{self, CameraTurns};
 use crate::closest_sky::ClosestSky;
 use crate::coarse::Coarse;
 use crate::graphics_card::GraphicsCard;
@@ -17,6 +18,7 @@ use crate::sequence::Sequence;
 use crate::short_gaps::{Gap, ShortGaps};
 use crate::skyline::{Evidence, Glimpse};
 use crate::stars::{self, Star, StarPlaces};
+use crate::straighten::Shifts;
 use crate::{Error, Picture, Project, Report, Skyline, exposure, finish, glow, photo, sky_model};
 
 /// What does the work. The picture is the same either way, give or take the last digits.
@@ -29,8 +31,8 @@ pub enum Hardware {
 /// Develops the frames of a sequence and stacks them. Each kind of hardware has its own, and all of them
 /// have to give the same picture. [`Share`] and [`ForegroundShare`] say how much of a frame goes into it.
 pub(crate) trait Stacker {
-    /// Turns a frame into light, for the next step.
-    fn develop(&mut self, frame: &Frame) -> Result<(), Trouble>;
+    /// Turns a frame into light, for the next step. If the camera had moved, `shifts` say how to turn the frame back.
+    fn develop(&mut self, frame: &Frame, shifts: Option<&Shifts>) -> Result<(), Trouble>;
 
     /// Adds a share of the frame developed last to the night sky.
     fn add_to_night(&mut self, share: &Share) -> Result<(), Trouble>;
@@ -119,12 +121,37 @@ pub fn stack(
     seconds.getting_ready = started.elapsed().as_secs_f64();
 
     let frames_used = names(&sequence.frames);
-    let (looks, size) = look(&sequence.frames, &reader, &mut seconds, &mut progress)?;
-    let (sky_model, no_sky_model_because, exposures) =
+    let (mut looks, size) = look(&sequence.frames, &reader, &mut seconds, &mut progress)?;
+    let find_sky_model = |stars: &[&[Star]]| {
+        let size = [size.0, size.1].map(|side| side as f64);
+        sky_model::find(&frames_used, stars, &sequence.moments, size)
+    };
+    let model = measure(&mut seconds.following_the_stars, || {
+        let stars: Vec<_> = looks.iter().map(Look::stars).collect();
+        find_sky_model(&stars)
+    });
+    let (model, camera_turns) = measure(&mut seconds.following_the_camera, || {
+        let straightens = !project.plain || project.straighten;
+        let Some(model) = model.as_ref().ok().filter(|_| straightens) else {
+            return (model, None);
+        };
+        let stars: Vec<_> = looks.iter().map(Look::stars).collect();
+        let make = |stars: &[&[Star]]| find_sky_model(stars).ok();
+        let (model, turns) = camera::follow(model.clone(), &stars, make, |model, before| {
+            CameraTurns::find(&frames_used, &looks, model, before, size, reader.turn())
+        });
+        if let Some(turns) = &turns {
+            for (frame, look) in looks.iter_mut().enumerate() {
+                if let Some(look) = look {
+                    look.move_stars(|place| turns.straightened(frame, place));
+                }
+            }
+        }
+        (Ok(model), turns)
+    });
+    let (mut sky_model, no_sky_model_because, exposures) =
         measure(&mut seconds.following_the_stars, || {
             let stars: Vec<_> = looks.iter().map(Look::stars).collect();
-            let size = [size.0, size.1].map(|side| side as f64);
-            let model = sky_model::find(&frames_used, &stars, &sequence.moments, size);
             let exposures = exposure::find(
                 &frames_used,
                 &sequence.settings,
@@ -151,14 +178,18 @@ pub fn stack(
         [frames[0], frames[frames.len() - 1]].map(|frame| frames_used[frame].clone())
     });
 
+    let known = Known {
+        balance: balance.as_ref(),
+        gaps: gaps.as_ref(),
+        camera_turns: camera_turns.as_ref().filter(|turns| turns.is_any_moved()),
+    };
     let mut graphics_card = None;
     let mut run = |stacker, seconds: &mut StepSeconds| {
         run(
             stacker,
             &sequence.frames,
             &reader,
-            balance.as_ref(),
-            gaps.as_ref(),
+            known,
             seconds,
             &mut progress,
         )
@@ -171,7 +202,7 @@ pub fn stack(
         }
         Err(trouble) => Some(Err(trouble)),
     };
-    let ((picture, skyline), trouble) = match on_card {
+    let ((mut picture, mut skyline), trouble) = match on_card {
         Some(Ok(done)) => (done, None),
         on_card => {
             let trouble = on_card.and_then(Result::err).map(|Trouble(reason)| reason);
@@ -184,6 +215,13 @@ pub fn stack(
             (done.expect("the processor has no trouble"), trouble)
         }
     };
+    let camera_movement = camera_turns.map(|turns| turns.report(&frames_used));
+    let cropped_to = (camera_movement.as_ref()).and_then(|movement| movement.cropped_to);
+    if let Some(part) = cropped_to {
+        picture = measure(&mut seconds.finishing, || picture.part(part));
+        sky_model.iter_mut().for_each(|model| model.crop(part));
+        skyline.iter_mut().for_each(|skyline| skyline.crop(part));
+    }
     let report = Report {
         version: Report::VERSION,
         frames_used,
@@ -201,6 +239,7 @@ pub fn stack(
         night_sky_from,
         sky_model,
         no_sky_model_because,
+        camera_movement,
         skyline,
         graphics_card,
         graphics_card_trouble: trouble,
@@ -248,17 +287,32 @@ fn look(
     )
 }
 
-/// Stacks all photos on one kind of hardware. Without a balance, the stack is a plain one.
+/// What is known about the frames after the first look at them.
+#[derive(Clone, Copy)]
+struct Known<'a> {
+    /// `None` for a plain stack.
+    balance: Option<&'a Balance<'a>>,
+    gaps: Option<&'a ShortGaps<'a>>,
+    /// `None` if all frames stay as they are.
+    camera_turns: Option<&'a CameraTurns>,
+}
+
+/// Stacks all photos on one kind of hardware.
 fn run(
     mut stacker: Box<dyn Stacker>,
     files: &[PathBuf],
     reader: &Reader,
-    balance: Option<&Balance>,
-    gaps: Option<&ShortGaps>,
+    known: Known,
     seconds: &mut StepSeconds,
     progress: &mut impl FnMut(Progress),
 ) -> Result<Result<(Picture, Option<Skyline>), Trouble>, Error> {
+    let Known {
+        balance,
+        gaps,
+        camera_turns,
+    } = known;
     let mut done = steps(Step::Stacking, files.len(), progress);
+    let shifts = |frame: usize| camera_turns.and_then(|turns| turns.shifts(frame));
     let mut night_glow = None;
     if let Some(balance) = balance {
         let chosen: Vec<_> = balance
@@ -266,24 +320,27 @@ fn run(
             .iter()
             .map(|&frame| &files[frame])
             .collect();
-        let measured = |number, frame: Frame| {
-            let glow = glow::measure(&frame);
+        let measured = |number, mut frame: Frame| {
+            let shifts = shifts(balance.night_frames[number]);
+            let glow = frame.turned_back(shifts.as_ref(), glow::measure);
             let share = balance.of_night_frame(number, &glow);
-            (frame, share.taken_from(&glow), share)
+            (frame, shifts, share.taken_from(&glow), share)
         };
         let made = read_ahead(reader, &chosen, measured, |readings| {
             for _ in &chosen {
-                let (frame, glow, share) = next(readings, seconds)?;
+                let (frame, shifts, glow, share) = next(readings, seconds)?;
                 let sum = night_glow
                     .take()
                     .map_or(glow.clone(), |sum: Coarse<3>| sum.plus(&glow));
                 night_glow = Some(sum);
-                let added =
-                    measure(&mut seconds.developing, || stacker.develop(&frame)).and_then(|()| {
-                        measure(&mut seconds.making_the_night_sky, || {
-                            stacker.add_to_night(&share)
-                        })
-                    });
+                let developed = measure(&mut seconds.developing, || {
+                    stacker.develop(&frame, shifts.as_ref())
+                });
+                let added = developed.and_then(|()| {
+                    measure(&mut seconds.making_the_night_sky, || {
+                        stacker.add_to_night(&share)
+                    })
+                });
                 if let Err(trouble) = added {
                     return Ok(Err(trouble));
                 }
@@ -301,8 +358,8 @@ fn run(
     let closest_sky = measure(&mut seconds.following_the_stars, || {
         ClosestSky::find(night_glow.as_ref()?, pieces.as_ref()?)
     });
-    let measured = |number, frame: Frame| {
-        let glow = balance.map(|_| glow::measure(&frame));
+    let look_again = |number, frame: &Frame| {
+        let glow = balance.map(|_| glow::measure(frame));
         let share = match balance.zip(glow.as_ref()).zip(night_glow.as_ref()) {
             Some(((balance, glow), night)) => {
                 balance.of_frame(number, glow, night, closest_sky.as_ref())
@@ -316,17 +373,22 @@ fn run(
         };
         let stars = balance
             .filter(|_| balance::needs_stars(&share))
-            .map(|_| stars::places(&frame, reader.turn(), is_star));
+            .map(|_| stars::places(frame, reader.turn(), is_star));
         let foreground = balance.zip(glow).zip(night_glow.as_ref());
         let foreground = foreground.zip(pieces.as_ref());
         let foreground = foreground.map(|(((balance, glow), night), pieces)| {
             let share = balance.of_foreground(number, &glow, night);
-            let glimpse = Glimpse::of(&frame, &glow, &share, &pieces[number]);
+            let glimpse = Glimpse::of(frame, &glow, &share, &pieces[number]);
             (share, glimpse)
         });
         let gap = gaps.zip(balance).zip(night_glow.as_ref());
         let gap = gap.and_then(|((gaps, balance), night)| gaps.before(number, balance, night));
-        (frame, share, stars, foreground, gap)
+        (share, stars, foreground, gap)
+    };
+    let measured = |number, mut frame: Frame| {
+        let shifts = shifts(number);
+        let measured = frame.turned_back(shifts.as_ref(), |frame| look_again(number, frame));
+        (frame, shifts, measured)
     };
     let mut evidence: Option<Evidence> = None;
     let stacked = read_ahead(
@@ -335,9 +397,12 @@ fn run(
         measured,
         |readings| {
             for number in 0..files.len() {
-                let (frame, share, stars, foreground, gap) = next(readings, seconds)?;
+                let (frame, shifts, measured) = next(readings, seconds)?;
+                let (share, stars, foreground, gap) = measured;
                 let mut add = || {
-                    measure(&mut seconds.developing, || stacker.develop(&frame))?;
+                    measure(&mut seconds.developing, || {
+                        stacker.develop(&frame, shifts.as_ref())
+                    })?;
                     if let Some((share, glimpse)) = &foreground {
                         measure(&mut seconds.averaging_the_foreground, || {
                             (evidence.get_or_insert_with(|| Evidence::new(glimpse))).add(glimpse);

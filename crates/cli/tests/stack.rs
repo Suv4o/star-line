@@ -1,7 +1,6 @@
 //! Runs the real command: photos and settings go in, a picture and a report come out.
 
 use std::collections::BTreeMap;
-use std::env;
 use std::fs;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -16,8 +15,10 @@ use made_up_sequences::{
 use serde_json::json;
 
 mod command;
+mod hardware;
 mod srgb;
 
+use hardware::has_graphics_card;
 use srgb::to_light;
 
 type Picture = ImageBuffer<Rgb<u16>, Vec<u16>>;
@@ -44,28 +45,6 @@ fn stack_command(options: &[&str], photos: &Path, out: &Path) -> Command {
     command.arg("stack").args(options).arg(photos);
     command.arg("--out").arg(out);
     command
-}
-
-/// Whether there is a graphics card to test, a slow stand-in made of software included. CI sets
-/// `STAR_LINE_NEEDS_GRAPHICS_CARD`, so that there these tests can't be skipped without anyone noticing.
-fn has_graphics_card() -> bool {
-    let photos = tempfile::tempdir().unwrap();
-    let out = tempfile::tempdir().unwrap();
-    save_row(&photos.path().join("1.tif"), [[1, 2, 3]]);
-    let output = stack_on("graphics-card", photos.path(), out.path());
-    if output.status.success() {
-        return true;
-    }
-    let message = String::from_utf8_lossy(&output.stderr);
-    // Any other trouble is a mistake of ours, and skipping would hide it.
-    let is_missing = message.contains("none was found") || message.contains("too old or too small");
-    assert!(is_missing, "{message}");
-    assert!(
-        env::var_os("STAR_LINE_NEEDS_GRAPHICS_CARD").is_none(),
-        "{message}"
-    );
-    println!("skipped: {message}");
-    false
 }
 
 /// Everything there is to stack on, for `--on`.

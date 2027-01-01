@@ -22,9 +22,10 @@ use crate::cut::Costs;
 use crate::grid::Grid;
 use crate::known_stars::PieceOfTrail;
 use crate::photo::Frame;
+use crate::picture::turned_size;
 use crate::processor::{brightness, logarithm};
 use crate::sky_model::median;
-use crate::{Picture, glow, stars};
+use crate::{Part, Picture, glow, stars};
 
 /// How many points wide and high a cell is, and how many cells a square.
 const CELL: usize = 2;
@@ -59,21 +60,47 @@ pub struct Skyline {
     pub(crate) sky: Coarse<1>,
     #[serde(skip)]
     turn: Turn,
+    /// How large the upright frames are, and where in them the picture starts.
+    #[serde(skip)]
+    size: (usize, usize),
+    #[serde(skip)]
+    corner: [usize; 2],
 }
 
 impl Skyline {
+    /// Says that the picture shows only this part of the frames.
+    pub(crate) fn crop(&mut self, part: Part) {
+        self.corner = [part.left, part.top];
+        let as_taken = stars::undo_turn(self.size, self.turn);
+        let is_sky = |[x, y]: [usize; 2]| {
+            let place = as_taken([part.left + x, part.top + y].map(|side| side as f64));
+            let [column, row] = place.map(|side| side as usize / CELL);
+            // The last points can be too few for a cell of their own.
+            let column = column.min(self.sky.across - 1);
+            let row = row.min(self.sky.down - 1);
+            let [sky] = self.sky.values[row * self.sky.across + column];
+            sky > 0.0
+        };
+        let rows = (0..part.height).step_by(CELL);
+        let places = rows.flat_map(|y| (0..part.width).step_by(CELL).map(move |x| [x, y]));
+        let (sky, all) = places.fold((0, 0), |(sky, all), place| {
+            (sky + usize::from(is_sky(place)), all + 1)
+        });
+        self.part_of_sky = sky as f64 / all as f64;
+    }
+
     /// Tints the foreground of the stack that the skyline belongs to, to check it by eye.
     pub fn draw(&self, picture: &mut Picture) {
         const COLOUR: [f32; 3] = [0.35, 0.0, 0.08];
         const TINT: f32 = 0.5;
         let width = picture.width as usize;
-        let size = [picture.width, picture.height].map(|side| side as usize);
-        let as_taken = stars::undo_turn((size[0], size[1]), self.turn);
+        let as_taken = stars::undo_turn(self.size, self.turn);
         (picture.light.par_iter_mut())
             .enumerate()
             .for_each(|(place, light)| {
-                let place = [place % width, place / width].map(|side| side as f64);
-                let [x, y] = as_taken(place);
+                let [left, top] = self.corner;
+                let place = [left + place % width, top + place / width];
+                let [x, y] = as_taken(place.map(|side| side as f64));
                 let [sky] = self.sky.at(x as usize, y as usize);
                 for (light, colour) in light.iter_mut().zip(COLOUR) {
                     *light += TINT * (1.0 - sky) * (colour - *light);
@@ -211,6 +238,11 @@ impl Evidence {
                 values: sky.collect(),
             },
             turn,
+            size: turned_size(
+                (foreground.width as usize, foreground.height as usize),
+                turn,
+            ),
+            corner: [0, 0],
         })
     }
 

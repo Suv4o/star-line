@@ -115,7 +115,13 @@ After changing how the [short gaps](GLOSSARY.md#trails) between frames are close
 scripts/random-nights.sh gaps all 10 main
 ```
 
-All three searches fail if a night is worse than with the older version.
+After changing how the engine follows a [camera that moved](GLOSSARY.md#camera-movement), compare that with `main` too, on random nights with bumps, tripods that sink, long lenses, fisheyes, pauses, clouds, dusk and lights on the land, and on some in which the camera stands still. The script lists every night in which a frame is still off by more than about a pixel, is turned although it hardly moved, or in which the report says that nobody can tell although there is enough land and the camera wasn't turned very far. It goes by what the report says, not by the picture:
+
+```bash
+scripts/random-nights.sh moves all 10 main
+```
+
+All four searches fail if a night is worse than with the older version.
 
 No photos at hand? Draw a made-up night first and stack that:
 
@@ -133,7 +139,7 @@ Instead of a folder, the command also takes a project file. A relative path in i
 
 Test shots, stray frames and duplicates are [left out](GLOSSARY.md#photos) by themselves, each with its reason in the report. `leave_out` and `bring_back` name the photos that somebody has decided about, and they always win. Both can be missing.
 
-With `--plain`, or `"plain": true` in the project, you get a plain stack to compare with.
+With `--plain`, or `"plain": true` in the project, you get a plain stack to compare with. If the camera moved, add `--straighten`, or `"straighten": true`, so that the two show everything at the same place.
 
 To test a new effect, such as hot pixels or a bumped tripod, add it to `crates/made-up-sequences`. The top of its `src/lib.rs` says where each kind of effect goes.
 

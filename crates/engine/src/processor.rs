@@ -8,6 +8,7 @@ use crate::photo::Frame;
 use crate::short_gaps::Gap;
 use crate::stack::{Layers, Stacker, Trouble};
 use crate::stars::{StarPlaces, UNSEEN_NOISE};
+use crate::straighten::Shifts;
 
 #[derive(Default)]
 pub(crate) struct Processor {
@@ -23,9 +24,13 @@ pub(crate) struct Processor {
 }
 
 impl Stacker for Processor {
-    fn develop(&mut self, frame: &Frame) -> Result<(), Trouble> {
+    fn develop(&mut self, frame: &Frame, shifts: Option<&Shifts>) -> Result<(), Trouble> {
         self.developed = None; // both together would need more memory
-        self.developed = Some(frame.develop());
+        let developed = frame.develop();
+        self.developed = Some(match shifts {
+            Some(shifts) => straighten(&developed, shifts),
+            None => developed,
+        });
         Ok(())
     }
 
@@ -198,6 +203,25 @@ impl Stacker for Processor {
     }
 }
 
+/// The picture of a frame after it is turned back. At its edge, where the frame shows nothing, it goes on as at the edge.
+fn straighten(frame: &Picture, shifts: &Shifts) -> Picture {
+    let (width, height) = (frame.width as usize, frame.height as usize);
+    let mut straight = Picture::black(frame.width, frame.height);
+    let rows = straight.light.par_chunks_exact_mut(width);
+    rows.enumerate().for_each_init(
+        || vec![[0.0; 2]; width],
+        |row, (y, straight)| {
+            shifts.row(y, row);
+            for (x, (light, [right, down])) in straight.iter_mut().zip(&*row).enumerate() {
+                let right = right.clamp(-(x as f32), (width - 1 - x) as f32);
+                let down = down.clamp(-(y as f32), (height - 1 - y) as f32);
+                *light = light_around(frame, (x, y), [right, down]);
+            }
+        },
+    );
+    straight
+}
+
 /// The points of every second row and column.
 fn every_second_point(picture: &Picture) -> Picture {
     let rows = picture.light.par_chunks_exact(picture.width as usize);
@@ -316,22 +340,29 @@ fn is_in_view(shared: f32, of_both: [f32; 2], kept: f32, shown: f32) -> bool {
 
 /// The light at a place between the points of a frame, which is so far to the right of a point and below it. `None`
 /// outside the picture.
-///
-/// It goes smoothly through the light of the 16 points around. A straight blend of the closest four would make trails wider
-/// and darker.
 fn light_beside(
     frame: &Picture,
     (x, y): (usize, usize),
     [right, down]: [f32; 2],
 ) -> Option<[f32; 3]> {
+    let is_inside = |place: usize, shift: f32, size: u32| {
+        let first = place as i64 + shift.floor() as i64;
+        first >= 0 && first + 1 < i64::from(size)
+    };
+    let is_inside = is_inside(x, right, frame.width) && is_inside(y, down, frame.height);
+    is_inside.then(|| light_around(frame, (x, y), [right, down]))
+}
+
+/// The light at a place in the picture that is so far to the right of a point and below it.
+///
+/// It goes smoothly through the light of the 16 points around. A straight blend of the closest four would make trails wider
+/// and darker.
+fn light_around(frame: &Picture, (x, y): (usize, usize), [right, down]: [f32; 2]) -> [f32; 3] {
     let (width, height) = (frame.width as i64, frame.height as i64);
     let (first_x, first_y) = (
         x as i64 + right.floor() as i64,
         y as i64 + down.floor() as i64,
     );
-    if first_x < 0 || first_y < 0 || first_x + 1 >= width || first_y + 1 >= height {
-        return None;
-    }
     let across = weights(right - right.floor());
     let along = weights(down - down.floor());
     let mut sum = [0.0; 3];
@@ -342,7 +373,7 @@ fn light_beside(
             (0..3).for_each(|n| sum[n] += down * right * light[n]);
         }
     }
-    Some(sum)
+    sum
 }
 
 /// How much each of four points in a row counts at a place between the two in the middle.
