@@ -30,13 +30,13 @@ use std::path::{Path, PathBuf};
 
 pub use details::Details;
 pub use listed::ListedNight;
-pub use painted_land::{LightOnLand, PaintedLand};
+pub use painted_land::{LightOnLand, PaintedLand, Shadow};
 pub use photo::FileType;
 use photo::Photo;
 pub use random::Random;
 pub use raw::{Camera, Mosaic, Turned};
 pub use view::{Lens, Projection, Rotation, View};
-pub use weather::{Clouds, Dusk, Glow, MovingGlow};
+pub use weather::{Clouds, Dusk, Fog, Glow, MovingGlow};
 
 /// The time the sky takes to turn around once.
 const SIDEREAL_DAY_SECONDS: f64 = 86_164.090_5;
@@ -166,6 +166,28 @@ pub struct Sensitivity {
     pub strength: f64,
 }
 
+/// A turn of the camera on its tripod, because somebody bumps into it or a leg sinks. Everything that it shows moves:
+/// the stars and the land.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CameraTurn {
+    /// The last frame before the turn and the first one after it. If there are others in between, it turns evenly.
+    pub between: [u32; 2],
+    /// How everything in the picture turns.
+    pub rotation: Rotation,
+}
+
+impl CameraTurn {
+    /// How far it has turned by a frame.
+    fn by(&self, frame: u32) -> Rotation {
+        let [before, after] = self.between.map(f64::from);
+        let part = ((f64::from(frame) - before) / (after - before)).clamp(0.0, 1.0);
+        Rotation {
+            degrees: part * self.rotation.degrees,
+            ..self.rotation
+        }
+    }
+}
+
 /// The settings for one made-up sequence. Positions are in pixels from the centre of the top-left
 /// pixel, and light is linear, from 0 (black) to 1 (white).
 #[derive(Clone, Debug, PartialEq)]
@@ -185,6 +207,7 @@ pub struct MadeUpSequence {
     pub glows: Vec<Glow>,
     pub moving_glows: Vec<MovingGlow>,
     pub clouds: Vec<Clouds>,
+    pub fog: Option<Fog>,
     /// How much darker than the rest the sky is right above the land, as a part of its light. It fades slowly from
     /// 60 pixels above. Without a foreground there is none.
     pub haze: f64,
@@ -221,6 +244,9 @@ pub struct MadeUpSequence {
     /// Where somebody turned the camera: the first frame after that, and how the stars turned. Only for a
     /// sequence with a [`View`].
     pub rotated: Option<(u32, Rotation)>,
+    /// Where the whole camera turns, one turn after the other. Only for a sequence with a [`View`], and of the land only
+    /// for painted land and lamps.
+    pub camera_turns: Vec<CameraTurn>,
     /// How far the camera sinks or slides from one frame to the next, in pixels to the right and down.
     pub drift: (f64, f64),
     /// How far wind moves all the stars together in each frame, at random (the sigma of a Gaussian), in pixels.
@@ -233,6 +259,9 @@ pub struct MadeUpSequence {
     /// How many single points of the sensor always look bright, and how bright the brightest are. Light and settings don't
     /// change them.
     pub hot_pixels: Option<(u32, f64)>,
+    /// Single points of the sensor that look bright in one frame only, other ones in each frame: in which frames, how many,
+    /// and how bright the brightest are. A warm sensor has more of them.
+    pub blinking_pixels: Option<(Range<u32>, u32, f64)>,
     /// What takes the photos.
     pub camera: Camera,
 }
@@ -261,6 +290,7 @@ impl Default for MadeUpSequence {
             glows: Vec::new(),
             moving_glows: Vec::new(),
             clouds: Vec::new(),
+            fog: None,
             haze: 0.0,
             sea: None,
             foreground: None,
@@ -284,11 +314,13 @@ impl Default for MadeUpSequence {
             trembling: 0.0,
             moved: None,
             rotated: None,
+            camera_turns: Vec::new(),
             drift: (0.0, 0.0),
             wind: 0.0,
             scatter: 0.0,
             glitter: None,
             hot_pixels: None,
+            blinking_pixels: None,
             camera: Camera::default(),
         }
     }
@@ -459,6 +491,35 @@ impl MadeUpSequence {
         )
     }
 
+    /// Where something that is shown at `place` while the camera stands still is shown in a frame, because the camera has
+    /// turned. Infinitely far away if the lens can't show it.
+    pub fn seen_at(&self, place: (f64, f64), frame: u32) -> (f64, f64) {
+        let turns = self.camera_turns.iter().map(|turn| turn.by(frame));
+        self.after_turns(place, turns)
+    }
+
+    /// Where something that is shown at `place` in a frame would be if the camera had stood still: the opposite of
+    /// [`seen_at`](Self::seen_at).
+    pub fn unturned(&self, place: (f64, f64), frame: u32) -> (f64, f64) {
+        let turns = self.camera_turns.iter().rev().map(|turn| {
+            let rotation = turn.by(frame);
+            Rotation {
+                degrees: -rotation.degrees,
+                ..rotation
+            }
+        });
+        self.after_turns(place, turns)
+    }
+
+    fn after_turns(&self, place: (f64, f64), turns: impl Iterator<Item = Rotation>) -> (f64, f64) {
+        if self.camera_turns.is_empty() || !place.0.is_finite() {
+            return place;
+        }
+        let view = self.view.as_ref().expect("only a camera with a lens turns");
+        let half_diagonal = f64::from(self.width).hypot(f64::from(self.height)) / 2.0;
+        view::place_after(&view.lens, place, half_diagonal, turns)
+    }
+
     /// Where a point of the sky is, a number of seconds after the first frame starts.
     fn turned(&self, (x, y): (f64, f64), seconds: f64) -> (f64, f64) {
         let (right, up) = (x - self.pole.0, self.pole.1 - y);
@@ -541,11 +602,19 @@ impl MadeUpSequence {
             }
         }
         if let Some(painted_land) = &self.painted_land {
-            painted_land.draw_over(&mut light, frame);
+            if self.camera_turns.is_empty() {
+                painted_land.draw_over(&mut light, frame);
+            } else {
+                painted_land.draw_from(&mut light, frame, |place| self.unturned(place, frame));
+            }
+        }
+        if let Some(fog) = &self.fog {
+            fog.draw_over(&mut light, self.width, frame);
         }
         if self.lamps_lit.is_empty() || self.lamps_lit.contains(&frame) {
             for lamp in &self.lamps {
-                self.add_spot(lamp.place, lamp.light, 1.0, &mut light);
+                let place = self.seen_at(lamp.place, frame);
+                self.add_spot(place, lamp.light, 1.0, &mut light);
             }
         }
         if let Some((_, spots)) = self.glitter.as_ref().filter(|(at, _)| at.contains(&frame)) {
@@ -561,8 +630,12 @@ impl MadeUpSequence {
         light
             .iter_mut()
             .for_each(|pixel| *pixel = pixel.map(|value| strength * value));
-        if let Some((count, brightest)) = self.hot_pixels {
-            let mut random = Random::new(77);
+        let always = self.hot_pixels.map(|pixels| (pixels, 77));
+        let now = (self.blinking_pixels.as_ref())
+            .filter(|(frames, ..)| frames.contains(&frame))
+            .map(|&(_, count, brightest)| ((count, brightest), 1_000 + frame));
+        for ((count, brightest), seed) in always.into_iter().chain(now) {
+            let mut random = Random::new(seed);
             for _ in 0..count {
                 let place = (light.len() as f64 * random.uniform()) as usize;
                 // Most are faint.
@@ -591,7 +664,7 @@ impl MadeUpSequence {
     fn add_star(&self, star: &Star, number: u32, frame: u32, light: &mut [[f64; 3]]) {
         let rotated = self.rotated.filter(|(first, _)| frame >= *first);
         let rotated = rotated.map(|(_, rotation)| rotation);
-        let place_at = |seconds| self.position_after(star, seconds, rotated);
+        let place_at = |seconds| self.seen_at(self.position_after(star, seconds, rotated), frame);
         let exposure = self.exposure(frame);
         let turn = TAU * exposure / SIDEREAL_DAY_SECONDS;
         let path = match self.view {

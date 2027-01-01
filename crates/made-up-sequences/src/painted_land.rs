@@ -13,6 +13,46 @@ pub struct PaintedLand {
     light: Vec<[f32; 3]>,
     /// What lights it up in some of the frames.
     pub lights: Vec<LightOnLand>,
+    pub shadows: Vec<Shadow>,
+}
+
+/// A shadow that turns about its foot, because the moon moves on. What casts it stands still.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shadow {
+    pub foot: (f64, f64),
+    /// Where its tip is in the first frame, seen from the foot. The ground is seen from the side, so the tip goes along an
+    /// ellipse that is a third as high as wide.
+    pub degrees: f64,
+    pub degrees_per_frame: f64,
+    pub length: f64,
+    pub width: f64,
+    /// How much of the light is left in it.
+    pub leaves: f64,
+}
+
+impl Shadow {
+    /// How much of the light is left at a place.
+    fn at(&self, x: f64, y: f64, frame: u32) -> f64 {
+        let (right, down) = (x - self.foot.0, y - self.foot.1);
+        if right.hypot(down) > self.length + self.width {
+            return 1.0;
+        }
+        let degrees = self.degrees + self.degrees_per_frame * f64::from(frame);
+        let (sine, cosine) = degrees.to_radians().sin_cos();
+        let tip = (self.length * cosine, self.length * sine / 3.0);
+        let (away, _) = away_from_line((right, down), tip);
+        let part = (0.5 + self.width / 2.0 - away).clamp(0.0, 1.0);
+        1.0 - part * (1.0 - self.leaves)
+    }
+}
+
+/// How far a point is from the line between 0 and `to`, and at which part of the line it is the closest.
+fn away_from_line(point: (f64, f64), to: (f64, f64)) -> (f64, f64) {
+    let length = to.0.hypot(to.1).max(1e-9);
+    let part = (point.0 * to.0 + point.1 * to.1) / (length * length);
+    let part = part.clamp(0.0, 1.0);
+    let away = (point.0 - part * to.0).hypot(point.1 - part * to.1);
+    (away, part)
 }
 
 /// Light that falls on the land, such as that of a torch, a car or a street lamp. The sky stays as it is.
@@ -27,8 +67,8 @@ pub struct LightOnLand {
 }
 
 impl LightOnLand {
-    fn at(&self, x: usize, y: usize) -> [f64; 3] {
-        let away = (x as f64 - self.place.0).hypot(y as f64 - self.place.1) / self.reach;
+    fn at(&self, x: f64, y: f64) -> [f64; 3] {
+        let away = (x - self.place.0).hypot(y - self.place.1) / self.reach;
         let left = (-0.5 * away * away).exp();
         self.light.map(|light| left * light)
     }
@@ -42,6 +82,7 @@ impl PaintedLand {
             hides: vec![0.0; points],
             light: vec![[0.0; 3]; points],
             lights: Vec::new(),
+            shadows: Vec::new(),
         }
     }
 
@@ -77,12 +118,8 @@ impl PaintedLand {
     /// Paints a mast, a branch or a wire, as wide as `widths` says at its two ends.
     pub fn stick(&mut self, light: [f64; 3], from: (f64, f64), to: (f64, f64), widths: (f64, f64)) {
         let along = (to.0 - from.0, to.1 - from.1);
-        let length = along.0.hypot(along.1).max(1e-9);
         self.paint(light, 1.0, |x, y| {
-            let (right, down) = (x - from.0, y - from.1);
-            let part = (right * along.0 + down * along.1) / (length * length);
-            let part = part.clamp(0.0, 1.0);
-            let away = (right - part * along.0).hypot(down - part * along.1);
+            let (away, part) = away_from_line((x - from.0, y - from.1), along);
             away - (widths.0 + part * (widths.1 - widths.0)) / 2.0
         });
     }
@@ -96,7 +133,10 @@ impl PaintedLand {
             light,
         };
         for (place, x, y) in self.points() {
-            for (value, more) in self.light[place].iter_mut().zip(lamp.at(x, y)) {
+            for (value, more) in self.light[place]
+                .iter_mut()
+                .zip(lamp.at(x as f64, y as f64))
+            {
                 *value += more as f32;
             }
         }
@@ -134,6 +174,11 @@ impl PaintedLand {
         &self.hides
     }
 
+    fn left_by_shadows(&self, x: f64, y: f64, frame: u32) -> f64 {
+        let left = self.shadows.iter().map(|shadow| shadow.at(x, y, frame));
+        left.fold(1.0, f64::min)
+    }
+
     pub(crate) fn draw_over(&self, light: &mut [[f64; 3]], frame: u32) {
         assert_eq!(
             light.len(),
@@ -149,12 +194,53 @@ impl PaintedLand {
             }
             let mut own = self.light[place].map(f64::from);
             for lamp in &lights {
-                for (value, more) in own.iter_mut().zip(lamp.at(x, y)) {
+                for (value, more) in own.iter_mut().zip(lamp.at(x as f64, y as f64)) {
                     *value += more;
                 }
             }
+            own = own.map(|own| own * self.left_by_shadows(x as f64, y as f64, frame));
             for (value, own) in light[place].iter_mut().zip(own) {
                 *value = (1.0 - hides) * *value + hides * own;
+            }
+        }
+    }
+
+    /// Draws the land after the camera was turned: `from` says where in the painting each point of the picture is. Beyond
+    /// the painting, the land goes on as at its edge.
+    pub(crate) fn draw_from(
+        &self,
+        light: &mut [[f64; 3]],
+        frame: u32,
+        from: impl Fn((f64, f64)) -> (f64, f64),
+    ) {
+        let last = [self.width - 1, self.hides.len() / self.width - 1];
+        let lights = self.lights.iter();
+        let lights: Vec<_> = lights.filter(|lamp| lamp.frames.contains(&frame)).collect();
+        for (place, x, y) in self.points() {
+            let (x, y) = from((x as f64, y as f64));
+            let place_of = |at: f64, last: usize| {
+                let at = at.clamp(0.0, last as f64);
+                let first = (at as usize).min(last - 1);
+                (first, at - first as f64)
+            };
+            let ((left, right), (top, down)) = (place_of(x, last[0]), place_of(y, last[1]));
+            let (mut hides, mut own) = (0.0, [0.0; 3]);
+            for (row, part_down) in [(top, 1.0 - down), (top + 1, down)] {
+                for (column, part_right) in [(left, 1.0 - right), (left + 1, right)] {
+                    let at = row * self.width + column;
+                    let part = part_down * part_right * f64::from(self.hides[at]);
+                    hides += part;
+                    (0..3).for_each(|n| own[n] += part * f64::from(self.light[at][n]));
+                }
+            }
+            for lamp in &lights {
+                for (value, more) in own.iter_mut().zip(lamp.at(x, y)) {
+                    *value += hides * more;
+                }
+            }
+            own = own.map(|own| own * self.left_by_shadows(x, y, frame));
+            for (value, own) in light[place].iter_mut().zip(own) {
+                *value = (1.0 - hides) * *value + own;
             }
         }
     }

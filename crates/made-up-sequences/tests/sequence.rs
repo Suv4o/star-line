@@ -3,8 +3,8 @@ use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
 use made_up_sequences::{
-    FileType, Glow, Lens, LightOnLand, ListedNight, MadeUpSequence, MovingGlow, PaintedLand,
-    Projection, Random, Rotation, Star, View,
+    CameraTurn, FileType, Glow, Lens, LightOnLand, ListedNight, MadeUpSequence, MovingGlow,
+    PaintedLand, Projection, Random, Rotation, Star, View,
 };
 
 /// Two frames, a quarter of a sidereal day (21,541 s) apart, with one star 40 px right of the pole.
@@ -474,4 +474,62 @@ fn a_list_gives_each_photo_its_time_and_settings() {
         of("10", None),
     ];
     assert_eq!(files.iter().map(settings).collect::<Vec<_>>(), expected);
+}
+
+#[test]
+fn a_camera_that_turns_moves_the_stars_and_the_land_alike() {
+    // A lens that looks at the middle of the picture. If the camera turns by an angle, what is there moves by the focal
+    // length times the angle's tangent.
+    let lens = Lens {
+        projection: Projection::Rectilinear,
+        focal_length: 300.0,
+        centre: (100.0, 60.0),
+        distortion: [0.0; 2],
+    };
+    let mut land = PaintedLand::new(201, 121);
+    land.paint([0.3, 0.2, 0.1], 1.0, |x, y| (100.0 - x).max(80.0 - y)); // from the middle to the right, below row 80
+    let degrees = (8.0_f64 / 300.0).atan().to_degrees();
+    let night = MadeUpSequence {
+        width: 201,
+        height: 121,
+        view: Some(View {
+            north_pole: [0.0, 0.0, 1.0],
+            lens,
+        }),
+        // Right at the pole, so that it stands still.
+        stars: vec![Star {
+            distance: 0.0,
+            angle: 0.0,
+            colour: [0.8; 3],
+        }],
+        sky: [0.0; 3],
+        painted_land: Some(land),
+        // It turns evenly, half of the way in frame 2 and all of it from frame 3 on.
+        camera_turns: vec![CameraTurn {
+            between: [1, 3],
+            rotation: Rotation {
+                axis: [0.0, 1.0, 0.0],
+                degrees,
+            },
+        }],
+        frames: 5,
+        ..Default::default()
+    };
+
+    for (frame, moved) in [(0, 0.0), (1, 0.0), (2, 4.0), (3, 8.0), (4, 8.0)] {
+        let light = night.light(frame);
+        let row = |y: usize| &light[y * 201..][..201];
+        // one colour: the star is white, and only its place matters
+        let brightest = (0..201).max_by(|&a, &b| row(60)[a][1].total_cmp(&row(60)[b][1]));
+        assert_eq!(brightest, Some(100 + moved as usize), "frame {frame}");
+        // Where the land is half as bright as further inside, its edge is.
+        // one colour: all three have the same edge
+        let edge = (0..201).find(|&x| row(110)[x][0] > 0.15).unwrap() as f64;
+        assert!(
+            (edge - 100.0 - moved).abs() <= 1.0,
+            "frame {frame}: the land starts at {edge}"
+        );
+        let (x, y) = night.seen_at((100.0, 60.0), frame);
+        assert!((x - 100.0 - moved).abs() < 0.01 && (y - 60.0).abs() < 1e-9);
+    }
 }

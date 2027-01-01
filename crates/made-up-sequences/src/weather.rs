@@ -2,6 +2,8 @@
 
 use std::ops::Range;
 
+use crate::Random;
+
 /// Daylight that is left when the sequence starts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Dusk {
@@ -24,6 +26,21 @@ pub struct Clouds {
     pub cover: f64,
     /// Their linear light where they are thick.
     pub light: [f64; 3],
+}
+
+/// A bank of fog in front of the land. It creeps to the right, and what can be seen of it are its wisps.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fog {
+    /// The rows that it is in. It fades at both ends.
+    pub rows: Range<f64>,
+    /// How far it creeps from one frame to the next, in pixels.
+    pub step: f64,
+    /// Its linear light, which is up to 40 percent more or less from wisp to wisp.
+    pub light: [f64; 3],
+    /// How far it is from one wisp to the next, in pixels.
+    pub wisps: f64,
+    /// After so many frames, there are other wisps where the old ones have crept to.
+    pub lives: f64,
 }
 
 /// A part of the sky's glow that fades slowly on all sides, such as that of a town or a piece of the Milky Way.
@@ -108,6 +125,43 @@ impl MovingGlow {
         let moved = f64::from(frame);
         let place = (glow.place.0 + moved * right, glow.place.1 + moved * down);
         glow.add_to(light, width, place);
+    }
+}
+
+impl Fog {
+    pub(crate) fn draw_over(&self, light: &mut [[f64; 3]], width: u32, frame: u32) {
+        /// Over so many rows it fades.
+        const EDGE: f64 = 8.0;
+        let crept = self.step * f64::from(frame);
+        let age = f64::from(frame) / self.lives;
+        // Each wisp keeps its light while it creeps, and turns into the next one little by little.
+        let wisp = |[column, row]: [f64; 2]| {
+            let born = |when: f64| {
+                let number = 1_000_000 * when as i64 + 1_000 * row as i64 + column as i64;
+                Random::new(number as u32).between(0.6, 1.4)
+            };
+            (1.0 - age.fract()) * born(age.floor()) + age.fract() * born(age.floor() + 1.0)
+        };
+        for (place, pixel) in light.iter_mut().enumerate() {
+            let (x, y) = (place % width as usize, place / width as usize);
+            let (x, y) = (x as f64, y as f64);
+            let inside = (y - self.rows.start).min(self.rows.end - y);
+            let part = (inside / EDGE).clamp(0.0, 1.0);
+            if part == 0.0 {
+                continue;
+            }
+            let place = [(x - crept) / self.wisps, y / self.wisps];
+            let next = place.map(f64::floor);
+            let [right, down] = [0, 1].map(|side| place[side] - next[side]);
+            let along = |row: f64| {
+                let [column, _] = next;
+                (1.0 - right) * wisp([column, row]) + right * wisp([column + 1.0, row])
+            };
+            let wisp = (1.0 - down) * along(next[1]) + down * along(next[1] + 1.0);
+            for (value, fog) in pixel.iter_mut().zip(self.light) {
+                *value = (1.0 - part) * *value + part * wisp * fog;
+            }
+        }
     }
 }
 
