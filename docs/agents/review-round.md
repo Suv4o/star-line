@@ -25,9 +25,11 @@ How a change gets from "it works" to "ready to merge". Go through the steps in o
 
 - Fixes are new commits, so that the next reviewer can see them alone. Until step 5, reviewers judge only the code, not the commits.
 - When a review finds a second fault of the same kind, write down the rule that both break. Test that rule with random made-up input before you fix single cases: for the sky model, the land, the short gaps and the camera movement with `scripts/random-nights.sh`, to which you add a kind of night that has the fault, and for anything else as `a_wrong_order_is_never_called_certain` does.
-- Do step 1 again for the fixes, without `scripts/red-first.sh`, and compare with the last reviewed commit too, not only with `main`. The real sequences can wait until step 5: without `STAR_LINE_TEST_DATA`, `scripts/check.sh` skips them.
+- A test for a fix has to fail without the fix. In the engine, `scripts/red-first.sh <last reviewed commit>` shows that. In the page, and for a test that should notice a planted mistake, plant the fault with `scripts/plant-mistakes.sh`, which also runs single tests of the engine.
+- A condition that changes nothing in any of your nights can still hold back a fault that is rare and large. Before you take one out, look up the commit that brought it in, and draw nights as bad as those that it was written for. Name it in the commit message, and ask the next reviewer to try what it was for.
+- Do step 1 again for the fixes, and compare with the last reviewed commit too, not only with `main`. The real sequences can wait until step 5: without `STAR_LINE_TEST_DATA`, `scripts/check.sh` skips them.
 
-**Done when** each finding is fixed or [may stay](#what-may-stay), and step 1 is done again, apart from the real sequences.
+**Done when** each finding is fixed or [may stay](#what-may-stay), each new test has failed without its fix or on its mistake, and step 1 is done again, apart from the real sequences.
 
 ## 4. Review the fixes
 
