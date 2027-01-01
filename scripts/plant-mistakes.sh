@@ -28,6 +28,13 @@
 #   -photo.isCutShort && night.isUsed(photo)
 #   +photo.isCutShort
 #
+# For the engine, file::name runs only the test with this name, or all that have it in their names, and says which. That
+# shows in a short time whether a new test notices the fault it was written for:
+#
+#   camera_movement::what_the_stars_dont_confirm crates/engine/src/camera.rs
+#   -if change < UNSETTLED && best
+#   +if best
+#
 # If one of them can't be planted, because its text isn't there or is there twice, it says so and plants none.
 set -euo pipefail
 cd "$(dirname "$0")/.."

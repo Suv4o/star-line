@@ -11,7 +11,7 @@ const page = "crates/app/page";
 const atOnce = Number(process.env.AT_ONCE ?? 1);
 
 interface Mistake {
-  /** Named by their files, without the ending. */
+  /** Named by their files, without the ending. `file::name` is a single test in it, or several. */
   tests: string[];
   file: string;
   line: number;
@@ -97,10 +97,17 @@ const short = (text: string) => {
   return line.length > 70 ? `${line.slice(0, 69)}…` : line;
 };
 
-/** Whether tests are those of the page or of the engine, or `null` if there are none with this name. */
-function kindOfTests(name: string) {
-  if (existsSync(join(home, page, `tests/${name}.spec.ts`))) return "page";
-  return existsSync(join(home, `crates/cli/tests/${name}.rs`)) ? "engine" : null;
+/** The file of some tests, and the name of the ones to run, if it isn't all of them. */
+function partsOf(tests: string) {
+  const [file = "", ...name] = tests.split("::");
+  return { file, name: name.join("::") };
+}
+
+/** Whether tests are those of the page or of the engine, or `null` if there is no file with this name. */
+function kindOfTests(tests: string) {
+  const { file } = partsOf(tests);
+  if (existsSync(join(home, page, `tests/${file}.spec.ts`))) return "page";
+  return existsSync(join(home, `crates/cli/tests/${file}.rs`)) ? "engine" : null;
 }
 
 /** What the tests are built from. They would never see a mistake in another file, and it would look unnoticed. */
@@ -115,13 +122,16 @@ const TESTS = /^crates\/(?:cli\/tests|app\/page\/tests)\/([^/]+?)(?:\.spec\.ts|\
 function troublesWith(tests: string[], file: string) {
   const troubles = existsSync(join(home, file)) ? [] : [`there is no file ${file}`];
   const path = relative(home, resolve(home, file)).replaceAll("\\", "/");
-  for (const name of tests) {
-    const kind = kindOfTests(name);
-    if (!kind) troubles.push(`there are no tests called ${name}`);
+  for (const one of tests) {
+    const kind = kindOfTests(one);
+    const { file: name, name: single } = partsOf(one);
+    if (one.includes("::") && kind !== "page" && !/^\w+(::\w+)*$/.test(single)) troubles.push(`${one} isn't the name of a test`);
+    if (kind === "page" && one.includes("::")) troubles.push(`the page's tests only run as whole files: ${name}`);
+    else if (!kind) troubles.push(`there are no tests called ${name}`);
     else if (!SEEN_BY[kind].some((seen) => path.startsWith(seen.replaceAll("\\", "/"))) || (TESTS.exec(path)?.[1] ?? name) !== name) {
       troubles.push(`the tests called ${name} are for the ${kind} and never see ${file}`);
     }
-    if (name === "real_sequences" && !hasSequences()) troubles.push(`${name} tests nothing: STAR_LINE_TEST_DATA doesn't name a folder with sequences`);
+    if (name === "real_sequences" && !single && !hasSequences()) troubles.push(`${name} tests nothing: STAR_LINE_TEST_DATA doesn't name a folder with sequences`);
   }
   return troubles;
 }
@@ -192,15 +202,38 @@ function run(command: string, { cwd, seconds, said }: { cwd: string; seconds: nu
   });
 }
 
+/** The full names of the tests that `file::name` stands for. */
+const chosen = new Map<string, string[]>();
+
+/** Finds the tests that `file::name` stands for: those with exactly this name, or else all with it in their names. */
+async function choose(tests: string, copy: string) {
+  const { file, name } = partsOf(tests);
+  const list = async (which: string) => {
+    const said: string[] = [];
+    await run(`cargo test --quiet --locked --package star-line-cli --test ${file} -- --list ${which}`, { cwd: copy, seconds: LONG, said });
+    return [...said.join("").matchAll(/^(\S+): test$/gm)].map(([, found]) => found!);
+  };
+  const [all, ignored] = [await list(""), await list("--ignored")];
+  const exact = all.filter((one) => `::${one}`.endsWith(`::${name}`));
+  const found = (exact.length ? exact : all.filter((one) => one.includes(name))).filter((one) => !ignored.includes(one));
+  // Without a test, every mistake would look unnoticed.
+  if (!found.length) stop(`Nothing was planted, because no test runs that is called ${tests}.`);
+  console.log(`${tests} runs ${found.join(", ")}`);
+  chosen.set(tests, found);
+}
+
 /** The commands that build and run these tests in a copy. */
 function commandsFor(tests: string[], number: number) {
   const copy = join(planted, `${number}`);
   const [engine, inPage] = [tests.filter((name) => kindOfTests(name) === "engine"), tests.filter((name) => kindOfTests(name) === "page")];
-  const cargo = `cargo test --quiet --locked --package star-line-cli ${engine.map((name) => `--test ${name}`).join(" ")}`;
+  const cargo = (names: string[]) => `cargo test --quiet --locked --package star-line-cli ${names.map((name) => `--test ${partsOf(name).file}`).join(" ")}`;
+  const whole = engine.filter((name) => !partsOf(name).name);
+  // Each in a run of its own, because a name counts for all files of a run.
+  const single = engine.filter((name) => partsOf(name).name).map((name) => `${cargo([name])} -- --show-output --exact ${chosen.get(name)?.join(" ")}`);
   // Some tests fail now and then on a busy computer. A mistake makes them fail each time, and one such test is enough.
   const playwright = `npx playwright test --retries 2 --max-failures 1 ${inPage.map((name) => `tests/${name}.spec.ts`).join(" ")}`;
   return [
-    ...(engine.length ? [{ cwd: copy, build: `${cargo} --no-run`, run: cargo }] : []),
+    ...[...(whole.length ? [cargo(whole)] : []), ...single].map((run) => ({ cwd: copy, build: `${cargo(engine)} --no-run`, run })),
     ...(inPage.length ? [{ cwd: join(copy, page), build: "npm run --silent types && npm run --silent build", run: playwright }] : []),
   ];
 }
@@ -228,6 +261,7 @@ async function test(number: number, tests: string[], seconds: number, said: stri
 const [what, first = "", ...files] = process.argv.slice(2);
 if (what !== "list") {
   const troubles = files.flatMap((file) => (file.endsWith(".rs") ? troublesWith(first.split(","), file) : [`mistakes in ${file} need a list`]));
+  if (first.includes("::")) troubles.push("single tests, with ::, need a list");
   if (troubles.length) stop(`Nothing was planted:\n${[...new Set(troubles)].join("\n")}`);
 }
 if (what === "check") process.exit();
@@ -264,7 +298,7 @@ const inCopies = <T>(work: T[], go: (one: T, copy: number) => Promise<void>) =>
     }),
   );
 
-// Without a mistake, the tests have to pass, or everything would look noticed. Each file with tests runs once for that.
+// Without a mistake, the tests have to pass, or everything would look noticed. Each of them runs once for that.
 const all = [...new Set(mistakes.flatMap(({ tests }) => tests))];
 // The first time, building takes a minute or two for each copy.
 await Promise.all(
@@ -273,12 +307,16 @@ await Promise.all(
     if (!(await builds(copy, all, said))) stop(`Without a mistake, this can't be built:\n${said.join("")}`);
   }),
 );
-/** How many seconds each file with tests takes. */
+for (const tests of all) if (partsOf(tests).name) await choose(tests, join(planted, "1"));
+/** How many seconds each file with tests, or each single test, takes. */
 const lengths = new Map<string, number>();
 await inCopies([...all], async (name, copy) => {
   const said: string[] = [];
   const started = Date.now();
   if ((await test(copy, [name], LONG, said)) !== "not noticed") stop(`Without a mistake, these tests have to pass, and they don't: ${name}\n${said.join("")}`);
+  // A test that skips itself passes, and every mistake would look unnoticed.
+  const skipped = partsOf(name).name && /^skipped: .*/m.exec(said.join(""));
+  if (skipped) stop(`Nothing was planted, because ${name} tests nothing here. It says: ${skipped[0]}`);
   lengths.set(name, (Date.now() - started) / 1000);
 });
 const lengthOf = ({ tests }: Mistake) => tests.reduce((sum, name) => sum + lengths.get(name)!, 0);
@@ -294,7 +332,9 @@ await inCopies([...mistakes.entries()], async ([place, mistake], copy) => {
   // With less time, slow tests would never get to the one that notices the mistake.
   const result = await test(copy, mistake.tests, lengthOf(mistake) * 3 + 30, said);
   writeFileSync(file, text);
-  const line = `${mistake.file}:${mistake.line}: ${mistake.about}`;
+  // The same mistake can be there once for each single test.
+  const by = mistake.tests.some((name) => partsOf(name).name) ? `  by ${mistake.tests.join(",")}` : "";
+  const line = `${mistake.file}:${mistake.line}: ${mistake.about}${by}`;
   const log = `${place + 1}.txt`;
   writeFileSync(join(logs, log), `${line}\n${result}\n\n${said.join("")}`);
   results[result].push(`${line}  (${log})`);
